@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { ImageOff, RefreshCw, Loader2 } from 'lucide-react';
+import { ImageOff, RefreshCw } from 'lucide-react';
 
 const R2_IMAGE_PATH_RE =
   /((?:posts|messages|voice|avatars|marketplace|music|videos|kyc|receipts)\/\d{4}-\d{2}\/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp|gif|avif|bmp))/i;
@@ -39,14 +39,12 @@ export const ChatImageMessage: React.FC<ChatImageMessageProps> = ({
 }) => {
   const [activeSrc, setActiveSrc] = useState(src);
   const [triedProxy, setTriedProxy] = useState(false);
-  const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
 
   useEffect(() => {
     setActiveSrc(src);
     setTriedProxy(false);
-    setLoaded(false);
     setFailed(false);
     setRetryCount(0);
   }, [src]);
@@ -61,7 +59,6 @@ export const ChatImageMessage: React.FC<ChatImageMessageProps> = ({
       }
     }
     setFailed(true);
-    setLoaded(true);
   };
 
   const handleRetry = (e: React.MouseEvent) => {
@@ -69,7 +66,6 @@ export const ChatImageMessage: React.FC<ChatImageMessageProps> = ({
     const nextCount = retryCount + 1;
     setRetryCount(nextCount);
     setFailed(false);
-    setLoaded(false);
     if (activeSrc.startsWith('data:') || activeSrc.startsWith('blob:')) {
       setActiveSrc(src);
     } else {
@@ -103,24 +99,13 @@ export const ChatImageMessage: React.FC<ChatImageMessageProps> = ({
       className="relative block rounded-xl overflow-hidden cursor-zoom-in bg-white p-1 max-w-full border border-slate-200/80 dark:border-slate-700/80 shadow-xs"
       title="Tap to zoom picture"
     >
-      {!loaded && (
-        <div className="flex items-center justify-center min-w-[140px] min-h-[110px] rounded-lg bg-slate-100 text-slate-500">
-          <Loader2 className="w-5 h-5 animate-spin text-emerald-600" />
-        </div>
-      )}
       <img
         src={activeSrc}
         alt={alt}
         loading="eager"
         decoding="async"
-        onLoad={() => {
-          setLoaded(true);
-          setFailed(false);
-        }}
         onError={handleError}
-        className={`max-h-64 max-w-full w-auto h-auto rounded-lg object-contain bg-white block mx-auto ${
-          loaded ? 'opacity-100' : 'opacity-0 absolute inset-0 pointer-events-none'
-        }`}
+        className="max-h-64 max-w-full w-auto h-auto rounded-lg object-contain bg-white block mx-auto opacity-100 transition-opacity"
       />
     </button>
   );

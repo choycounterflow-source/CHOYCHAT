@@ -11903,21 +11903,23 @@ export default function App() {
                       const seenTooltip =
                         otherReaders.length > 0
                           ? `Seen by ${otherReaders
-                              .map((r) =>
-                                r.seenAt ? `${r.userName} (${formatIsoTime(r.seenAt)})` : r.userName
-                              )
+                              .map((r) => {
+                                const uName = r && typeof r === 'object' && r.userName ? r.userName : 'Member';
+                                return r && r.seenAt ? `${uName} (${formatIsoTime(r.seenAt)})` : uName;
+                              })
                               .join(', ')}`
                           : '';
                       const latestReader =
                         otherReaders.length > 0 ? otherReaders[otherReaders.length - 1] : null;
                       const latestSeenTime =
-                        latestReader && latestReader.seenAt ? formatIsoTime(latestReader.seenAt) : '';
+                        latestReader && typeof latestReader === 'object' && latestReader.seenAt ? formatIsoTime(latestReader.seenAt) : '';
+                      const getSafeName = (item: any) => (item && typeof item === 'object' && item.userName ? item.userName : 'Member');
                       const seenCompactLabel = isGroupActiveRoom || otherReaders.length > 1
                         ? otherReaders.length === 1
-                          ? `Seen by ${otherReaders[0].userName}`
+                          ? `Seen by ${getSafeName(otherReaders[0])}`
                           : otherReaders.length === 2
-                          ? `Seen by ${otherReaders[0].userName}, ${otherReaders[1].userName}`
-                          : `Seen by ${otherReaders[0].userName} +${otherReaders.length - 1}`
+                          ? `Seen by ${getSafeName(otherReaders[0])}, ${getSafeName(otherReaders[1])}`
+                          : `Seen by ${getSafeName(otherReaders[0])} +${otherReaders.length - 1}`
                         : latestSeenTime
                         ? `Seen · ${latestSeenTime}`
                         : 'Seen';
