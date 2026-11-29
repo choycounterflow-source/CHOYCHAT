@@ -58,8 +58,9 @@ import {
   type LoanDueAlertItem,
   type LoanDueReminderPrefs,
 } from '../utils/loanDueNotifications';
-import { LoanCalculatorCard } from './LoanCalculatorCard';
 import { LoanAmortizationTableCard } from './LoanAmortizationTableCard';
+import { LoanCalculatorCard } from './LoanCalculatorCard';
+import { LoanInstallmentBreakdownChartCard } from './LoanInstallmentBreakdownChartCard';
 
 const CHOYCHAT_OFFICIAL_GCASH_QR_URL = '/assets/aistudio/GCash-MyQR-29112026141024.PNG_5de21dc0.jpg';
 
@@ -76,7 +77,10 @@ export interface LoanConfigData {
   maxAmount: number;
   presetAmounts: number[];
   interestRatePer5DaysPercent: number;
+  extendedRatePer5DaysPercent?: number;
   termDays: number;
+  minTermDays?: number;
+  maxTermDays?: number;
   bankOptions: string[];
   accountTypes: string[];
   updatedAt: string;
@@ -105,6 +109,7 @@ export interface LoanApplicationItem {
   accountType: string;
   loanAmount: number;
   interestRatePer5DaysPercent: number;
+  extendedRatePer5DaysPercent?: number;
   termDays: number;
   fiveDayPeriods: number;
   interestPer5DaysPhp: number;
@@ -164,8 +169,11 @@ const DEFAULT_LOAN_CFG: LoanConfigData = {
   minAmount: 1000,
   maxAmount: 50000,
   presetAmounts: [1000, 3000, 5000, 10000, 20000, 50000],
-  interestRatePer5DaysPercent: 0.2,
+  interestRatePer5DaysPercent: 2,
+  extendedRatePer5DaysPercent: 3,
   termDays: 30,
+  minTermDays: 30,
+  maxTermDays: 60,
   bankOptions: [
     'GCash',
     'Maya',
@@ -322,6 +330,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
   const [receivingBankAccount, setReceivingBankAccount] = useState('');
   const [accountType, setAccountType] = useState('E-Wallet (GCash / Maya)');
   const [loanAmount, setLoanAmount] = useState<number>(5000);
+  const [selectedTermDays, setSelectedTermDays] = useState<number>(30);
   const [emergencyContacts, setEmergencyContacts] = useState<[LoanEmergencyContact, LoanEmergencyContact, LoanEmergencyContact]>([
     { completeName: '', relation: '', mobileNumber: '' },
     { completeName: '', relation: '', mobileNumber: '' },
@@ -403,27 +412,37 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
     void loadLoanData();
   }, [loadLoanData]);
 
-  // 0.2% interest per 5 days over 30 days calculation
+  // Silent background calculation: 2% per 5 days within 30 days; 3% per 5 days if past 30 days (up to 60 days)
   const calc = useMemo(() => {
     const safeAmt = Math.max(0, Number(loanAmount) || 0);
-    const rate = Number(config.interestRatePer5DaysPercent) || 0.2;
-    const termDays = Number(config.termDays) || 30;
-    const fiveDayPeriods = Math.max(1, Math.round(termDays / 5));
+    const rate = Number(config.interestRatePer5DaysPercent) || 2;
+    const extendedRate = Number(config.extendedRatePer5DaysPercent) || 3;
+    const minTerm = Number(config.minTermDays) || 30;
+    const maxTerm = Math.max(minTerm, Number(config.maxTermDays) || 60);
+    const termDays = Math.min(maxTerm, Math.max(minTerm, Number(selectedTermDays) || Number(config.termDays) || 30));
+    const baseDays = Math.min(termDays, 30);
+    const extraDays = Math.max(0, termDays - 30);
+    const basePeriods = Math.max(1, Math.round(baseDays / 5));
+    const extraPeriods = extraDays > 0 ? Math.ceil(extraDays / 5) : 0;
+    const fiveDayPeriods = basePeriods + extraPeriods;
     const interestPer5Days = Number(((safeAmt * rate) / 100).toFixed(2));
-    const totalInterestPercent = Number((rate * fiveDayPeriods).toFixed(2));
-    const totalInterestPhp = Number((interestPer5Days * fiveDayPeriods).toFixed(2));
+    const extendedInterestPer5Days = Number(((safeAmt * extendedRate) / 100).toFixed(2));
+    const totalInterestPercent = Number((rate * basePeriods + extendedRate * extraPeriods).toFixed(2));
+    const totalInterestPhp = Number((interestPer5Days * basePeriods + extendedInterestPer5Days * extraPeriods).toFixed(2));
     const totalPayablePhp = Number((safeAmt + totalInterestPhp).toFixed(2));
     return {
       safeAmt,
       rate,
+      extendedRate,
       termDays,
       fiveDayPeriods,
       interestPer5Days,
+      extendedInterestPer5Days,
       totalInterestPercent,
       totalInterestPhp,
       totalPayablePhp,
     };
-  }, [loanAmount, config.interestRatePer5DaysPercent, config.termDays]);
+  }, [loanAmount, selectedTermDays, config.interestRatePer5DaysPercent, config.extendedRatePer5DaysPercent, config.termDays, config.minTermDays, config.maxTermDays]);
 
   // Per-loan balance & interest breakdown for Payment History view
   const loanProgressMap = useMemo(() => {
@@ -1014,6 +1033,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
           receivingBankAccount,
           accountType,
           loanAmount: Number(loanAmount),
+          termDays: Number(selectedTermDays) || 30,
           emergencyContacts,
         }),
       });
@@ -1119,7 +1139,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
       doc.text('Official Loan Payment History & Balance Receipt', marginX, 22);
       doc.setFontSize(8);
       doc.text(
-        `Standard Terms: ${config.interestRatePer5DaysPercent}% interest per 5 days (${config.termDays} days to pay)`,
+        `Standard Terms: ${config.interestRatePer5DaysPercent || 2}% interest every 5 days (30-60 days; ${config.extendedRatePer5DaysPercent || 3}%/5 days past 30 days)`,
         marginX,
         28
       );
@@ -1643,7 +1663,10 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
           maxAmount: Number(adminDraft.maxAmount),
           presetAmounts: parsedPresets,
           interestRatePer5DaysPercent: Number(adminDraft.interestRatePer5DaysPercent),
+          extendedRatePer5DaysPercent: Number(adminDraft.extendedRatePer5DaysPercent ?? 3),
           termDays: Number(adminDraft.termDays),
+          minTermDays: 30,
+          maxTermDays: 60,
           bankOptions: parsedBanks,
           accountTypes: parsedAccountTypes,
         }),
@@ -1750,7 +1773,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                 )}
               </div>
               <p className={`text-xs sm:text-sm mt-1 ${theme.textMuted}`}>
-                Low-interest community loan · <strong className={theme.textMain}>{config.interestRatePer5DaysPercent}% interest per 5 days</strong> ({config.termDays} days to pay)
+                Flexible community loan · Pay within 30 to 60 days
               </p>
             </div>
           </div>
@@ -1830,7 +1853,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
               Loan Service · Coming Soon
             </div>
             <p className={`mt-0.5 ${theme.textMain}`}>
-              {config.comingSoonMessage || 'Choy Loan is Coming Soon! Preview the available loan amounts, 0.2% per 5 days interest (30 days to pay), and verification requirements below.'}
+              {config.comingSoonMessage || 'Choy Loan is Coming Soon! Preview the available loan amounts and verification requirements below.'}
             </p>
           </div>
         </div>
@@ -2524,6 +2547,18 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
             )}
           </div>
 
+          {/* Principal vs. Interest Breakdown per Installment Chart */}
+          <LoanInstallmentBreakdownChartCard
+            loans={myApplications}
+            payments={myPayments}
+            loanProgressMap={loanProgressMap}
+            selectedLoanId={historyFilterLoanId}
+            onSelectLoanId={(loanId) => setHistoryFilterLoanId(loanId)}
+            includePending={includePendingInChart}
+            onToggleIncludePending={() => setIncludePendingInChart((v) => !v)}
+            theme={theme}
+          />
+
           {/* Projected Amortization Schedule Table */}
           <LoanAmortizationTableCard
             loans={myApplications}
@@ -2679,7 +2714,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                   Admin Loan Setup &amp; Terms
                 </h2>
                 <p className={`text-xs ${theme.textMuted}`}>
-                  Configure Coming Soon / Live mode, available loan limits, 0.2% interest per 5 days, 30-day repayment term, and supported banks.
+                  Configure Coming Soon / Live mode, available loan limits, 2% interest per 5 days (days 1–30), 3% per 5 days past 30 days (up to 60 days), and supported banks.
                 </p>
               </div>
               <button
@@ -2720,27 +2755,46 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                 />
               </div>
               <div>
-                <label className={labelClass}>Interest Rate per 5 Days (%)</label>
+                <label className={labelClass}>Interest Rate per 5 Days — Days 1–30 (%)</label>
                 <input
                   type="number"
-                  step="0.05"
-                  min={0.01}
+                  step="0.1"
+                  min={0.1}
                   max={25}
                   value={adminDraft.interestRatePer5DaysPercent}
                   onChange={(e) =>
-                    setAdminDraft((d) => ({ ...d, interestRatePer5DaysPercent: Number(e.target.value) || 0.2 }))
+                    setAdminDraft((d) => ({ ...d, interestRatePer5DaysPercent: Number(e.target.value) || 2 }))
                   }
                   className={inputClass}
                 />
               </div>
               <div>
-                <label className={labelClass}>Repayment Term (Days to Pay)</label>
+                <label className={labelClass}>Extended Rate per 5 Days — Past 30 Days (%)</label>
                 <input
                   type="number"
-                  min={5}
-                  max={365}
+                  step="0.1"
+                  min={0.1}
+                  max={25}
+                  value={adminDraft.extendedRatePer5DaysPercent ?? 3}
+                  onChange={(e) =>
+                    setAdminDraft((d) => ({ ...d, extendedRatePer5DaysPercent: Number(e.target.value) || 3 }))
+                  }
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label className={labelClass}>Default Repayment Term (30–60 Days)</label>
+                <input
+                  type="number"
+                  min={30}
+                  max={60}
                   value={adminDraft.termDays}
-                  onChange={(e) => setAdminDraft((d) => ({ ...d, termDays: Number(e.target.value) || 30 }))}
+                  onChange={(e) =>
+                    setAdminDraft((d) => ({
+                      ...d,
+                      termDays: Math.min(60, Math.max(30, Number(e.target.value) || 30)),
+                    }))
+                  }
                   className={inputClass}
                 />
               </div>
@@ -3026,16 +3080,32 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
       ) : (
         /* ==================== BORROWER LOAN VIEW ==================== */
         <div className="space-y-6">
-          {/* Loan Available & 0.2% per 5 days (30 days to pay) Calculator */}
+          {/* Loan Terms & Quick Amount Selection (Calculation runs silently in background — not displayed on dashboard) */}
           <div className={`rounded-2xl border ${theme.cardBorder} ${theme.cardBg} p-5 shadow-lg space-y-4`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className={`text-base sm:text-lg font-black ${theme.textMain} flex items-center gap-2`}>
-                <Landmark className="w-5 h-5 text-emerald-500" />
-                Loan Available &amp; Interest Breakdown
+                <Landmark className="w-5 h-5 text-blue-500 dark:text-sky-400" />
+                Loan Available &amp; Terms
               </h2>
-              <span className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
+              <span className="text-xs font-extrabold text-blue-700 dark:text-sky-400">
                 Available Range: ₱{config.minAmount.toLocaleString()} – ₱{config.maxAmount.toLocaleString()}
               </span>
+            </div>
+
+            {/* Clear Interest & Repayment Rule Notice */}
+            <div className="rounded-xl border border-blue-500/30 bg-blue-50/70 dark:bg-[#0D1A38] p-4 space-y-2">
+              <div className="flex items-start gap-2.5">
+                <Percent className="w-4 h-4 text-blue-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                <div className="space-y-1 text-xs sm:text-sm leading-relaxed">
+                  <p className={`font-extrabold ${theme.textMain}`}>
+                    {calc.rate}% / interest — You can pay in 30 days to 60 days.
+                  </p>
+                  <p className={theme.textMuted}>
+                    Every 5 days is <strong className={theme.textMain}>{calc.rate}% interest</strong>. If the 30 days is exceeded (kung molapas og 30 days), the {calc.rate}% becomes{' '}
+                    <strong className="text-amber-600 dark:text-amber-400">{calc.extendedRate}% per 5 days</strong>.
+                  </p>
+                </div>
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -3046,70 +3116,29 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                   onClick={() => setLoanAmount(amt)}
                   className={`px-3.5 py-2 rounded-xl text-xs font-black transition border ${
                     Number(loanAmount) === amt
-                      ? 'bg-emerald-600 text-white border-emerald-500 shadow'
-                      : `${theme.cardBorder} ${theme.textMain} hover:bg-emerald-500/10`
+                      ? 'bg-[#2563EB] text-white border-blue-400 shadow'
+                      : `${theme.cardBorder} ${theme.textMain} hover:bg-blue-500/10`
                   }`}
                 >
                   ₱{amt.toLocaleString()}
                 </button>
               ))}
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="rounded-xl p-3.5 bg-emerald-500/10 border border-emerald-500/25">
-                <div className="text-[11px] font-bold uppercase text-emerald-600 dark:text-emerald-300">
-                  Selected Loan Amount
-                </div>
-                <div className={`text-xl font-black mt-0.5 ${theme.textMain}`}>
-                  ₱{calc.safeAmt.toLocaleString()}
-                </div>
-              </div>
-              <div className="rounded-xl p-3.5 bg-amber-500/10 border border-amber-500/25">
-                <div className="text-[11px] font-bold uppercase text-amber-600 dark:text-amber-300">
-                  {calc.rate}% Interest per 5 Days
-                </div>
-                <div className={`text-xl font-black mt-0.5 ${theme.textMain}`}>
-                  ₱{calc.interestPer5Days.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </div>
-                <div className={`text-[10px] ${theme.textMuted}`}>Every 5 days ({calc.fiveDayPeriods} periods)</div>
-              </div>
-              <div className="rounded-xl p-3.5 bg-sky-500/10 border border-sky-500/25">
-                <div className="text-[11px] font-bold uppercase text-sky-600 dark:text-sky-300">
-                  Total Interest ({calc.termDays} Days)
-                </div>
-                <div className={`text-xl font-black mt-0.5 ${theme.textMain}`}>
-                  ₱{calc.totalInterestPhp.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </div>
-                <div className={`text-[10px] ${theme.textMuted}`}>{calc.rate}% × {calc.fiveDayPeriods} = {calc.totalInterestPercent}% total</div>
-              </div>
-              <div className="rounded-xl p-3.5 bg-gradient-to-br from-emerald-600 to-teal-700 text-white shadow">
-                <div className="text-[11px] font-bold uppercase text-emerald-100">
-                  Total Pay in {calc.termDays} Days
-                </div>
-                <div className="text-xl font-black mt-0.5">
-                  ₱{calc.totalPayablePhp.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                </div>
-                <div className="text-[10px] text-emerald-100">Principal + {calc.rate}% / 5 days</div>
-              </div>
-            </div>
           </div>
 
           {/* Interactive Monthly Loan Payment Calculator */}
           <LoanCalculatorCard
-            defaultAmount={loanAmount}
+            defaultAmount={Number(loanAmount) || config.minAmount}
             minAllowedAmount={config.minAmount}
             maxAllowedAmount={config.maxAmount}
-            choyRatePer5DaysPercent={config.interestRatePer5DaysPercent}
-            theme={theme}
-            onApplyAmountToForm={(amountPhp) => {
-              setLoanAmount(amountPhp);
-              setNotice({
-                type: 'success',
-                text: `Loan amount updated to ₱${amountPhp.toLocaleString()} in your application form below.`,
-              });
-              const formEl = document.getElementById('choy-loan-application-form');
-              formEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            choyRatePer5DaysPercent={calc.rate}
+            onApplyAmountToForm={(amt) => {
+              setLoanAmount(amt);
+              document
+                .getElementById('choy-loan-application-form')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
             }}
+            theme={theme}
           />
 
           {/* Complete Borrower Application Form */}
@@ -3341,6 +3370,20 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                   />
                 </div>
                 <div>
+                  <label className={labelClass}>Repayment Period (30 to 60 Days) *</label>
+                  <select
+                    value={selectedTermDays}
+                    onChange={(e) => setSelectedTermDays(Number(e.target.value) || 30)}
+                    className={inputClass}
+                  >
+                    {[30, 35, 40, 45, 50, 55, 60].map((days) => (
+                      <option key={days} value={days}>
+                        {days} Days {days <= 30 ? `(${calc.rate}% / 5 days)` : `(${calc.rate}% first 30d, ${calc.extendedRate}% / 5d past 30d)`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
                   <label className={labelClass}>Type of Account *</label>
                   <select
                     value={accountType}
@@ -3437,9 +3480,9 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
             {/* Submit Bar */}
             <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className={`text-xs ${theme.textMuted}`}>
-                Summary: <strong className={theme.textMain}>₱{calc.safeAmt.toLocaleString()}</strong> ·{' '}
-                <strong className="text-emerald-600 dark:text-emerald-400">
-                  {calc.rate}% / 5 days (Pay ₱{calc.totalPayablePhp.toLocaleString()} in {calc.termDays} days)
+                Selected Amount: <strong className={theme.textMain}>₱{calc.safeAmt.toLocaleString()}</strong> ·{' '}
+                <strong className="text-blue-700 dark:text-sky-400">
+                  {calc.termDays} Days Term ({calc.rate}% / 5 days · {calc.extendedRate}% / 5 days past 30 days)
                 </strong>
               </div>
               <button

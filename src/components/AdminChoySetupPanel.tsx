@@ -195,7 +195,7 @@ const FEATURE_TOGGLE_CATALOG: Array<{
   {
     key: 'loan',
     label: 'Loan (Coming Soon / Live)',
-    description: 'Community Loan application with 0.2% interest per 5 days (30 days to pay), Valid ID & Emergency Contacts',
+    description: 'Community Loan application with 2% interest per 5 days (30–60 days; 3% per 5 days past 30 days), Valid ID & Emergency Contacts',
     icon: Banknote,
   },
   {

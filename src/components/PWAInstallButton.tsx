@@ -41,18 +41,18 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       </button>
 
       {showGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 dark:bg-slate-950/85 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-2xl space-y-4 text-left">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#040717]/75 dark:bg-[#040717]/88 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#0A1124] border border-slate-200 dark:border-[#1E325C] p-5 shadow-2xl space-y-4 text-left">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#1A294B] pb-3">
               <div className="flex items-center gap-2.5">
                 <img
                   src="/pwa-192x192.png"
                   alt="Choy Chat"
-                  className="w-8 h-8 rounded-lg border border-emerald-500/60 object-cover shadow-xs"
+                  className="w-8 h-8 rounded-lg border border-blue-500/60 object-cover shadow-xs"
                 />
                 <div>
                   <h3 className="text-sm font-bold text-slate-950 dark:text-white leading-tight">Install Choy Chat</h3>
-                  <p className="text-[11px] text-emerald-700 dark:text-emerald-400">Home Screen App</p>
+                  <p className="text-[11px] text-blue-700 dark:text-sky-400">Home Screen App</p>
                 </div>
               </div>
               <button
@@ -81,7 +81,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <button
               type="button"
               onClick={() => setShowGuide(false)}
-              className="w-full py-2.5 rounded-xl bg-[#0D4F2B] hover:bg-[#0A3E22] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold transition"
+              className="w-full py-2.5 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] dark:bg-[#2563EB] dark:hover:bg-[#1D4ED8] text-white text-xs font-bold transition"
             >
               Got It
             </button>

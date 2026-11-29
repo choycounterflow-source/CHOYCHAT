@@ -8195,11 +8195,24 @@ app.post('/api/choy/loan/apply', requireAuth, async (req: AuthedRequest, res: Re
       }
     }
 
-    const rate = Number(config.interestRatePer5DaysPercent) || 0.2;
-    const termDays = Number(config.termDays) || 30;
-    const fiveDayPeriods = Math.max(1, Math.round(termDays / 5));
+    const rate = Number(config.interestRatePer5DaysPercent) || 2;
+    const extendedRate = Number(config.extendedRatePer5DaysPercent) || 3;
+    const minTerm = Number(config.minTermDays) || 30;
+    const maxTerm = Math.max(minTerm, Number(config.maxTermDays) || 60);
+    const requestedTerm = Number(body.termDays);
+    const termDays = Number.isFinite(requestedTerm)
+      ? Math.min(maxTerm, Math.max(minTerm, Math.round(requestedTerm)))
+      : Math.min(maxTerm, Math.max(minTerm, Number(config.termDays) || 30));
+    const baseDays = Math.min(termDays, 30);
+    const extraDays = Math.max(0, termDays - 30);
+    const basePeriods = Math.max(1, Math.round(baseDays / 5));
+    const extraPeriods = extraDays > 0 ? Math.ceil(extraDays / 5) : 0;
+    const fiveDayPeriods = basePeriods + extraPeriods;
     const interestPer5DaysPhp = Number(((loanAmount * rate) / 100).toFixed(2));
-    const totalInterestPhp = Number((interestPer5DaysPhp * fiveDayPeriods).toFixed(2));
+    const extendedInterestPer5DaysPhp = Number(((loanAmount * extendedRate) / 100).toFixed(2));
+    const totalInterestPhp = Number(
+      (interestPer5DaysPhp * basePeriods + extendedInterestPer5DaysPhp * extraPeriods).toFixed(2)
+    );
     const totalPayablePhp = Number((loanAmount + totalInterestPhp).toFixed(2));
     const now = new Date().toISOString();
 
@@ -8226,6 +8239,7 @@ app.post('/api/choy/loan/apply', requireAuth, async (req: AuthedRequest, res: Re
       accountType,
       loanAmount,
       interestRatePer5DaysPercent: rate,
+      extendedRatePer5DaysPercent: extendedRate,
       termDays,
       fiveDayPeriods,
       interestPer5DaysPhp,
@@ -8276,7 +8290,11 @@ app.put('/api/choy/admin/loan/config', requireAuth, requireAdmin, async (req: Au
       presetAmounts: Array.isArray(body.presetAmounts) ? body.presetAmounts : undefined,
       interestRatePer5DaysPercent:
         body.interestRatePer5DaysPercent !== undefined ? Number(body.interestRatePer5DaysPercent) : undefined,
+      extendedRatePer5DaysPercent:
+        body.extendedRatePer5DaysPercent !== undefined ? Number(body.extendedRatePer5DaysPercent) : undefined,
       termDays: body.termDays !== undefined ? Number(body.termDays) : undefined,
+      minTermDays: body.minTermDays !== undefined ? Number(body.minTermDays) : undefined,
+      maxTermDays: body.maxTermDays !== undefined ? Number(body.maxTermDays) : undefined,
       bankOptions: Array.isArray(body.bankOptions) ? body.bankOptions : undefined,
       accountTypes: Array.isArray(body.accountTypes) ? body.accountTypes : undefined,
     });

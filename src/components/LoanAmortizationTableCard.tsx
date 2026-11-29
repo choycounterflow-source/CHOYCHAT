@@ -140,7 +140,13 @@ export const LoanAmortizationTableCard: React.FC<LoanAmortizationTableCardProps>
     const anchorMs = isRemainingMode ? nowMs : startMs;
 
     const basePrincipalPerPeriod = Number((principalPool / periods).toFixed(2));
-    const baseInterestPerPeriod = Number((interestPool / periods).toFixed(2));
+    const baseRate = Number(targetLoan.interestRatePer5DaysPercent) || 2;
+    const extendedRate = Number(targetLoan.extendedRatePer5DaysPercent) || 3;
+    const periodWeights = Array.from({ length: periods }, (_, idx) => {
+      const elapsedDays = (idx + 1) * stepDays;
+      return elapsedDays > 30 ? extendedRate : baseRate;
+    });
+    const weightTotal = periodWeights.reduce((acc, w) => acc + w, 0) || periods;
 
     const rows: AmortizationRow[] = [];
     let runningBalance = totalPool;
@@ -156,9 +162,10 @@ export const LoanAmortizationTableCard: React.FC<LoanAmortizationTableCardProps>
       const principalPortion = isLast
         ? Math.max(0, Number((principalPool - allocatedPrincipal).toFixed(2)))
         : basePrincipalPerPeriod;
+      const weightedInterest = Number(((interestPool * periodWeights[i - 1]) / weightTotal).toFixed(2));
       const interestPortion = isLast
         ? Math.max(0, Number((interestPool - allocatedInterest).toFixed(2)))
-        : baseInterestPerPeriod;
+        : weightedInterest;
 
       allocatedPrincipal = Number((allocatedPrincipal + principalPortion).toFixed(2));
       allocatedInterest = Number((allocatedInterest + interestPortion).toFixed(2));
@@ -252,7 +259,11 @@ export const LoanAmortizationTableCard: React.FC<LoanAmortizationTableCardProps>
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                {targetLoan.interestRatePer5DaysPercent}% per 5 days ({targetLoan.termDays} days)
+                {targetLoan.interestRatePer5DaysPercent}% / 5 days
+                {targetLoan.termDays > 30
+                  ? ` (${targetLoan.extendedRatePer5DaysPercent || 3}% / 5d past 30d)`
+                  : ''}{' '}
+                · {targetLoan.termDays} days
               </span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">

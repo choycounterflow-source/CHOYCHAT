@@ -287,8 +287,11 @@ export interface StoredLoanConfig {
   minAmount: number;
   maxAmount: number;
   presetAmounts: number[];
-  interestRatePer5DaysPercent: number; // default 0.2%
-  termDays: number; // default 30 days
+  interestRatePer5DaysPercent: number; // default 2% (days 1-30)
+  extendedRatePer5DaysPercent?: number; // default 3% (past 30 days up to 60 days)
+  termDays: number; // default 30 days (30-60 days allowed)
+  minTermDays?: number; // default 30 days
+  maxTermDays?: number; // default 60 days
   bankOptions: string[];
   accountTypes: string[];
   updatedAt: string;
@@ -317,6 +320,7 @@ export interface StoredLoanApplication {
   accountType: string;
   loanAmount: number;
   interestRatePer5DaysPercent: number;
+  extendedRatePer5DaysPercent?: number;
   termDays: number;
   fiveDayPeriods: number;
   interestPer5DaysPhp: number;
@@ -719,7 +723,7 @@ export const DEFAULT_BLOG_POSTS: StoredBlogPost[] = [
     slug: 'choy-loan-fair-community-credit-amortization-and-smart-reminders',
     title: 'CHOY LOAN: Transparent Community Lending with Clear Calculators, Amortization, and PDF Receipts',
     excerpt:
-      'Access structured 30-day micro-loans with upfront 0.2% per 5-day terms, an interactive payment calculator, balance paydown charts, 3-day due reminders, and downloadable PDF receipts.',
+      'Access flexible 30 to 60-day community loans with 2% interest every 5 days (3% per 5 days beyond 30 days), balance paydown charts, 3-day due reminders, and downloadable PDF receipts.',
     content: [
       'Unexpected bills, small-business restocking, and family milestones sometimes call for quick, trustworthy financial support. CHOY LOAN replaces guesswork with complete transparency from the very first calculation to the final paid installment.',
       'Before applying, borrowers can test loan amounts and terms using the built-in Monthly Loan Payment Calculator. Once active, the Loan Payment History dashboard provides an interactive balance paydown chart, a full projected amortization schedule, recurring 3-day due-date alerts, and one-click official PDF receipts for every payment made.',
@@ -966,8 +970,11 @@ export const DEFAULT_LOAN_CONFIG: StoredLoanConfig = {
   minAmount: 1000,
   maxAmount: 50000,
   presetAmounts: [1000, 3000, 5000, 10000, 20000, 50000],
-  interestRatePer5DaysPercent: 0.2,
+  interestRatePer5DaysPercent: 2,
+  extendedRatePer5DaysPercent: 3,
   termDays: 30,
+  minTermDays: 30,
+  maxTermDays: 60,
   bankOptions: ['GCash', 'Maya', 'BDO', 'BPI', 'Metrobank', 'LandBank', 'UnionBank', 'PNB', 'RCBC', 'Chinabank', 'Security Bank', 'GoTyme', 'SeaBank'],
   accountTypes: ['Savings Account', 'Checking Account', 'E-Wallet (GCash / Maya)', 'Payroll Account'],
   updatedAt: new Date(0).toISOString(),
@@ -5541,17 +5548,30 @@ export class ChoyStore {
 
   public async getLoanConfig(): Promise<StoredLoanConfig> {
     await this.ready();
+    const normalizeCfg = (raw: Partial<StoredLoanConfig>): StoredLoanConfig => {
+      const merged: StoredLoanConfig = {
+        ...DEFAULT_LOAN_CONFIG,
+        ...raw,
+      };
+      // Upgrade legacy 0.2% default to 2% per 5 days + 3% after 30 days
+      if (Math.abs(Number(merged.interestRatePer5DaysPercent) - 0.2) < 0.001) {
+        merged.interestRatePer5DaysPercent = 2;
+      }
+      if (!Number.isFinite(Number(merged.extendedRatePer5DaysPercent)) || Number(merged.extendedRatePer5DaysPercent) <= 0) {
+        merged.extendedRatePer5DaysPercent = 3;
+      }
+      merged.minTermDays = Number(merged.minTermDays) || 30;
+      merged.maxTermDays = Math.max(merged.minTermDays, Number(merged.maxTermDays) || 60);
+      return merged;
+    };
     if (this.usePostgres && this.pool) {
       const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['loan_config']);
       if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
-        return {
-          ...DEFAULT_LOAN_CONFIG,
-          ...(res.rows[0].data as Partial<StoredLoanConfig>),
-        };
+        return normalizeCfg(res.rows[0].data as Partial<StoredLoanConfig>);
       }
       return { ...DEFAULT_LOAN_CONFIG };
     }
-    return { ...DEFAULT_LOAN_CONFIG, ...this.memLoanConfig };
+    return normalizeCfg(this.memLoanConfig);
   }
 
   public async saveLoanConfig(raw: Partial<StoredLoanConfig>): Promise<StoredLoanConfig> {
@@ -5571,6 +5591,8 @@ export class ChoyStore {
     const accountTypes = Array.isArray(raw.accountTypes)
       ? raw.accountTypes.map((s) => String(s || '').trim().slice(0, 60)).filter(Boolean).slice(0, 12)
       : current.accountTypes;
+    const minTermDays = Math.round(clampNum(raw.minTermDays ?? current.minTermDays ?? 30, 5, 180));
+    const maxTermDays = Math.max(minTermDays, Math.round(clampNum(raw.maxTermDays ?? current.maxTermDays ?? 60, 30, 365)));
     const cleaned: StoredLoanConfig = {
       enabled: typeof raw.enabled === 'boolean' ? raw.enabled : current.enabled,
       comingSoonMessage:
@@ -5585,7 +5607,14 @@ export class ChoyStore {
         0.01,
         25
       ),
-      termDays: Math.round(clampNum(raw.termDays ?? current.termDays, 5, 365)),
+      extendedRatePer5DaysPercent: clampNum(
+        raw.extendedRatePer5DaysPercent ?? current.extendedRatePer5DaysPercent ?? 3,
+        0.01,
+        25
+      ),
+      termDays: Math.round(clampNum(raw.termDays ?? current.termDays, minTermDays, maxTermDays)),
+      minTermDays,
+      maxTermDays,
       bankOptions: bankOptions.length > 0 ? bankOptions : DEFAULT_LOAN_CONFIG.bankOptions,
       accountTypes: accountTypes.length > 0 ? accountTypes : DEFAULT_LOAN_CONFIG.accountTypes,
       updatedAt: new Date().toISOString(),

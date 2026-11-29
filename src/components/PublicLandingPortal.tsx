@@ -212,7 +212,7 @@ const FALLBACK_PUBLIC_ARTICLES: PublicBlogPost[] = [
     title: 'CHOY LOAN: Transparent Community Lending with Clear Calculators, Amortization, and PDF Receipts',
     category: 'CHOY LOAN',
     excerpt:
-      'Access structured 30-day micro-loans with upfront 0.2% per 5-day terms, an interactive payment calculator, balance paydown charts, 3-day due reminders, and downloadable PDF receipts.',
+      'Access flexible 30 to 60-day community loans with 2% interest every 5 days (3% per 5 days beyond 30 days), balance paydown charts, 3-day due reminders, and downloadable PDF receipts.',
     content:
       'Unexpected bills, small-business restocking, and family milestones sometimes call for quick, trustworthy financial support. CHOY LOAN replaces guesswork with complete transparency from the very first calculation to the final paid installment.\n\nBefore applying, borrowers can test loan amounts and terms using the built-in Monthly Loan Payment Calculator. Once active, the Loan Payment History dashboard provides an interactive balance paydown chart, a full projected amortization schedule, recurring 3-day due-date alerts, and one-click official PDF receipts for every payment made.\n\nBacked by verified Philippine ID onboarding, direct bank or GCash QR settlement, and clear admin review, CHOY LOAN makes responsible borrowing straightforward and stress-free.',
     author: 'Choy Finance & Credit Desk',
@@ -428,11 +428,11 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
 
   return (
     <div
-      className="min-h-screen bg-[#FAF9F6] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
+      className="min-h-screen bg-[#FAF9F6] dark:bg-[#040717] text-slate-900 dark:text-slate-100 flex flex-col"
       style={{ fontFamily: "'DM Sans', system-ui, -apple-system, sans-serif" }}
     >
       {/* Semantic Header — Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 h-16 bg-[#FAF9F6]/95 dark:bg-slate-950/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+      <header className="sticky top-0 z-40 h-16 bg-[#FAF9F6]/95 dark:bg-[#060C1F]/95 backdrop-blur border-b border-slate-200 dark:border-[#1A294B]">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           {/* Left: Single-element brand wordmark */}
           <button
@@ -440,9 +440,11 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
             onClick={() => navigateTo('home')}
             className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
           >
-            <span className="w-8 h-8 rounded-lg bg-[#0D4F2B] text-white font-extrabold text-sm flex items-center justify-center">
-              C
-            </span>
+            <img
+              src="/pwa-192x192.png"
+              alt="Choy Chat"
+              className="w-8 h-8 rounded-lg object-cover border border-blue-500/45 shadow-xs"
+            />
             <span
               className="text-lg font-extrabold tracking-tight text-slate-950 dark:text-white"
               style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}

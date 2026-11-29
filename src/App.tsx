@@ -122,6 +122,7 @@ import {
   type InvestPanelView,
 } from './components/InvestPanel';
 import { LoanPanel } from './components/LoanPanel';
+import { SidebarRealisticIcon, type SidebarIconId } from './components/SidebarRealisticIcon';
 import {
   SwertresBallRow,
   getSwertresDrawWindow,
@@ -7696,12 +7697,12 @@ export default function App() {
   // Loading state while checking server status
   if (!authChecked) {
     return (
-      <div className="fixed inset-0 bg-[#FAF9F6] dark:bg-slate-950 text-slate-950 dark:text-slate-100 flex flex-col items-center justify-center gap-3.5 p-4">
-        <div className="w-20 h-20 rounded-2xl overflow-hidden border-2 border-[#0D4F2B] dark:border-emerald-500/60 bg-slate-950 p-1 shadow-xl">
+      <div className="fixed inset-0 bg-[#F8FAFC] dark:bg-[#040717] text-slate-950 dark:text-slate-100 flex flex-col items-center justify-center gap-3.5 p-4">
+        <div className="w-20 h-20 rounded-2xl overflow-hidden border-2 border-[#1D4ED8] dark:border-blue-500/60 bg-[#0A1124] p-1 shadow-xl">
           <img src={DEFAULT_AVATAR} alt="Choy Chat" className="w-full h-full object-contain rounded-xl" />
         </div>
-        <div className="flex items-center gap-2 text-xs text-[#0D4F2B] dark:text-emerald-400 font-semibold">
-          <Loader2 className="w-4 h-4 animate-spin text-[#EA580C]" /> Connecting to Choy Chat...
+        <div className="flex items-center gap-2 text-xs text-[#1D4ED8] dark:text-sky-400 font-semibold">
+          <Loader2 className="w-4 h-4 animate-spin text-[#2563EB] dark:text-sky-400" /> Connecting to Choy Chat...
         </div>
       </div>
     );
@@ -8321,15 +8322,15 @@ export default function App() {
           );
         })()}
 
-      {/* DESKTOP SIDEBAR NAVIGATION */}
-      <aside className="hidden md:flex md:w-64 lg:w-[272px] bg-slate-950 text-white border-r border-slate-800 flex-col shrink-0 overflow-hidden select-none">
+      {/* DESKTOP SIDEBAR NAVIGATION — DUAL-THEME ARCHITECTURAL SLATE / OBSIDIAN SAPPHIRE */}
+      <aside className="hidden md:flex md:w-64 lg:w-[276px] bg-gradient-to-b from-[#F4F7FC] via-[#EDF2FA] to-[#E5ECF7] dark:from-[#090F22] dark:via-[#0D1630] dark:to-[#070C1B] text-slate-900 dark:text-slate-100 border-r border-slate-300/90 dark:border-[#1E2F59] flex-col shrink-0 overflow-hidden select-none shadow-[4px_0_24px_rgba(15,23,42,0.08)] dark:shadow-[4px_0_24px_rgba(2,6,23,0.45)] transition-colors">
         {/* Top Brand Header */}
-        <div className="px-4 py-4 border-b border-slate-800 flex items-center gap-3 shrink-0">
+        <div className="px-4 py-4 border-b border-slate-200/90 dark:border-[#1E2F59] bg-white/85 dark:bg-[#0B1229]/85 flex items-center gap-3 shrink-0">
           <button
             type="button"
             onClick={() => setIsAppIconShareModalOpen(true)}
-            className="relative w-11 h-11 rounded-xl border-2 border-emerald-500/70 bg-[#0D4F2B] p-0.5 shrink-0 hover:scale-105 transition shadow-sm cursor-pointer overflow-hidden"
-            title={`Open App Icon Emoji Link (${activeEmojiLink?.emojiCode || '🔐🟢💬✨🚀'})`}
+            className="relative w-11 h-11 rounded-xl border-2 border-blue-500/65 dark:border-sky-400/60 bg-gradient-to-b from-[#172852] to-[#0B132B] p-0.5 shrink-0 hover:scale-105 transition shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_10px_rgba(15,23,42,0.25)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_10px_rgba(2,6,23,0.5)] cursor-pointer overflow-hidden"
+            title={`Open App Icon Emoji Link (${activeEmojiLink?.emojiCode || '🔐🔵💬✨🚀'})`}
           >
             <img
               src={activeEmojiLink?.iconUrl || DEFAULT_AVATAR}
@@ -8338,53 +8339,53 @@ export default function App() {
             />
           </button>
           <div className="min-w-0 flex-1">
-            <div className="text-[17px] font-extrabold text-white leading-tight tracking-tight truncate">
+            <div className="text-[17px] font-extrabold text-slate-950 dark:text-white leading-tight tracking-tight truncate">
               Choy Chat
             </div>
-            <div className="text-xs font-medium text-emerald-400 truncate mt-0.5">
+            <div className="text-xs font-medium text-[#1D4ED8] dark:text-sky-300 truncate mt-0.5">
               All What You Want
             </div>
           </div>
         </div>
 
         {/* Scrollable Profile Card + Single-Column Navigation */}
-        <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-4">
+        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-4">
           {/* User / Admin Identity Card */}
           <button
             type="button"
             onClick={() => setActiveTab('profile')}
-            className="w-full rounded-2xl bg-slate-900/90 hover:bg-slate-800/90 border border-slate-800 p-3.5 text-left transition space-y-3"
+            className="w-full rounded-2xl bg-gradient-to-br from-white to-[#EEF3FB] hover:from-white hover:to-[#E2ECFA] dark:from-[#16244A] dark:to-[#0D1631] dark:hover:from-[#1B2D5C] dark:hover:to-[#111E42] border border-slate-200/95 dark:border-[#2A4075] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_8px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_12px_rgba(2,6,23,0.45)] p-3.5 text-left transition space-y-3"
           >
             <div className="flex items-center gap-3">
               {isCustomAvatar(getUserAvatar(currentUser)) ? (
                 <img
                   src={getUserAvatar(currentUser)}
                   alt={currentUser.name}
-                  className="w-11 h-11 rounded-full object-cover bg-slate-950 shrink-0 border border-emerald-500/50"
+                  className="w-11 h-11 rounded-full object-cover bg-slate-900 shrink-0 border-2 border-blue-500/50 dark:border-sky-400/55 shadow-md"
                 />
               ) : (
-                <div className="w-11 h-11 rounded-full bg-[#0D4F2B] text-white font-extrabold text-base flex items-center justify-center shrink-0 border border-emerald-500/50 shadow-xs">
+                <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] text-white font-extrabold text-base flex items-center justify-center shrink-0 border border-blue-300/70 dark:border-sky-300/60 shadow-md">
                   {(currentUser.name || 'U').trim().charAt(0).toUpperCase()}
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <div className="text-[15px] font-bold text-white truncate leading-tight">
+                <div className="text-[15px] font-bold text-slate-950 dark:text-white truncate leading-tight">
                   {currentUser.name}
                 </div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400 mt-0.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#1D4ED8] dark:text-sky-300 mt-0.5">
                   {isAdmin ? 'ADMIN' : 'CUSTOMER'}
                 </div>
               </div>
             </div>
-            <div className="space-y-1.5 text-[12.5px] text-slate-300">
+            <div className="space-y-1.5 text-[12.5px] text-slate-700 dark:text-slate-200">
               <div className="flex items-center gap-2.5 min-w-0">
-                <User className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <User className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-300 shrink-0" />
                 <span className="truncate font-medium">
                   {currentUser.id}
                 </span>
               </div>
               <div className="flex items-center gap-2.5 min-w-0">
-                <Phone className="w-3.5 h-3.5 text-[#EA580C] shrink-0" />
+                <Phone className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span className="truncate font-mono text-[12px]">
                   {currentUser.phone || 'No contact number'}
                 </span>
@@ -8393,27 +8394,28 @@ export default function App() {
           </button>
 
           {/* Primary Single-Column Navigation */}
-          <nav className="flex flex-col gap-1 w-full">
-            {[
-              { id: 'feed' as const, label: 'Newsfeed', icon: Home },
-              { id: 'messages' as const, label: 'Message', icon: MessageSquare },
-              { id: 'groupchat' as const, label: 'Groupchat', icon: Users },
-              { id: 'marketplace' as const, label: 'Food Store & Marketplace', icon: ShoppingBag },
-              { id: 'payment_terminal' as const, label: 'Payment Terminal', icon: QrCode },
-              { id: 'choy_wallet' as const, label: 'Choy Wallet', icon: Coins },
-              { id: 'choy_pro' as const, label: 'Choy Pro', icon: Crown },
-              { id: 'subscription' as const, label: 'Subscription', icon: CreditCard },
-              { id: 'wallet' as const, label: 'Wallet', icon: Wallet },
-              { id: 'invest' as const, label: 'Invest', icon: TrendingUp },
-              { id: 'loan' as const, label: 'Loan', icon: Banknote },
-              { id: 'acknowledgment' as const, label: 'Acknowledgement', icon: FileCheck2 },
-              { id: 'profile' as const, label: 'Profile & PIN', icon: User },
-              { id: 'user_created_name' as const, label: 'Created Name', icon: BadgeCheck },
-              { id: 'games' as const, label: 'Games & Entertainment', icon: Gamepad2 },
-              { id: 'employee_dtr' as const, label: 'Employee DTR', icon: CalendarClock },
-              { id: 'rules' as const, label: 'Rules and regulations', icon: BookOpen },
-            ].map((item) => {
-              const Icon = item.icon;
+          <nav className="flex flex-col gap-1.5 w-full">
+            {(
+              [
+                { id: 'feed', label: 'Newsfeed', iconId: 'feed' },
+                { id: 'messages', label: 'Message', iconId: 'messages' },
+                { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
+                { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
+                { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
+                { id: 'choy_wallet', label: 'Choy Wallet', iconId: 'choy_wallet' },
+                { id: 'choy_pro', label: 'Choy Pro', iconId: 'choy_pro' },
+                { id: 'subscription', label: 'Subscription', iconId: 'subscription' },
+                { id: 'wallet', label: 'Wallet', iconId: 'wallet' },
+                { id: 'invest', label: 'Invest', iconId: 'invest' },
+                { id: 'loan', label: 'Loan', iconId: 'loan' },
+                { id: 'acknowledgment', label: 'Acknowledgement', iconId: 'acknowledgment' },
+                { id: 'profile', label: 'Profile & PIN', iconId: 'profile' },
+                { id: 'user_created_name', label: 'Created Name', iconId: 'user_created_name' },
+                { id: 'games', label: 'Games & Entertainment', iconId: 'games' },
+                { id: 'employee_dtr', label: 'Employee DTR', iconId: 'employee_dtr' },
+                { id: 'rules', label: 'Rules and regulations', iconId: 'rules' },
+              ] as const
+            ).map((item) => {
               const isActive =
                 item.id === 'payment_terminal'
                   ? activeTab === 'payment_terminal' && paymentTerminalView !== 'admin'
@@ -8438,13 +8440,13 @@ export default function App() {
                     }
                     setActiveTab(item.id);
                   }}
-                  className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
+                  className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                     isActive
-                      ? 'bg-[#EA580C] text-white font-bold shadow-sm'
-                      : 'text-slate-300 hover:bg-slate-900 hover:text-white font-medium'
+                      ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                      : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
                   }`}
                 >
-                  <Icon className={`w-[18px] h-[18px] shrink-0 ${isActive ? 'text-white' : 'text-emerald-400'}`} />
+                  <SidebarRealisticIcon id={item.iconId} active={isActive} size="sm" />
                   <span className="truncate flex-1">{item.label}</span>
                   {isTabFeatureDisabled(item.id) && (
                     <span
@@ -8452,7 +8454,7 @@ export default function App() {
                         isActive
                           ? 'bg-white/25 text-white'
                           : isAdmin
-                          ? 'bg-rose-500/80 text-white'
+                          ? 'bg-rose-600 text-white'
                           : 'bg-amber-400 text-slate-950'
                       }`}
                     >
@@ -8464,32 +8466,33 @@ export default function App() {
             })}
 
             {/* Workspace Section */}
-            <div className="border-t border-white/10 my-2 pt-2.5">
-              <div className="px-3.5 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#84B38D]">
+            <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
+              <div className="px-2.5 pb-2 text-[10px] font-bold uppercase tracking-widest text-[#1D4ED8] dark:text-sky-300/90">
                 Workspace
               </div>
-              <div className="flex flex-col gap-1">
-                {[
-                  { id: 'people' as const, label: 'People', icon: Users },
-                  { id: 'videos' as const, label: 'Videos', icon: Video },
-                  { id: 'analytics' as const, label: 'Analytics', icon: Award },
-                  { id: 'choyai' as const, label: 'Choy AI', icon: Bot },
-                  { id: 'github' as const, label: 'GitHub Intelligence', icon: GitBranch },
-                ].map((item) => {
-                  const Icon = item.icon;
+              <div className="flex flex-col gap-1.5">
+                {(
+                  [
+                    { id: 'people', label: 'People', iconId: 'people' },
+                    { id: 'videos', label: 'Videos', iconId: 'videos' },
+                    { id: 'analytics', label: 'Analytics', iconId: 'analytics' },
+                    { id: 'choyai', label: 'Choy AI', iconId: 'choyai' },
+                    { id: 'github', label: 'GitHub Intelligence', iconId: 'github' },
+                  ] as const
+                ).map((item) => {
                   const isActive = activeTab === item.id;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => setActiveTab(item.id)}
-                      className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
+                      className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                         isActive
-                          ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                          : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
+                          ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                          : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
                       }`}
                     >
-                      <Icon className="w-[18px] h-[18px] shrink-0" />
+                      <SidebarRealisticIcon id={item.iconId} active={isActive} size="sm" />
                       <span className="truncate flex-1">{item.label}</span>
                       {isTabFeatureDisabled(item.id) && (
                         <span
@@ -8497,7 +8500,7 @@ export default function App() {
                             isActive
                               ? 'bg-white/25 text-white'
                               : isAdmin
-                              ? 'bg-rose-500/80 text-white'
+                              ? 'bg-rose-600 text-white'
                               : 'bg-amber-400 text-slate-950'
                           }`}
                         >
@@ -8512,211 +8515,159 @@ export default function App() {
 
             {/* Admin Panel Section */}
             {isAdmin && (
-              <div className="border-t border-white/10 my-2 pt-2.5">
-                <div className="px-3.5 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#FF976B]">
+              <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
+                <div className="px-2.5 pb-2 text-[10px] font-bold uppercase tracking-widest text-amber-700 dark:text-amber-300/95">
                   Admin Panel
                 </div>
-                <div className="flex flex-col gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_dashboard')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_dashboard'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <LayoutDashboard className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Admin Dashboard</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_security')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_security'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Key className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Security Studio</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminChoySetupTab('feature_toggles');
-                      setActiveTab('admin_choy_setup');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_choy_setup' && adminChoySetupTab === 'feature_toggles'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Sliders className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Enable / Disable</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminChoySetupTab('choy_pro');
-                      setActiveTab('admin_choy_setup');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_pro'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Crown className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Choy Pro Sub</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminChoySetupTab('choy_promo');
-                      setActiveTab('admin_choy_setup');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_promo'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Tag className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Choy Promo</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminChoySetupTab('choy_wallet');
-                      setActiveTab('admin_choy_setup');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Coins className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Choy Wallet</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentTerminalView('admin');
-                      setActiveTab('payment_terminal');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'payment_terminal' && paymentTerminalView === 'admin'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <QrCode className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Payment Terminal</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInvestView('admin');
-                      setActiveTab('invest');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'invest' && investView === 'admin'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <TrendingUp className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Invest</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLoanView('admin');
-                      setActiveTab('loan');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'loan' && loanView === 'admin'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Banknote className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Loan</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('ledger')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'ledger'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <FileSpreadsheet className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Milestone</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_knowledge')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_knowledge'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Database className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">AI Brain</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_prices')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_prices'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Sliders className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Unit Prices</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_newsfeeds')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_newsfeeds'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Globe className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Newsfeed Setup</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_approvals')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_approvals'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Accounts &amp; ID Approvals</span>
-                  </button>
+                <div className="flex flex-col gap-1.5">
+                  {(
+                    [
+                      {
+                        key: 'admin_dashboard',
+                        label: 'Admin Dashboard',
+                        iconId: 'admin_dashboard' as SidebarIconId,
+                        isActive: activeTab === 'admin_dashboard',
+                        onClick: () => setActiveTab('admin_dashboard'),
+                      },
+                      {
+                        key: 'admin_security',
+                        label: 'Security Studio',
+                        iconId: 'admin_security' as SidebarIconId,
+                        isActive: activeTab === 'admin_security',
+                        onClick: () => setActiveTab('admin_security'),
+                      },
+                      {
+                        key: 'admin_feature_toggles',
+                        label: 'Set Up: Enable / Disable',
+                        iconId: 'admin_feature_toggles' as SidebarIconId,
+                        isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'feature_toggles',
+                        onClick: () => {
+                          setAdminChoySetupTab('feature_toggles');
+                          setActiveTab('admin_choy_setup');
+                        },
+                      },
+                      {
+                        key: 'admin_choy_pro',
+                        label: 'Set Up: Choy Pro Sub',
+                        iconId: 'admin_choy_pro' as SidebarIconId,
+                        isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_pro',
+                        onClick: () => {
+                          setAdminChoySetupTab('choy_pro');
+                          setActiveTab('admin_choy_setup');
+                        },
+                      },
+                      {
+                        key: 'admin_choy_promo',
+                        label: 'Set Up: Choy Promo',
+                        iconId: 'admin_choy_promo' as SidebarIconId,
+                        isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_promo',
+                        onClick: () => {
+                          setAdminChoySetupTab('choy_promo');
+                          setActiveTab('admin_choy_setup');
+                        },
+                      },
+                      {
+                        key: 'admin_choy_wallet',
+                        label: 'Set Up: Choy Wallet',
+                        iconId: 'admin_choy_wallet' as SidebarIconId,
+                        isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet',
+                        onClick: () => {
+                          setAdminChoySetupTab('choy_wallet');
+                          setActiveTab('admin_choy_setup');
+                        },
+                      },
+                      {
+                        key: 'admin_payment_terminal',
+                        label: 'Set Up: Payment Terminal',
+                        iconId: 'admin_payment_terminal' as SidebarIconId,
+                        isActive: activeTab === 'payment_terminal' && paymentTerminalView === 'admin',
+                        onClick: () => {
+                          setPaymentTerminalView('admin');
+                          setActiveTab('payment_terminal');
+                        },
+                      },
+                      {
+                        key: 'admin_invest',
+                        label: 'Set Up: Invest',
+                        iconId: 'admin_invest' as SidebarIconId,
+                        isActive: activeTab === 'invest' && investView === 'admin',
+                        onClick: () => {
+                          setInvestView('admin');
+                          setActiveTab('invest');
+                        },
+                      },
+                      {
+                        key: 'admin_loan',
+                        label: 'Set Up: Loan',
+                        iconId: 'admin_loan' as SidebarIconId,
+                        isActive: activeTab === 'loan' && loanView === 'admin',
+                        onClick: () => {
+                          setLoanView('admin');
+                          setActiveTab('loan');
+                        },
+                      },
+                      {
+                        key: 'ledger',
+                        label: 'Milestone',
+                        iconId: 'ledger' as SidebarIconId,
+                        isActive: activeTab === 'ledger',
+                        onClick: () => setActiveTab('ledger'),
+                      },
+                      {
+                        key: 'admin_knowledge',
+                        label: 'AI Brain',
+                        iconId: 'admin_knowledge' as SidebarIconId,
+                        isActive: activeTab === 'admin_knowledge',
+                        onClick: () => setActiveTab('admin_knowledge'),
+                      },
+                      {
+                        key: 'admin_prices',
+                        label: 'Unit Prices',
+                        iconId: 'admin_prices' as SidebarIconId,
+                        isActive: activeTab === 'admin_prices',
+                        onClick: () => setActiveTab('admin_prices'),
+                      },
+                      {
+                        key: 'admin_newsfeeds',
+                        label: 'Newsfeed Setup',
+                        iconId: 'admin_newsfeeds' as SidebarIconId,
+                        isActive: activeTab === 'admin_newsfeeds',
+                        onClick: () => setActiveTab('admin_newsfeeds'),
+                      },
+                      {
+                        key: 'admin_approvals',
+                        label: 'Accounts & ID Approvals',
+                        iconId: 'admin_approvals' as SidebarIconId,
+                        isActive: activeTab === 'admin_approvals',
+                        onClick: () => setActiveTab('admin_approvals'),
+                      },
+                    ]
+                  ).map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={item.onClick}
+                      className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                        item.isActive
+                          ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                          : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
+                      }`}
+                    >
+                      <SidebarRealisticIcon id={item.iconId} active={item.isActive} size="sm" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
           </nav>
         </div>
 
-        {/* Clean Forest-Green Footer Controls */}
-        <div className="px-3.5 py-3 border-t border-white/10 bg-[#0B3D17] space-y-2 shrink-0">
-          <div className="flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl bg-white/[0.07] border border-white/10 text-xs">
-            <span className="font-semibold flex items-center gap-2 truncate text-white/90">
-              <MessageSquare className="w-3.5 h-3.5 shrink-0 text-[#84B38D]" /> Headbubble
+        {/* Dual-Theme Footer Controls */}
+        <div className="px-3 py-3 border-t border-slate-200/90 dark:border-[#1E2F59] bg-white/80 dark:bg-[#070C1D] space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-b from-white to-[#EEF3FA] dark:from-[#142040] dark:to-[#0D162E] border border-slate-200/95 dark:border-[#243866] shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] text-xs">
+            <span className="font-semibold flex items-center gap-2 truncate text-slate-800 dark:text-slate-100">
+              <MessageSquare className="w-3.5 h-3.5 shrink-0 text-[#1D4ED8] dark:text-sky-400" /> Headbubble
             </span>
             <div className="flex items-center gap-1 shrink-0">
               {isDocPipSupported && (
@@ -8726,8 +8677,8 @@ export default function App() {
                   title="Pop out floating window outside browser"
                   className={`px-2 py-1 rounded-lg text-[10px] font-bold transition ${
                     isHeadBubblePipOpen
-                      ? 'bg-[#FF5A1F] text-white shadow'
-                      : 'bg-white/10 hover:bg-white/20 text-white/90'
+                      ? 'bg-[#2563EB] text-white shadow'
+                      : 'bg-slate-200/80 hover:bg-slate-300/80 text-slate-800 dark:bg-white/10 dark:hover:bg-white/20 dark:text-white/90'
                   }`}
                 >
                   {isHeadBubblePipOpen ? 'Popped' : 'Pop Out'}
@@ -8748,8 +8699,8 @@ export default function App() {
                 }}
                 className={`px-2 py-1 rounded-lg text-[10px] font-bold transition ${
                   chatHeadBubbleEnabled
-                    ? 'bg-[#EA580C] text-white'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    ? 'bg-gradient-to-b from-[#3B82F6] to-[#1D4ED8] text-white shadow-sm'
+                    : 'bg-slate-200 text-slate-700 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
                 }`}
               >
                 {chatHeadBubbleEnabled ? 'ON' : 'OFF'}
@@ -8762,9 +8713,9 @@ export default function App() {
               setIsDrawerSettingsOpen(true);
               setIsMenuDrawerOpen(true);
             }}
-            className="w-full px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 text-xs font-semibold flex items-center justify-center gap-2 transition"
+            className="w-full px-3 py-2 rounded-xl bg-gradient-to-b from-white to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] dark:from-[#17254A] dark:to-[#0E1833] dark:hover:from-[#1F315E] dark:hover:to-[#142247] border border-slate-200/95 dark:border-[#273C6E] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_4px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_2px_6px_rgba(2,6,23,0.45)] text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center justify-center gap-2 transition"
           >
-            <MoreVertical className="w-3.5 h-3.5 text-emerald-400" /> Menu &amp; Settings
+            <MoreVertical className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-400" /> Menu &amp; Settings
           </button>
         </div>
       </aside>
@@ -8793,7 +8744,7 @@ export default function App() {
             <h1 className={`font-black uppercase tracking-[0.16em] text-xl sm:text-2xl md:text-3xl leading-none bg-gradient-to-r ${theme.heroWordmark} bg-clip-text text-transparent truncate`}>
               CHOYCHAT
             </h1>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-[#0D4F2B] dark:text-emerald-400 truncate mt-0.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#1D4ED8] dark:text-sky-400 truncate mt-0.5">
               • {getTabDisplayName(activeTab, feedCategoryFilter)}
             </span>
           </div>
@@ -8819,7 +8770,7 @@ export default function App() {
         </header>
 
         {syncNotice && (
-          <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-cyan-100 text-xs flex items-center justify-between shrink-0">
+          <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-sky-500/20 border border-blue-200 dark:border-sky-400/50 text-blue-900 dark:text-sky-100 text-xs flex items-center justify-between shrink-0">
             <span>{syncNotice}</span>
             <button type="button" onClick={() => setSyncNotice('')} className="font-bold ml-2">
               ✕
@@ -8844,11 +8795,10 @@ export default function App() {
                       <img
                         src={getUserAvatar(currentUser)}
                         alt={currentUser.name}
-                        className={`w-11 h-12 rounded-xl bg-slate-100 dark:bg-slate-950 border-2 border-[#0D4F2B]/70 dark:border-emerald-500/70 group-hover:border-[#EA580C] transition ${
+                        className={`w-11 h-12 rounded-xl bg-slate-100 dark:bg-slate-950 border-2 border-[#1D4ED8]/65 dark:border-sky-400/65 group-hover:border-[#2563EB] transition ${
                           isCustomAvatar(getUserAvatar(currentUser)) ? 'object-cover' : 'object-contain'
                         }`}
                       />
-                      <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-950" />
                     </button>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -8856,7 +8806,7 @@ export default function App() {
                           Newsfeed Dashboard
                         </h2>
                         {isAdmin && (
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-[#0D4F2B]/50 border border-emerald-200 dark:border-emerald-700 text-[10px] font-bold text-[#0D4F2B] dark:text-emerald-300">
+                          <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[10px] font-bold text-[#1D4ED8] dark:text-sky-300">
                             {adminNewsfeedFilter === 'all'
                               ? 'All Channels'
                               : getNewsfeedLabel(adminNewsfeedFilter)}
@@ -8872,13 +8822,13 @@ export default function App() {
                   {/* Search Newsfeed */}
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
                     <div className="relative w-full sm:w-64 md:w-72">
-                      <Search className="w-3.5 h-3.5 text-[#0D4F2B] dark:text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Search className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Search newsfeed posts..."
-                        className="w-full min-h-[38px] pl-8 pr-7 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-950 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500"
+                        className="w-full min-h-[38px] pl-8 pr-7 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-950 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                       />
                       {searchQuery && (
                         <button
@@ -10309,9 +10259,9 @@ export default function App() {
           {/* COMING SOON SCREEN WHEN ADMIN DISABLES A FEATURE */}
           {activeTabBlockedComingSoon && (
             <div className="max-w-xl mx-auto py-8 px-4">
-              <div className="rounded-3xl bg-white dark:bg-emerald-950/85 border border-emerald-200 dark:border-emerald-800 shadow-xl overflow-hidden text-center">
-                <div className="bg-[#0E4B1D] px-6 py-8 text-white space-y-3">
-                  <div className="w-14 h-14 rounded-2xl bg-[#FF5A1F] text-white mx-auto flex items-center justify-center shadow-lg">
+              <div className="rounded-3xl bg-white dark:bg-[#0A1124] border border-blue-200 dark:border-[#1E325C] shadow-xl overflow-hidden text-center">
+                <div className="bg-gradient-to-r from-[#060C1F] via-[#0F1F44] to-[#0A1124] px-6 py-8 text-white space-y-3">
+                  <div className="w-14 h-14 rounded-2xl bg-[#2563EB] text-white mx-auto flex items-center justify-center shadow-lg">
                     <Clock className="w-7 h-7" />
                   </div>
                   <div className="inline-block px-3 py-1 rounded-lg bg-amber-400 text-slate-950 text-[11px] font-black uppercase tracking-widest">
@@ -10322,7 +10272,7 @@ export default function App() {
                   </h2>
                 </div>
                 <div className="p-6 space-y-4">
-                  <p className="text-sm text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                  <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
                     <strong>{getTabDisplayName(activeTab, feedCategoryFilter)}</strong> is currently set to{' '}
                     <strong>Coming Soon</strong> by Admin. Please check back later once it is enabled!
                   </p>
@@ -14582,21 +14532,21 @@ export default function App() {
         );
       })()}
 
-      {/* LEFT SLIDE-OUT FOREST-GREEN SIDEBAR DRAWER */}
+      {/* LEFT SLIDE-OUT DUAL-THEME ARCHITECTURAL SLATE / OBSIDIAN SAPPHIRE DRAWER */}
       {isMenuDrawerOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex justify-start"
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-slate-950/75 backdrop-blur-xs flex justify-start"
           onClick={() => setIsMenuDrawerOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Navigation Menu"
         >
           <aside
-            className="w-[86%] max-w-[320px] h-full bg-[#0E4B1D] text-white border-r border-white/10 shadow-2xl flex flex-col overflow-hidden"
+            className="w-[86%] max-w-[336px] h-full bg-gradient-to-b from-[#F4F7FC] via-[#EDF2FA] to-[#E5ECF7] dark:from-[#090F22] dark:via-[#0D1630] dark:to-[#070C1B] text-slate-900 dark:text-slate-100 border-r border-slate-300/90 dark:border-[#1E2F59] shadow-2xl flex flex-col overflow-hidden transition-colors"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Brand Header matching reference */}
-            <div className="px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+            {/* Brand Header matching Dual-Theme Sidebar */}
+            <div className="px-4 py-4 border-b border-slate-200/90 dark:border-[#1E2F59] bg-white/85 dark:bg-[#0B1229]/85 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
@@ -14604,7 +14554,7 @@ export default function App() {
                     setIsMenuDrawerOpen(false);
                     setIsAppIconShareModalOpen(true);
                   }}
-                  className="w-11 h-11 rounded-xl border-2 border-[#FF5E1E]/85 bg-white p-0.5 shrink-0 shadow-sm"
+                  className="w-11 h-11 rounded-xl border-2 border-blue-500/65 dark:border-sky-400/60 bg-gradient-to-b from-[#172852] to-[#0B132B] p-0.5 shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_10px_rgba(15,23,42,0.25)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_10px_rgba(2,6,23,0.5)] overflow-hidden"
                   title="Open App Icon Emoji Link"
                 >
                   <img
@@ -14614,10 +14564,10 @@ export default function App() {
                   />
                 </button>
                 <div className="min-w-0">
-                  <div className="text-[18px] font-extrabold text-[#FF5E1E] leading-tight tracking-tight truncate">
+                  <div className="text-[18px] font-extrabold text-slate-950 dark:text-white leading-tight tracking-tight truncate">
                     Choy Chat
                   </div>
-                  <div className="text-xs italic text-[#84B38D] truncate mt-0.5">
+                  <div className="text-xs italic text-[#1D4ED8] dark:text-sky-300 truncate mt-0.5">
                     All What You Want
                   </div>
                 </div>
@@ -14625,7 +14575,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsMenuDrawerOpen(false)}
-                className="p-2 rounded-xl text-white/85 hover:text-white hover:bg-white/10 transition shrink-0"
+                className="p-2 rounded-xl text-slate-600 hover:text-slate-950 hover:bg-slate-200/70 dark:text-white/85 dark:hover:text-white dark:hover:bg-[#192852] border border-transparent hover:border-slate-300 dark:hover:border-[#2C4278] transition shrink-0"
                 aria-label="Close menu"
               >
                 <X className="w-5 h-5" />
@@ -14633,46 +14583,46 @@ export default function App() {
             </div>
 
             {/* Scrollable Drawer Body */}
-            <div className="flex-1 overflow-y-auto overscroll-y-contain px-4 py-4 space-y-4">
-              {/* Translucent User / Admin Profile Card */}
+            <div className="flex-1 overflow-y-auto overscroll-y-contain px-3.5 py-4 space-y-4">
+              {/* Dual-Theme User / Admin Profile Card */}
               <button
                 type="button"
                 onClick={() => {
                   setActiveTab('profile');
                   setIsMenuDrawerOpen(false);
                 }}
-                className="w-full rounded-2xl bg-white/[0.07] hover:bg-white/[0.11] border border-white/15 p-4 text-left transition space-y-3"
+                className="w-full rounded-2xl bg-gradient-to-br from-white to-[#EEF3FB] hover:from-white hover:to-[#E2ECFA] dark:from-[#16244A] dark:to-[#0D1631] dark:hover:from-[#1B2D5C] dark:hover:to-[#111E42] border border-slate-200/95 dark:border-[#2A4075] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_8px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_12px_rgba(2,6,23,0.45)] p-4 text-left transition space-y-3"
               >
                 <div className="flex items-center gap-3.5">
                   {isCustomAvatar(getUserAvatar(currentUser)) ? (
                     <img
                       src={getUserAvatar(currentUser)}
                       alt={currentUser.name}
-                      className="w-12 h-12 rounded-full object-cover bg-white shrink-0 border border-white/25"
+                      className="w-12 h-12 rounded-full object-cover bg-slate-900 shrink-0 border-2 border-blue-500/50 dark:border-sky-400/55 shadow-md"
                     />
                   ) : (
-                    <div className="w-12 h-12 rounded-full bg-white text-[#0E4B1D] font-extrabold text-lg flex items-center justify-center shrink-0 shadow-xs">
+                    <div className="w-12 h-12 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] text-white font-extrabold text-lg flex items-center justify-center shrink-0 border border-blue-300/70 dark:border-sky-300/60 shadow-md">
                       {(currentUser.name || 'U').trim().charAt(0).toUpperCase()}
                     </div>
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-[16px] font-bold text-white truncate leading-tight">
+                    <div className="text-[16px] font-bold text-slate-950 dark:text-white truncate leading-tight">
                       {currentUser.name}
                     </div>
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#90BE99] mt-0.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#1D4ED8] dark:text-sky-300 mt-0.5">
                       {isAdmin ? 'ADMIN' : 'CUSTOMER'}
                     </div>
                   </div>
                 </div>
-                <div className="space-y-1.5 text-[13px] text-white/90">
+                <div className="space-y-1.5 text-[13px] text-slate-700 dark:text-slate-200">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <User className="w-4 h-4 text-[#8AB893] shrink-0" />
+                    <User className="w-4 h-4 text-[#1D4ED8] dark:text-sky-300 shrink-0" />
                     <span className="truncate font-medium">
                       {currentUser.id}
                     </span>
                   </div>
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <Phone className="w-4 h-4 text-[#8AB893] shrink-0" />
+                    <Phone className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                     <span className="truncate font-mono text-[12.5px]">
                       {currentUser.phone || 'No contact number'}
                     </span>
@@ -14681,27 +14631,28 @@ export default function App() {
               </button>
 
               {/* Single-Column Primary Navigation */}
-              <nav className="flex flex-col gap-1">
-                {[
-                  { id: 'feed' as const, label: 'Newsfeed', icon: Home },
-                  { id: 'messages' as const, label: 'Message', icon: MessageSquare },
-                  { id: 'groupchat' as const, label: 'Groupchat', icon: Users },
-                  { id: 'marketplace' as const, label: 'Food Store & Marketplace', icon: ShoppingBag },
-                  { id: 'payment_terminal' as const, label: 'Payment Terminal', icon: QrCode },
-                  { id: 'choy_wallet' as const, label: 'Choy Wallet', icon: Coins },
-                  { id: 'choy_pro' as const, label: 'Choy Pro', icon: Crown },
-                  { id: 'subscription' as const, label: 'Subscription', icon: CreditCard },
-                  { id: 'wallet' as const, label: 'Wallet', icon: Wallet },
-                  { id: 'invest' as const, label: 'Invest', icon: TrendingUp },
-                  { id: 'loan' as const, label: 'Loan', icon: Banknote },
-                  { id: 'acknowledgment' as const, label: 'Acknowledgement', icon: FileCheck2 },
-                  { id: 'profile' as const, label: 'Profile & PIN', icon: User },
-                  { id: 'user_created_name' as const, label: 'Created Name', icon: BadgeCheck },
-                  { id: 'games' as const, label: 'Games & Entertainment', icon: Gamepad2 },
-                  { id: 'employee_dtr' as const, label: 'Employee DTR', icon: CalendarClock },
-                  { id: 'rules' as const, label: 'Rules and regulations', icon: BookOpen },
-                ].map((item) => {
-                  const Icon = item.icon;
+              <nav className="flex flex-col gap-1.5">
+                {(
+                  [
+                    { id: 'feed', label: 'Newsfeed', iconId: 'feed' },
+                    { id: 'messages', label: 'Message', iconId: 'messages' },
+                    { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
+                    { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
+                    { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
+                    { id: 'choy_wallet', label: 'Choy Wallet', iconId: 'choy_wallet' },
+                    { id: 'choy_pro', label: 'Choy Pro', iconId: 'choy_pro' },
+                    { id: 'subscription', label: 'Subscription', iconId: 'subscription' },
+                    { id: 'wallet', label: 'Wallet', iconId: 'wallet' },
+                    { id: 'invest', label: 'Invest', iconId: 'invest' },
+                    { id: 'loan', label: 'Loan', iconId: 'loan' },
+                    { id: 'acknowledgment', label: 'Acknowledgement', iconId: 'acknowledgment' },
+                    { id: 'profile', label: 'Profile & PIN', iconId: 'profile' },
+                    { id: 'user_created_name', label: 'Created Name', iconId: 'user_created_name' },
+                    { id: 'games', label: 'Games & Entertainment', iconId: 'games' },
+                    { id: 'employee_dtr', label: 'Employee DTR', iconId: 'employee_dtr' },
+                    { id: 'rules', label: 'Rules and regulations', iconId: 'rules' },
+                  ] as const
+                ).map((item) => {
                   const isActive =
                     item.id === 'payment_terminal'
                       ? activeTab === 'payment_terminal' && paymentTerminalView !== 'admin'
@@ -14727,13 +14678,13 @@ export default function App() {
                         setActiveTab(item.id);
                         setIsMenuDrawerOpen(false);
                       }}
-                      className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
+                      className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                         isActive
-                          ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                          : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
+                          ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                          : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
                       }`}
                     >
-                      <Icon className="w-5 h-5 shrink-0" />
+                      <SidebarRealisticIcon id={item.iconId} active={isActive} size="md" />
                       <span className="truncate flex-1">{item.label}</span>
                       {isTabFeatureDisabled(item.id) && (
                         <span
@@ -14741,7 +14692,7 @@ export default function App() {
                             isActive
                               ? 'bg-white/25 text-white'
                               : isAdmin
-                              ? 'bg-rose-500/80 text-white'
+                              ? 'bg-rose-600 text-white'
                               : 'bg-amber-400 text-slate-950'
                           }`}
                         >
@@ -14753,19 +14704,20 @@ export default function App() {
                 })}
 
                 {/* Workspace Section */}
-                <div className="border-t border-white/10 my-2 pt-2.5">
-                  <div className="px-4 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#84B38D]">
+                <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
+                  <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-widest text-[#1D4ED8] dark:text-sky-300/90">
                     Workspace
                   </div>
-                  <div className="flex flex-col gap-1">
-                    {[
-                      { id: 'people' as const, label: 'People', icon: Users },
-                      { id: 'videos' as const, label: 'Videos', icon: Video },
-                      { id: 'analytics' as const, label: 'Analytics', icon: Award },
-                      { id: 'choyai' as const, label: 'Choy AI', icon: Bot },
-                      { id: 'github' as const, label: 'GitHub Intelligence', icon: GitBranch },
-                    ].map((item) => {
-                      const Icon = item.icon;
+                  <div className="flex flex-col gap-1.5">
+                    {(
+                      [
+                        { id: 'people', label: 'People', iconId: 'people' },
+                        { id: 'videos', label: 'Videos', iconId: 'videos' },
+                        { id: 'analytics', label: 'Analytics', iconId: 'analytics' },
+                        { id: 'choyai', label: 'Choy AI', iconId: 'choyai' },
+                        { id: 'github', label: 'GitHub Intelligence', iconId: 'github' },
+                      ] as const
+                    ).map((item) => {
                       const isActive = activeTab === item.id;
                       return (
                         <button
@@ -14775,13 +14727,13 @@ export default function App() {
                             setActiveTab(item.id);
                             setIsMenuDrawerOpen(false);
                           }}
-                          className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
+                          className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                             isActive
-                              ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                              : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
+                              ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                              : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
                           }`}
                         >
-                          <Icon className="w-5 h-5 shrink-0" />
+                          <SidebarRealisticIcon id={item.iconId} active={isActive} size="md" />
                           <span className="truncate flex-1">{item.label}</span>
                           {isTabFeatureDisabled(item.id) && (
                             <span
@@ -14789,7 +14741,7 @@ export default function App() {
                                 isActive
                                   ? 'bg-white/25 text-white'
                                   : isAdmin
-                                  ? 'bg-rose-500/80 text-white'
+                                  ? 'bg-rose-600 text-white'
                                   : 'bg-amber-400 text-slate-950'
                               }`}
                             >
@@ -14804,261 +14756,196 @@ export default function App() {
 
                 {/* Admin Panel Section */}
                 {isAdmin && (
-                  <div className="border-t border-white/10 my-2 pt-2.5">
-                    <div className="px-4 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#FF976B]">
+                  <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
+                    <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-widest text-amber-700 dark:text-amber-300/95">
                       Admin Panel
                     </div>
-                    <div className="flex flex-col gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_dashboard');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_dashboard'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <LayoutDashboard className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Admin Dashboard</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_security');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_security'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Key className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Security Studio</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminChoySetupTab('feature_toggles');
-                          setActiveTab('admin_choy_setup');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_choy_setup' && adminChoySetupTab === 'feature_toggles'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Sliders className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Enable / Disable</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminChoySetupTab('choy_pro');
-                          setActiveTab('admin_choy_setup');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_pro'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Crown className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Choy Pro Sub</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminChoySetupTab('choy_promo');
-                          setActiveTab('admin_choy_setup');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_promo'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Tag className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Choy Promo</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminChoySetupTab('choy_wallet');
-                          setActiveTab('admin_choy_setup');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Coins className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Choy Wallet</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPaymentTerminalView('admin');
-                          setActiveTab('payment_terminal');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'payment_terminal' && paymentTerminalView === 'admin'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <QrCode className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Payment Terminal</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInvestView('admin');
-                          setActiveTab('invest');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'invest' && investView === 'admin'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <TrendingUp className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Invest</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLoanView('admin');
-                          setActiveTab('loan');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'loan' && loanView === 'admin'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Banknote className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Loan</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('ledger');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'ledger'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <FileSpreadsheet className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Milestone</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_knowledge');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_knowledge'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Database className="w-5 h-5 shrink-0" />
-                        <span className="truncate">AI Brain</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_prices');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_prices'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Sliders className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Unit Prices</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_newsfeeds');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_newsfeeds'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Globe className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Newsfeed Setup</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_approvals');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_approvals'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <ShieldCheck className="w-5 h-5 shrink-0" />
-                        <span className="truncate">User Accounts</span>
-                      </button>
+                    <div className="flex flex-col gap-1.5">
+                      {(
+                        [
+                          {
+                            key: 'admin_dashboard',
+                            label: 'Admin Dashboard',
+                            iconId: 'admin_dashboard' as SidebarIconId,
+                            isActive: activeTab === 'admin_dashboard',
+                            onClick: () => {
+                              setActiveTab('admin_dashboard');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_security',
+                            label: 'Security Studio',
+                            iconId: 'admin_security' as SidebarIconId,
+                            isActive: activeTab === 'admin_security',
+                            onClick: () => {
+                              setActiveTab('admin_security');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_feature_toggles',
+                            label: 'Set Up: Enable / Disable',
+                            iconId: 'admin_feature_toggles' as SidebarIconId,
+                            isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'feature_toggles',
+                            onClick: () => {
+                              setAdminChoySetupTab('feature_toggles');
+                              setActiveTab('admin_choy_setup');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_choy_pro',
+                            label: 'Set Up: Choy Pro Sub',
+                            iconId: 'admin_choy_pro' as SidebarIconId,
+                            isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_pro',
+                            onClick: () => {
+                              setAdminChoySetupTab('choy_pro');
+                              setActiveTab('admin_choy_setup');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_choy_promo',
+                            label: 'Set Up: Choy Promo',
+                            iconId: 'admin_choy_promo' as SidebarIconId,
+                            isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_promo',
+                            onClick: () => {
+                              setAdminChoySetupTab('choy_promo');
+                              setActiveTab('admin_choy_setup');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_choy_wallet',
+                            label: 'Set Up: Choy Wallet',
+                            iconId: 'admin_choy_wallet' as SidebarIconId,
+                            isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet',
+                            onClick: () => {
+                              setAdminChoySetupTab('choy_wallet');
+                              setActiveTab('admin_choy_setup');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_payment_terminal',
+                            label: 'Set Up: Payment Terminal',
+                            iconId: 'admin_payment_terminal' as SidebarIconId,
+                            isActive: activeTab === 'payment_terminal' && paymentTerminalView === 'admin',
+                            onClick: () => {
+                              setPaymentTerminalView('admin');
+                              setActiveTab('payment_terminal');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_invest',
+                            label: 'Set Up: Invest',
+                            iconId: 'admin_invest' as SidebarIconId,
+                            isActive: activeTab === 'invest' && investView === 'admin',
+                            onClick: () => {
+                              setInvestView('admin');
+                              setActiveTab('invest');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_loan',
+                            label: 'Set Up: Loan',
+                            iconId: 'admin_loan' as SidebarIconId,
+                            isActive: activeTab === 'loan' && loanView === 'admin',
+                            onClick: () => {
+                              setLoanView('admin');
+                              setActiveTab('loan');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'ledger',
+                            label: 'Milestone',
+                            iconId: 'ledger' as SidebarIconId,
+                            isActive: activeTab === 'ledger',
+                            onClick: () => {
+                              setActiveTab('ledger');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_knowledge',
+                            label: 'AI Brain',
+                            iconId: 'admin_knowledge' as SidebarIconId,
+                            isActive: activeTab === 'admin_knowledge',
+                            onClick: () => {
+                              setActiveTab('admin_knowledge');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_prices',
+                            label: 'Unit Prices',
+                            iconId: 'admin_prices' as SidebarIconId,
+                            isActive: activeTab === 'admin_prices',
+                            onClick: () => {
+                              setActiveTab('admin_prices');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_newsfeeds',
+                            label: 'Newsfeed Setup',
+                            iconId: 'admin_newsfeeds' as SidebarIconId,
+                            isActive: activeTab === 'admin_newsfeeds',
+                            onClick: () => {
+                              setActiveTab('admin_newsfeeds');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_approvals',
+                            label: 'User Accounts',
+                            iconId: 'admin_approvals' as SidebarIconId,
+                            isActive: activeTab === 'admin_approvals',
+                            onClick: () => {
+                              setActiveTab('admin_approvals');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                        ]
+                      ).map((item) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={item.onClick}
+                          className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                            item.isActive
+                              ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                              : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
+                          }`}
+                        >
+                          <SidebarRealisticIcon id={item.iconId} active={item.isActive} size="md" />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
               </nav>
 
               {/* Collapsible Settings, Appearance & Device Controls */}
-              <div className="border-t border-white/10 pt-3">
+              <div className="border-t border-slate-200/90 dark:border-[#1E2F59] pt-3">
                 <button
                   type="button"
                   onClick={() => setIsDrawerSettingsOpen((prev) => !prev)}
-                  className="w-full px-4 py-3 rounded-xl bg-white/[0.07] hover:bg-white/15 border border-white/15 flex items-center justify-between gap-2 text-[13.5px] font-semibold text-white/95 transition"
+                  className="w-full px-3.5 py-3 rounded-xl bg-gradient-to-b from-white to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] dark:from-[#162344] dark:to-[#0E1832] dark:hover:from-[#1F315E] dark:hover:to-[#142247] border border-slate-200/95 dark:border-[#273C6E] shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] flex items-center justify-between gap-2 text-[13.5px] font-semibold text-slate-900 dark:text-white transition"
                 >
                   <span className="flex items-center gap-3 truncate">
-                    <Palette className="w-4 h-4 text-[#84B38D] shrink-0" />
+                    <Palette className="w-4 h-4 text-[#1D4ED8] dark:text-sky-300 shrink-0" />
                     <span className="truncate">Settings &amp; Appearance</span>
                   </span>
                   {isDrawerSettingsOpen ? (
-                    <ChevronUp className="w-4 h-4 text-white/75 shrink-0" />
+                    <ChevronUp className="w-4 h-4 text-slate-600 dark:text-sky-200 shrink-0" />
                   ) : (
-                    <ChevronDown className="w-4 h-4 text-white/75 shrink-0" />
+                    <ChevronDown className="w-4 h-4 text-slate-600 dark:text-sky-200 shrink-0" />
                   )}
                 </button>
 
@@ -15071,16 +14958,16 @@ export default function App() {
                           setActiveTab('profile');
                           setIsMenuDrawerOpen(false);
                         }}
-                        className="px-3 py-2.5 rounded-xl bg-white/[0.08] border border-white/15 text-white hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                        className="px-3 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-slate-800 dark:text-white hover:bg-blue-50 dark:hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
                       >
-                        <User className="w-3.5 h-3.5" /> My Profile
+                        <User className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-300" /> My Profile
                       </button>
                       <button
                         type="button"
                         onClick={handleShareApp}
-                        className="px-3 py-2.5 rounded-xl bg-white/[0.08] border border-white/15 text-white hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                        className="px-3 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-slate-800 dark:text-white hover:bg-blue-50 dark:hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
                       >
-                        <Share2 className="w-3.5 h-3.5" /> {shareCopied ? 'Copied!' : 'Share App'}
+                        <Share2 className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-300" /> {shareCopied ? 'Copied!' : 'Share App'}
                       </button>
                     </div>
 
@@ -15089,18 +14976,18 @@ export default function App() {
                     </div>
 
                     {/* Background Home-Screen Notifications */}
-                    <div className="p-3 rounded-xl bg-white/[0.07] border border-white/15 space-y-2">
+                    <div className="p-3 rounded-xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-2">
                       <div className="flex items-center gap-2 min-w-0">
                         {isPushSubscribed ? (
-                          <Bell className="w-4 h-4 text-[#84B38D] shrink-0" />
+                          <Bell className="w-4 h-4 text-[#1D4ED8] dark:text-sky-400 shrink-0" />
                         ) : (
-                          <BellOff className="w-4 h-4 text-amber-300 shrink-0" />
+                          <BellOff className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
                         )}
                         <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                             Background Notifications
                           </div>
-                          <div className="text-[10px] text-white/70">
+                          <div className="text-[10px] text-slate-600 dark:text-white/70">
                             {pushPermission === 'unsupported'
                               ? 'Install PWA on Home Screen to enable'
                               : pushPermission === 'denied'
@@ -15122,8 +15009,8 @@ export default function App() {
                           }
                           className={`w-full py-2 rounded-lg text-xs font-bold transition disabled:opacity-50 ${
                             isPushSubscribed
-                              ? 'bg-white/10 border border-white/20 text-white hover:bg-white/20'
-                              : 'bg-[#FF5A1F] hover:bg-[#EA4E14] text-white shadow-xs'
+                              ? 'bg-slate-100 dark:bg-white/10 border border-slate-300 dark:border-white/20 text-slate-800 dark:text-white hover:bg-slate-200 dark:hover:bg-white/20'
+                              : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-xs'
                           }`}
                         >
                           {isSubscribingPush
@@ -15136,15 +15023,15 @@ export default function App() {
                     </div>
 
                     {/* Chat Headbubble Popup Toggle */}
-                    <div className="p-3 rounded-xl bg-white/[0.07] border border-white/15 space-y-2">
+                    <div className="p-3 rounded-xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <MessageSquare className="w-4 h-4 text-[#84B38D] shrink-0" />
+                          <MessageSquare className="w-4 h-4 text-[#1D4ED8] dark:text-sky-400 shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-xs font-bold text-white truncate">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                               Headbubble Popup
                             </div>
-                            <div className="text-[10px] text-white/70">
+                            <div className="text-[10px] text-slate-600 dark:text-white/70">
                               In-app bubble + OS heads-up popup
                             </div>
                           </div>
@@ -15164,8 +15051,8 @@ export default function App() {
                           }}
                           className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition ${
                             chatHeadBubbleEnabled
-                              ? 'bg-[#FF5A1F] text-white shadow-xs'
-                              : 'bg-white/15 text-white/80'
+                              ? 'bg-[#2563EB] text-white shadow-xs'
+                              : 'bg-slate-200 text-slate-700 dark:bg-white/15 dark:text-white/80'
                           }`}
                         >
                           {chatHeadBubbleEnabled ? 'ON' : 'OFF'}
@@ -15178,7 +15065,7 @@ export default function App() {
                             setIsMenuDrawerOpen(false);
                             void openFloatingHeadBubbleWindow();
                           }}
-                          className="w-full py-2 rounded-lg text-xs font-bold bg-[#FF5A1F] hover:bg-[#EA4E14] text-white transition shadow-xs"
+                          className="w-full py-2 rounded-lg text-xs font-bold bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition shadow-xs"
                         >
                           {isHeadBubblePipOpen ? 'Focus Floating Mini-Window' : 'Pop Out Floating Mini-Window'}
                         </button>
@@ -15186,16 +15073,16 @@ export default function App() {
                     </div>
 
                     {/* Live GPS Location Activation */}
-                    <div className="p-3 rounded-xl bg-white/[0.07] border border-white/15 space-y-2">
+                    <div className="p-3 rounded-xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <MapPin
                           className={`w-4 h-4 shrink-0 ${
-                            appPermissions.location === 'granted' ? 'text-[#84B38D]' : 'text-amber-300'
+                            appPermissions.location === 'granted' ? 'text-[#1D4ED8] dark:text-sky-400' : 'text-amber-600 dark:text-amber-300'
                           }`}
                         />
                         <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">GPS Location</div>
-                          <div className="text-[10px] text-white/70">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">GPS Location</div>
+                          <div className="text-[10px] text-slate-600 dark:text-white/70">
                             {appPermissions.location === 'granted'
                               ? 'Active — Live GPS location is ON'
                               : appPermissions.location === 'denied'
@@ -15249,8 +15136,8 @@ export default function App() {
                         }}
                         className={`w-full py-2 rounded-lg text-xs font-bold transition disabled:opacity-50 ${
                           appPermissions.location === 'granted'
-                            ? 'bg-white/10 border border-white/20 text-white hover:bg-white/20'
-                            : 'bg-[#FF5A1F] hover:bg-[#EA4E14] text-white shadow-xs'
+                            ? 'bg-slate-100 dark:bg-white/10 border border-slate-300 dark:border-white/20 text-slate-800 dark:text-white hover:bg-slate-200 dark:hover:bg-white/20'
+                            : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-xs'
                         }`}
                       >
                         {appPermissions.location === 'granted' ? 'Refresh Live GPS Location' : 'Turn On GPS Location'}
@@ -15265,9 +15152,9 @@ export default function App() {
                           showNotice(ok ? 'Playing video call ringtone!' : 'Tap again or check device volume.');
                         });
                       }}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.08] border border-white/15 text-white hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-slate-800 dark:text-white hover:bg-blue-50 dark:hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
                     >
-                      <PhoneCall className="w-3.5 h-3.5 text-[#84B38D]" /> Test Video Call Ringtone
+                      <PhoneCall className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-400" /> Test Video Call Ringtone
                     </button>
 
                     <button
@@ -15276,27 +15163,27 @@ export default function App() {
                         setIsMenuDrawerOpen(false);
                         setIsPrivacyModalOpen(true);
                       }}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.08] border border-white/15 text-white hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-slate-800 dark:text-white hover:bg-blue-50 dark:hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
                     >
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#84B38D]" /> Privacy Policy &amp; Acknowledgments
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-400" /> Privacy Policy &amp; Acknowledgments
                     </button>
 
                     {/* Themes & Appearance Controls */}
-                    <section className="p-3.5 rounded-2xl bg-white/[0.07] border border-white/15 space-y-3.5">
-                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+                    <section className="p-3.5 rounded-2xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-3.5">
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-white/10">
                         <div>
-                          <h3 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
-                            <Palette className="w-3.5 h-3.5 shrink-0 text-[#FF5E1E]" />
+                          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Palette className="w-3.5 h-3.5 shrink-0 text-[#2563EB] dark:text-sky-400" />
                             <span>Themes</span>
                           </h3>
-                          <p className="text-[10px] mt-0.5 text-white/70">
+                          <p className="text-[10px] mt-0.5 text-slate-600 dark:text-white/70">
                             {theme.name} · {resolvedTheme === 'dark' ? 'Dark' : 'Light'}
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={resetAppearance}
-                          className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white inline-flex items-center gap-1 transition"
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 text-[11px] font-semibold text-slate-800 dark:text-white inline-flex items-center gap-1 transition"
                         >
                           <RotateCcw className="w-3 h-3" /> Reset
                         </button>
@@ -15317,11 +15204,11 @@ export default function App() {
                               }}
                               className={`p-2 rounded-xl border text-left transition flex flex-col gap-1.5 ${
                                 isSelected
-                                  ? 'bg-white/15 border-[#FF5A1F] ring-1 ring-[#FF5A1F]'
-                                  : 'bg-white/[0.05] border-white/10 hover:bg-white/10'
+                                  ? 'bg-blue-50 dark:bg-white/15 border-[#2563EB] dark:border-sky-400 ring-1 ring-[#2563EB] dark:ring-sky-400'
+                                  : 'bg-slate-50 dark:bg-white/[0.05] border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/10'
                               }`}
                             >
-                              <div className="w-full rounded-md overflow-hidden bg-black/25 p-1 space-y-1">
+                              <div className="w-full rounded-md overflow-hidden bg-slate-200/80 dark:bg-black/25 p-1 space-y-1">
                                 <div className={`h-1.5 w-full rounded-full bg-gradient-to-r ${preset.previewHeaderBar}`} />
                                 <div className="flex flex-col gap-0.5">
                                   <div className={`h-1.5 w-7 rounded-full self-start ${preset.previewBubbleOther}`} />
@@ -15329,8 +15216,8 @@ export default function App() {
                                 </div>
                               </div>
                               <div className="flex items-center justify-between gap-1">
-                                <span className="text-[11px] font-bold text-white truncate">{preset.name}</span>
-                                {isSelected && <Check className="w-3 h-3 text-[#FF5E1E] shrink-0" />}
+                                <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">{preset.name}</span>
+                                {isSelected && <Check className="w-3 h-3 text-[#2563EB] dark:text-sky-400 shrink-0" />}
                               </div>
                             </button>
                           );
@@ -15338,9 +15225,9 @@ export default function App() {
                       </div>
 
                       {/* Brightness Mode */}
-                      <div className="space-y-1.5 pt-2 border-t border-white/10">
-                        <div className="text-[11px] font-bold text-white/90">Brightness Mode</div>
-                        <div role="radiogroup" aria-label="Brightness mode" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/25">
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-white/10">
+                        <div className="text-[11px] font-bold text-slate-800 dark:text-white/90">Brightness Mode</div>
+                        <div role="radiogroup" aria-label="Brightness mode" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black/25">
                           {(
                             [
                               { id: 'light', label: 'Light', icon: Sun },
@@ -15358,7 +15245,9 @@ export default function App() {
                                 aria-checked={isActive}
                                 onClick={() => setThemeMode(opt.id)}
                                 className={`py-1.5 rounded-lg flex items-center justify-center gap-1 text-[11px] font-semibold transition ${
-                                  isActive ? 'bg-[#FF5A1F] text-white' : 'text-white/75 hover:text-white'
+                                  isActive
+                                    ? 'bg-[#2563EB] text-white shadow-xs'
+                                    : 'text-slate-700 hover:text-slate-950 dark:text-white/75 dark:hover:text-white'
                                 }`}
                               >
                                 <Icon className="w-3 h-3 shrink-0" />
@@ -15370,9 +15259,9 @@ export default function App() {
                       </div>
 
                       {/* Message Background */}
-                      <div className="space-y-1.5 pt-2 border-t border-white/10">
-                        <div className="text-[11px] font-bold text-white/90">Message Background</div>
-                        <div role="radiogroup" aria-label="Message background color" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/25">
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-white/10">
+                        <div className="text-[11px] font-bold text-slate-800 dark:text-white/90">Message Background</div>
+                        <div role="radiogroup" aria-label="Message background color" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black/25">
                           {(
                             [
                               { id: 'default', label: 'Themed' },
@@ -15389,7 +15278,9 @@ export default function App() {
                                 aria-checked={isActive}
                                 onClick={() => selectMsgBgMode(opt.id)}
                                 className={`py-1.5 rounded-lg text-[11px] font-semibold transition ${
-                                  isActive ? 'bg-[#FF5A1F] text-white' : 'text-white/75 hover:text-white'
+                                  isActive
+                                    ? 'bg-[#2563EB] text-white shadow-xs'
+                                    : 'text-slate-700 hover:text-slate-950 dark:text-white/75 dark:hover:text-white'
                                 }`}
                               >
                                 {opt.label}
@@ -15400,8 +15291,8 @@ export default function App() {
                       </div>
 
                       {/* Dark Mode Switch */}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
-                        <span className="text-xs font-semibold text-white/90">Dark Mode Switch</span>
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-white/10">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-white/90">Dark Mode Switch</span>
                         <button
                           type="button"
                           role="switch"
@@ -15409,7 +15300,7 @@ export default function App() {
                           aria-label="Toggle dark mode"
                           onClick={toggleLightDark}
                           className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                            resolvedTheme === 'dark' ? 'bg-[#FF5A1F]' : 'bg-white/25'
+                            resolvedTheme === 'dark' ? 'bg-[#2563EB]' : 'bg-slate-300 dark:bg-white/25'
                           }`}
                         >
                           <span
@@ -15421,14 +15312,14 @@ export default function App() {
                       </div>
 
                       {/* Reading Text Size */}
-                      <div className="space-y-1.5 pt-2 border-t border-white/10">
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-white/10">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-bold text-white/90 inline-flex items-center gap-1">
-                            <Type className="w-3 h-3 text-[#84B38D]" /> Text Size
+                          <span className="font-bold text-slate-800 dark:text-white/90 inline-flex items-center gap-1">
+                            <Type className="w-3 h-3 text-[#1D4ED8] dark:text-sky-400" /> Text Size
                           </span>
-                          <span className="font-mono capitalize text-white/70">{fontScale}</span>
+                          <span className="font-mono capitalize text-slate-600 dark:text-white/70">{fontScale}</span>
                         </div>
-                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/25">
+                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black/25">
                           {(
                             [
                               { id: 'compact', label: 'Compact' },
@@ -15441,7 +15332,9 @@ export default function App() {
                               type="button"
                               onClick={() => setFontScale(opt.id)}
                               className={`py-1.5 rounded-lg text-[11px] font-semibold transition ${
-                                fontScale === opt.id ? 'bg-[#FF5A1F] text-white' : 'text-white/75 hover:text-white'
+                                fontScale === opt.id
+                                  ? 'bg-[#2563EB] text-white shadow-xs'
+                                  : 'text-slate-700 hover:text-slate-950 dark:text-white/75 dark:hover:text-white'
                               }`}
                             >
                               {opt.label}
@@ -15451,8 +15344,8 @@ export default function App() {
                       </div>
 
                       {/* Reduce Motion */}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
-                        <span className="text-xs font-semibold text-white/90">Reduce Motion</span>
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-white/10">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-white/90">Reduce Motion</span>
                         <button
                           type="button"
                           role="switch"
@@ -15460,7 +15353,7 @@ export default function App() {
                           aria-label="Toggle reduced motion"
                           onClick={() => setReducedMotion(!reducedMotion)}
                           className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                            reducedMotion ? 'bg-[#FF5A1F]' : 'bg-white/25'
+                            reducedMotion ? 'bg-[#2563EB]' : 'bg-slate-300 dark:bg-white/25'
                           }`}
                         >
                           <span
@@ -15473,8 +15366,8 @@ export default function App() {
                     </section>
 
                     {/* Account Setup & Delete Account */}
-                    <section className="p-3.5 rounded-2xl bg-rose-950/50 border border-rose-400/30 space-y-2.5">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-rose-200 flex items-center gap-1.5">
+                    <section className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-400/30 space-y-2.5">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-rose-800 dark:text-rose-200 flex items-center gap-1.5">
                         <Trash2 className="w-3.5 h-3.5" /> Account Setup &amp; Delete
                       </h3>
                       {isAdmin ? (
@@ -15498,7 +15391,7 @@ export default function App() {
                               setDeleteAccountPin('');
                               setDeleteAccountConfirmed(false);
                             }}
-                            className="w-full px-3 py-2 rounded-xl border border-rose-400/40 bg-rose-950/70 text-rose-100 hover:bg-rose-900/70 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                            className="w-full px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-400/40 bg-white dark:bg-rose-950/70 text-rose-700 dark:text-rose-100 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>{showDeleteAccountSetup ? 'Cancel Delete Setup' : 'Set Up Delete Account'}</span>
@@ -15506,8 +15399,8 @@ export default function App() {
 
                           {showDeleteAccountSetup && (
                             <form onSubmit={handleDeleteMyAccount} className="space-y-2.5 pt-1">
-                              <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-400/30 space-y-1.5">
-                                <p className="text-[11px] font-bold text-rose-100">
+                              <div className="p-2.5 rounded-xl bg-rose-100/80 dark:bg-rose-950/80 border border-rose-300 dark:border-rose-400/30 space-y-1.5">
+                                <p className="text-[11px] font-bold text-rose-900 dark:text-rose-100">
                                   Are you sure you want to permanently delete your account?
                                 </p>
                                 <label className="flex items-start gap-2 cursor-pointer select-none">
@@ -15515,15 +15408,15 @@ export default function App() {
                                     type="checkbox"
                                     checked={deleteAccountConfirmed}
                                     onChange={(e) => setDeleteAccountConfirmed(e.target.checked)}
-                                    className="mt-0.5 w-4 h-4 rounded accent-rose-500 shrink-0"
+                                    className="mt-0.5 w-4 h-4 rounded accent-rose-600 shrink-0"
                                   />
-                                  <span className="text-[11px] text-rose-100/90 leading-tight">
+                                  <span className="text-[11px] text-rose-800 dark:text-rose-100/90 leading-tight">
                                     I understand that deleting my account is permanent and irreversible.
                                   </span>
                                 </label>
                               </div>
                               {deleteAccountError && (
-                                <div role="alert" className="p-2 rounded-lg bg-rose-950 border border-rose-400/40 text-[11px] text-rose-200">
+                                <div role="alert" className="p-2 rounded-lg bg-rose-100 dark:bg-rose-950 border border-rose-300 dark:border-rose-400/40 text-[11px] text-rose-800 dark:text-rose-200">
                                   {deleteAccountError}
                                 </div>
                               )}
@@ -15534,7 +15427,7 @@ export default function App() {
                                 value={deleteAccountPin}
                                 onChange={(e) => setDeleteAccountPin(e.target.value)}
                                 placeholder="Enter your account PIN..."
-                                className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-black/30 border border-rose-400/40 text-xs text-white placeholder:text-white/50 focus:outline-none"
+                                className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-white dark:bg-black/30 border border-rose-300 dark:border-rose-400/40 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/50 focus:outline-none"
                               />
                               <button
                                 type="submit"
@@ -15553,15 +15446,15 @@ export default function App() {
               </div>
             </div>
 
-            {/* Sticky Forest-Green Footer: Logout */}
-            <div className="px-4 py-3 border-t border-white/10 bg-[#0B3D17] shrink-0">
+            {/* Sticky Dual-Theme Footer: Logout */}
+            <div className="px-4 py-3 border-t border-slate-200/90 dark:border-[#1E2F59] bg-white/85 dark:bg-[#070C1D] shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   setIsMenuDrawerOpen(false);
                   handleLogout();
                 }}
-                className="w-full px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-rose-600/90 border border-white/15 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition"
+                className="w-full px-4 py-2.5 rounded-xl bg-gradient-to-b from-white to-[#EEF3FA] hover:from-rose-600 hover:to-rose-700 dark:from-[#1A2850] dark:to-[#101A38] dark:hover:from-rose-600 dark:hover:to-rose-700 border border-slate-300 dark:border-[#2B4075] hover:border-rose-500 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] text-slate-800 hover:text-white dark:text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition"
               >
                 <LogOut className="w-4 h-4" /> Logout Account
               </button>
