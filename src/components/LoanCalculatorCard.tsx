@@ -149,7 +149,7 @@ export const LoanCalculatorCard: React.FC<LoanCalculatorCardProps> = ({
           { label: '1.5%', value: 1.5 },
           { label: '2%', value: 2 },
           { label: '3.5%', value: 3.5 },
-          { label: `${choyMonthlyEquivalent}% (30d Choy)`, value: choyMonthlyEquivalent },
+          { label: '5%', value: 5 },
         ]
       : [
           { label: '12%', value: 12 },

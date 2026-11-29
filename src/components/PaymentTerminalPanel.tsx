@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SemaphoreOtpBox } from './SemaphoreOtpBox';
 import {
   Building2,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -31,6 +32,8 @@ import {
 import QRCode from 'qrcode';
 import type { ChoyProgramsConfig } from './AdminChoySetupPanel';
 import type { UserDashboardData } from './UserDashboardPanels';
+import { WalletQrPaymentSection } from './WalletQrPaymentSection';
+import { WalletQrVisualScannerView } from './WalletQrVisualScannerView';
 
 interface DynamicQrSession {
   qrRef: string;
@@ -50,7 +53,7 @@ interface DynamicQrSession {
 export type PaymentTerminalChannelId = 'gcash' | 'maya' | 'qrph' | 'bank_transfer' | 'online_card';
 export type PaymentTerminalPurpose = 'wallet_topup' | 'choy_coins' | 'order_payment' | 'pos_payment';
 export type PaymentTerminalStatus = 'pending' | 'approved' | 'rejected';
-export type PaymentTerminalView = 'terminal' | 'history' | 'admin';
+export type PaymentTerminalView = 'terminal' | 'wallet_qr' | 'scanner' | 'history' | 'admin';
 
 export interface PaymentTerminalConfig {
   enabled: boolean;
@@ -349,6 +352,8 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
   const [generatingQr, setGeneratingQr] = useState(false);
   const [qrModalTab, setQrModalTab] = useState<'dynamic' | 'merchant'>('dynamic');
   const [qrSecondsLeft, setQrSecondsLeft] = useState(0);
+  const [initialWalletQrCode, setInitialWalletQrCode] = useState<string | null>(null);
+  const [walletQrPrefillAmount, setWalletQrPrefillAmount] = useState<number | undefined>(undefined);
 
   // History & Receipt Modal State
   const [statusFilter, setStatusFilter] = useState<'all' | PaymentTerminalStatus>('all');
@@ -543,6 +548,29 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
         ? `QR Payment ${rawQrRef} loaded! Confirm details and tap Submit Payment to complete.`
         : 'QR Payment details loaded! Review amount and tap Submit Payment.'
     );
+  }, []);
+
+  // Open App Wallet QR Pay flow when arriving via ?wallet_qr=WQR-XXXXXXXX
+  const handledWalletQrRef = useRef(false);
+  useEffect(() => {
+    if (handledWalletQrRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const rawWalletQr = (params.get('wallet_qr') || '').trim().toUpperCase();
+    if (!rawWalletQr) return;
+    handledWalletQrRef.current = true;
+
+    params.delete('wallet_qr');
+    const nextQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+
+    if (/^WQR-[A-Z0-9]{6,12}$/.test(rawWalletQr)) {
+      setInitialWalletQrCode(rawWalletQr);
+      setView('wallet_qr');
+      setNotice(`App Wallet QR ${rawWalletQr} loaded! Verify details and confirm payment.`);
+    } else {
+      setErrorMsg('Invalid App Wallet QR link.');
+    }
   }, []);
 
   // Live countdown timer for active Scan QR to Pay session
@@ -1075,25 +1103,49 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
             <button
               type="button"
               onClick={() => setView('terminal')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
                 view === 'terminal'
                   ? 'bg-[#FF5A1F] text-white shadow-sm'
                   : 'bg-white/10 text-white/90 hover:bg-white/15'
               }`}
             >
-              <CreditCard className="w-3.5 h-3.5" />
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
               POS Terminal
             </button>
             <button
               type="button"
+              onClick={() => setView('wallet_qr')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
+                view === 'wallet_qr'
+                  ? 'bg-[#2563EB] text-white shadow-sm'
+                  : 'bg-white/10 text-white/90 hover:bg-white/15'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
+              Wallet QR
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('scanner')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
+                view === 'scanner'
+                  ? 'bg-amber-400 text-slate-950 shadow-sm'
+                  : 'bg-white/10 text-amber-200 hover:bg-white/15'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              Scan QR
+            </button>
+            <button
+              type="button"
               onClick={() => setView('history')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
                 view === 'history'
                   ? 'bg-[#FF5A1F] text-white shadow-sm'
                   : 'bg-white/10 text-white/90 hover:bg-white/15'
               }`}
             >
-              <Receipt className="w-3.5 h-3.5" />
+              <Receipt className="w-3.5 h-3.5 shrink-0" />
               Receipts ({transactions.length})
             </button>
             {isAdmin && (
@@ -1273,8 +1325,23 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
                   )}
                 </button>
 
+                {/* Direct App Wallet-to-Wallet QR CTA */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWalletQrPrefillAmount(parsedAmount > 0 ? parsedAmount : undefined);
+                    setView('wallet_qr');
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:from-[#1D4ED8] hover:to-[#0284C7] active:scale-[0.99] text-white font-bold text-xs sm:text-sm shadow-md flex items-center justify-center gap-2 transition whitespace-nowrap"
+                >
+                  <Wallet className="w-4 h-4 shrink-0" />
+                  {parsedAmount > 0
+                    ? `Accept App Wallet QR • ${formatPhp(parsedAmount)}`
+                    : 'Accept App Wallet QR'}
+                </button>
+
                 <p className="text-[11px] text-emerald-200/75 leading-relaxed">
-                  Min {formatPhp(config.minAmountPhp)} • Max {formatPhp(config.maxAmountPhp)}. You can tap keypad buttons, type directly into the screen, or generate a unique in-person QR code.
+                  Min {formatPhp(config.minAmountPhp)} • Max {formatPhp(config.maxAmountPhp)}. You can tap keypad buttons, type directly into the screen, or generate a direct App Wallet QR code.
                 </p>
               </div>
 
@@ -1758,6 +1825,46 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
             </form>
           )}
         </div>
+      )}
+
+      {/* ========================================================
+          VIEW 1B: APP WALLET QR PAYMENTS (RECEIVE & PAY)
+         ======================================================== */}
+      {view === 'wallet_qr' && (
+        <WalletQrPaymentSection
+          currentUser={currentUser}
+          dashboard={dashboard}
+          getAuthHeaders={getAuthHeaders}
+          initialAmount={walletQrPrefillAmount}
+          initialPayCode={initialWalletQrCode}
+          onClearInitialPayCode={() => setInitialWalletQrCode(null)}
+          onOwnDashboardUpdated={onOwnDashboardUpdated}
+          onNotify={(msg) => {
+            setErrorMsg(null);
+            setNotice(msg);
+          }}
+          onError={(msg) => {
+            setNotice(null);
+            setErrorMsg(msg || null);
+          }}
+        />
+      )}
+
+      {/* ========================================================
+          VIEW 1C: VISUAL CAMERA QR SCANNER (SCAN USER WALLETS)
+         ======================================================== */}
+      {view === 'scanner' && (
+        <WalletQrVisualScannerView
+          currentUser={currentUser}
+          dashboard={dashboard}
+          getAuthHeaders={getAuthHeaders}
+          onOwnDashboardUpdated={onOwnDashboardUpdated}
+          onOpenReceiveQr={() => setView('wallet_qr')}
+          onNotify={(msg) => {
+            setErrorMsg(null);
+            setNotice(msg);
+          }}
+        />
       )}
 
       {/* ========================================================

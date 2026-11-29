@@ -2,7 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Gamepad2, Trophy, RotateCcw, Sparkles, Star, Award, Zap, Heart, Coins, Ticket, Flame, RefreshCw, CheckCircle2, History, Activity, BarChart3, ShieldAlert, TrendingUp, Clock, Megaphone, Delete, Layers } from 'lucide-react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { TongitsGamePanel } from './TongitsGamePanel';
-import { SwertresBallRow, getSwertresDrawWindow } from './SwertresBallRow';
+import { SwertresBallRow, getSwertresDrawWindow, type SwertresDrawWindowInfo } from './SwertresBallRow';
+import { PhilippinesLottoBoard, type PcsoLiveSnapshot } from './PhilippinesLottoBoard';
 import type { UserDashboardData } from './UserDashboardPanels';
 
 interface GamesPanelProps {
@@ -227,13 +228,40 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   const [spinResult, setSpinResult] = useState<string | null>(null);
   const [spinning, setSpinning] = useState<boolean>(false);
   const [score, setScore] = useState<number>(() => {
-    const saved = localStorage.getItem(`choy_user_coins_${currentUser.id}`);
-    return saved ? Number(saved) : 0;
+    try {
+      if (localStorage.getItem('choy_zero_all_coins_v2') !== 'done') {
+        const keysToReset: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('choy_user_coins_')) keysToReset.push(k);
+        }
+        keysToReset.forEach((k) => localStorage.setItem(k, '0'));
+        localStorage.setItem('choy_zero_all_coins_v2', 'done');
+        return 0;
+      }
+      const saved = localStorage.getItem(`choy_user_coins_${currentUser.id}`);
+      const parsed = saved ? Number(saved) : 0;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
   });
 
   React.useEffect(() => {
-    localStorage.setItem(`choy_user_coins_${currentUser.id}`, String(score));
+    try {
+      localStorage.setItem(`choy_user_coins_${currentUser.id}`, String(score));
+    } catch {
+      // ignore storage errors
+    }
   }, [score, currentUser.id]);
+
+  React.useEffect(() => {
+    const handleResetLocalCoins = () => {
+      setScore(0);
+    };
+    window.addEventListener('choy:reset-local-coins', handleResetLocalCoins);
+    return () => window.removeEventListener('choy:reset-local-coins', handleResetLocalCoins);
+  }, []);
 
   // Real Betting Ledger State
   const [realBets, setRealBets] = useState<Array<{
@@ -297,30 +325,11 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
 
   // Swertres State
   const [selectedDraw, setSelectedDraw] = useState<'2:00 PM' | '5:00 PM' | '9:00 PM'>('5:00 PM');
-  const [digit1, setDigit1] = useState<string>('7');
-  const [digit2, setDigit2] = useState<string>('4');
-  const [digit3, setDigit3] = useState<string>('2');
+  const [digit1, setDigit1] = useState<string>('0');
+  const [digit2, setDigit2] = useState<string>('0');
+  const [digit3, setDigit3] = useState<string>('0');
   const [betAmount, setBetAmount] = useState<number>(10);
-  const [tickets, setTickets] = useState<SwertresTicket[]>([
-    {
-      id: 'swt-101',
-      drawTime: '2:00 PM',
-      digits: '3-8-9',
-      betAmount: 5,
-      potentialWin: 2000,
-      status: 'Lost',
-      createdAt: 'Today, 1:30 PM',
-    },
-    {
-      id: 'swt-102',
-      drawTime: '5:00 PM',
-      digits: '7-4-2',
-      betAmount: 10,
-      potentialWin: 4000,
-      status: 'Pending',
-      createdAt: 'Today, 2:10 PM',
-    },
-  ]);
+  const [tickets, setTickets] = useState<SwertresTicket[]>([]);
 
   // NBA State
   const [games, setGames] = useState<NbaGame[]>(INITIAL_GAMES);
@@ -340,63 +349,76 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [showNbaKeypad, setShowNbaKeypad] = useState<boolean>(false);
   const [showSwertresKeypad, setShowSwertresKeypad] = useState<boolean>(false);
-  const [swertresCountdownText, setSwertresCountdownText] = useState<string>('');
-  const [swertresWithinOneHour, setSwertresWithinOneHour] = useState<boolean>(false);
-  const [swertresNextDrawLabel, setSwertresNextDrawLabel] = useState<string>('5:00 PM');
+  const [swertresDrawWindow, setSwertresDrawWindow] = useState<SwertresDrawWindowInfo>(() =>
+    getSwertresDrawWindow(Date.now())
+  );
+  const [pcsoSnapshot, setPcsoSnapshot] = useState<PcsoLiveSnapshot | null>(null);
+  const [pcsoLoading, setPcsoLoading] = useState<boolean>(true);
+  const [pcsoRefreshing, setPcsoRefreshing] = useState<boolean>(false);
+  const [pcsoError, setPcsoError] = useState<string | null>(null);
   const [swertresLatestOfficialResult, setSwertresLatestOfficialResult] = useState<{
     drawTime: string;
     digits: string;
     drawDate: string;
     publishedAt: string;
-  }>(() => {
-    try {
-      const saved = localStorage.getItem('choy_swertres_latest_official');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return {
-          drawTime: parsed.drawTime || '2:00 PM',
-          digits: parsed.digits || '4-8-2',
-          drawDate: parsed.drawDate || new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }),
-          publishedAt: parsed.publishedAt || new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }),
-        };
-      }
-    } catch {
-      // ignore
-    }
-    return {
-      drawTime: '2:00 PM',
-      digits: '4-8-2',
-      drawDate: new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }),
-      publishedAt: new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }),
-    };
+  }>({
+    drawTime: 'Loading...',
+    digits: '?-?-?',
+    drawDate: '',
+    publishedAt: '',
   });
   const [publishingSwertres, setPublishingSwertres] = useState<boolean>(false);
 
-  // Sync latest official Swertres result from server
-  useEffect(() => {
-    let active = true;
-    const headers: Record<string, string> = {};
-    if (authToken) headers.Authorization = `Bearer ${authToken}`;
-    fetch('/api/choy/swertres/latest', { credentials: 'include', headers })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active || !data?.latest || !Array.isArray(data.latest.digits)) return;
-        const synced = {
+  const loadLivePcsoBoard = async (forceRefresh = false) => {
+    if (forceRefresh) {
+      setPcsoRefreshing(true);
+    } else {
+      setPcsoLoading((prev) => (pcsoSnapshot ? false : prev));
+    }
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const url = forceRefresh
+        ? '/api/choy/swertres/latest?refresh=1'
+        : '/api/choy/swertres/latest';
+      const r = await fetch(url, { credentials: 'include', headers });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok && data?.pcso) {
+        const snap = data.pcso as PcsoLiveSnapshot;
+        setPcsoSnapshot(snap);
+        setPcsoError(null);
+        setSwertresLatestOfficialResult({
+          drawTime: snap.swertresLatest.drawTime,
+          digits: snap.swertresLatest.combination,
+          drawDate: snap.swertresLatest.drawDate,
+          publishedAt: snap.swertresLatest.publishedAt,
+        });
+      } else if (r.ok && data?.latest && Array.isArray(data.latest.digits)) {
+        setSwertresLatestOfficialResult({
           drawTime: String(data.latest.drawTime || '9:00 PM'),
           digits: data.latest.digits.join('-'),
-          drawDate: String(data.latest.drawDate || new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })),
+          drawDate: String(data.latest.drawDate || ''),
           publishedAt: String(data.latest.publishedAt || ''),
-        };
-        setSwertresLatestOfficialResult(synced);
-        try {
-          localStorage.setItem('choy_swertres_latest_official', JSON.stringify(synced));
-        } catch {
-          // ignore
-        }
-      })
-      .catch(() => {});
+        });
+      } else {
+        setPcsoError(data?.error || 'Unable to fetch live PCSO results right now.');
+      }
+    } catch {
+      setPcsoError('Unable to reach live PCSO feed right now.');
+    } finally {
+      setPcsoLoading(false);
+      setPcsoRefreshing(false);
+    }
+  };
+
+  // Sync live Philippines PCSO results (3D Swertres, 2D EZ2, Major Lotto + Last 5 Days)
+  useEffect(() => {
+    void loadLivePcsoBoard(false);
+    const poll = window.setInterval(() => {
+      void loadLivePcsoBoard(false);
+    }, 120000);
     return () => {
-      active = false;
+      window.clearInterval(poll);
     };
   }, [authToken]);
 
@@ -411,9 +433,7 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
     };
     const tick = () => {
       const win = getSwertresDrawWindow(Date.now());
-      setSwertresWithinOneHour(win.withinOneHour);
-      setSwertresCountdownText(win.withinOneHour ? win.formattedCountdown : '');
-      setSwertresNextDrawLabel(win.nextDrawLabel);
+      setSwertresDrawWindow(win);
 
       setGames((prev) =>
         prev.map((g) => {
@@ -452,24 +472,25 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   }, []);
 
   const handlePublishOfficialSwertresResult = async () => {
-    const d1 = Number(digit1 || '0') % 10;
-    const d2 = Number(digit2 || '0') % 10;
-    const d3 = Number(digit3 || '0') % 10;
+    const liveDraw = pcsoSnapshot?.swertresLatest;
+    const d1 = liveDraw ? liveDraw.digits[0] : Number(digit1 || '0') % 10;
+    const d2 = liveDraw ? liveDraw.digits[1] : Number(digit2 || '0') % 10;
+    const d3 = liveDraw ? liveDraw.digits[2] : Number(digit3 || '0') % 10;
     const drawDigits = `${d1}-${d2}-${d3}`;
+    const drawTimeLabel = liveDraw ? liveDraw.drawTime : selectedDraw;
     setPublishingSwertres(true);
     const now = new Date();
     const officialObj = {
-      drawTime: selectedDraw,
+      drawTime: drawTimeLabel,
       digits: drawDigits,
-      drawDate: now.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }),
-      publishedAt: now.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }),
+      drawDate:
+        liveDraw?.drawDate ||
+        now.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }),
+      publishedAt:
+        liveDraw?.publishedAt ||
+        now.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }),
     };
     setSwertresLatestOfficialResult(officialObj);
-    try {
-      localStorage.setItem('choy_swertres_latest_official', JSON.stringify(officialObj));
-    } catch {
-      // ignore
-    }
 
     let winnersCount = 0;
     let totalPayout = 0;
@@ -609,17 +630,21 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
     setTictactoeWinner(null);
   };
 
-  // Spinner Logic
+  // Spinner Logic (Fun badges & XP only — no free Choy Coins)
   const spinWheel = () => {
-    if (spinning || score < 10) return;
+    if (spinning) return;
     setSpinning(true);
-    setScore((s) => s - 10);
     setSpinResult(null);
     setTimeout(() => {
-      const rewards = ['🎉 50 Choy Coins!', '🍔 Free FoodPlay Voucher!', '⭐ Lucky Star Badge!', '🪙 20 Choy Coins!', '🔥 Bonus XP!'];
+      const rewards = [
+        '⭐ Lucky Star Badge!',
+        '🏆 Arcade Champion Badge!',
+        '🔥 Bonus XP!',
+        '🎯 Sharp Shooter Badge!',
+        '✨ Golden Streak!',
+      ];
       const picked = rewards[Math.floor(Math.random() * rewards.length)];
       setSpinResult(picked);
-      if (picked.includes('Coins')) setScore((s) => s + 50);
       setSpinning(false);
     }, 1500);
   };
@@ -878,7 +903,7 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {[
                 { id: 'tictactoe', title: 'Choy Tic-Tac-Toe', desc: 'Classic X and O strategy game against a friend.', icon: Trophy, color: 'from-blue-600 to-indigo-600' },
-                { id: 'spinner', title: 'Lucky Prize Spinner', desc: 'Spin the wheel for Choy Coins & FoodPlay vouchers!', icon: Sparkles, color: 'from-purple-600 to-pink-600' },
+                { id: 'spinner', title: 'Lucky Prize Spinner', desc: 'Spin the wheel for fun Arcade Badges & XP!', icon: Sparkles, color: 'from-purple-600 to-pink-600' },
                 { id: 'reflex', title: 'Lightning Reflex Test', desc: 'Test how fast your fingers react when the light turns green.', icon: Zap, color: 'from-amber-500 to-orange-600' },
                 { id: 'trivia', title: 'Choy Chat Knowledge Quiz', desc: 'Answer questions about messaging, video calls, & food.', icon: Award, color: 'from-emerald-600 to-teal-600' },
               ].map((game) => {
@@ -972,15 +997,15 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                 {spinResult ? (
                   <div className="text-xl font-extrabold text-emerald-500 animate-bounce">{spinResult}</div>
                 ) : (
-                  <p className={`text-sm ${theme.textMuted}`}>Cost: 10 Choy Coins per spin</p>
+                  <p className={`text-sm ${theme.textMuted}`}>Spin for fun Arcade Badges &amp; XP (no free coins)</p>
                 )}
                 <button
                   type="button"
                   onClick={spinWheel}
-                  disabled={spinning || score < 10}
+                  disabled={spinning}
                   className="px-6 py-3 rounded-xl bg-purple-600 text-white font-bold shadow-md hover:bg-purple-700 disabled:opacity-50 transition"
                 >
-                  {spinning ? 'Spinning Wheel...' : 'Spin Now (Cost: 10 Coins)'}
+                  {spinning ? 'Spinning Wheel...' : 'Spin for Badge / XP'}
                 </button>
               </div>
             </div>
@@ -1072,7 +1097,6 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                             setTriviaAnswered(true);
                             if (idx === triviaQuestions[currentQuestion].correct) {
                               setTriviaScore((s) => s + 10);
-                              setScore((s) => s + 20);
                             }
                           }}
                           className={`w-full p-3 rounded-xl border text-sm font-semibold text-left transition ${btnColor}`}
@@ -1100,7 +1124,7 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                 <div className="text-center space-y-4 py-6">
                   <Trophy className="w-12 h-12 text-yellow-500 mx-auto" />
                   <h3 className={`text-xl font-extrabold ${theme.textMain}`}>Quiz Completed!</h3>
-                  <p className={`text-sm ${theme.textMuted}`}>You scored {triviaScore} points and earned 20 Choy Coins!</p>
+                  <p className={`text-sm ${theme.textMuted}`}>You scored {triviaScore} Quiz Points!</p>
                   <button
                     type="button"
                     onClick={() => {
@@ -1124,47 +1148,38 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
       {activeSubTab === 'swertres' && (
         isSwertresEnabled ? (
           <div className="space-y-6">
-            {/* Live Swertres Official Result (3D Billiard Balls) & 1-Hour Countdown */}
-            <div className={`p-4 sm:p-5 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} shadow-sm bg-gradient-to-r from-emerald-600/10 via-teal-500/10 to-transparent flex flex-col md:flex-row md:items-center justify-between gap-4`}>
-              <div className="flex items-center gap-3.5">
-                <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                  <Clock className="w-5 h-5" />
-                </div>
+            {/* Live Philippines PCSO Lotto Results Board (3D Swertres, 2D EZ2, Major Lotto + Last 5 Days with Dates) */}
+            <PhilippinesLottoBoard
+              pcso={pcsoSnapshot}
+              loading={pcsoLoading}
+              refreshing={pcsoRefreshing}
+              error={pcsoError}
+              drawWindow={swertresDrawWindow}
+              variant="full"
+              onRefresh={() => void loadLivePcsoBoard(true)}
+            />
+
+            {currentUser.role === 'admin' && (
+              <div className={`p-4 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} flex flex-wrap items-center justify-between gap-3`}>
                 <div>
-                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                    Swertres Official Result · {swertresLatestOfficialResult.drawDate} · {swertresLatestOfficialResult.drawTime}
+                  <div className={`text-xs font-black ${theme.textMain}`}>
+                    Admin Draw Settlement · Latest Live Result: {swertresLatestOfficialResult.digits} ({swertresLatestOfficialResult.drawTime})
                   </div>
-                  <div className={`text-[11px] mt-0.5 ${theme.textMuted}`}>
-                    Posted: {swertresLatestOfficialResult.publishedAt} · Next draw: {swertresNextDrawLabel}
+                  <div className={`text-[11px] ${theme.textMuted}`}>
+                    Post the selected draw result to the Newsfeed and auto-credit winning Swertres tickets.
                   </div>
-                  {swertresWithinOneHour && swertresCountdownText && (
-                    <div className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-600 dark:text-amber-300 font-mono text-xs font-black tabular-nums">
-                      <Clock className="w-3.5 h-3.5" />
-                      Draw in {swertresCountdownText}
-                    </div>
-                  )}
                 </div>
+                <button
+                  type="button"
+                  disabled={publishingSwertres}
+                  onClick={() => void handlePublishOfficialSwertresResult()}
+                  className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 shadow transition disabled:opacity-50"
+                >
+                  <Megaphone className="w-4 h-4" />
+                  <span>{publishingSwertres ? 'Posting...' : 'Publish Result & Credit Winners'}</span>
+                </button>
               </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="px-4 py-2.5 rounded-2xl bg-slate-900/90 border border-emerald-500/35 flex flex-col items-center gap-1.5 shadow-inner">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                    Official Winning Balls ({swertresLatestOfficialResult.drawTime})
-                  </div>
-                  <SwertresBallRow digits={swertresLatestOfficialResult.digits} size="md" gapClassName="gap-2.5" />
-                </div>
-                {currentUser.role === 'admin' && (
-                  <button
-                    type="button"
-                    disabled={publishingSwertres}
-                    onClick={() => void handlePublishOfficialSwertresResult()}
-                    className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 shadow transition disabled:opacity-50"
-                  >
-                    <Megaphone className="w-4 h-4" />
-                    <span>{publishingSwertres ? 'Posting...' : 'Publish Result & Credit Winners'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
+            )}
 
             <div className={`p-6 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} shadow-lg space-y-6`}>
               <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -1424,35 +1439,45 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
               <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
                 <h3 className={`text-base font-extrabold ${theme.textMain} flex items-center gap-2`}>
                   <History className="w-4 h-4 text-emerald-500" />
-                  Last Week All Swertres Draw Results (Past 7 Days)
+                  Last 5 Days Official PCSO Swertres &amp; 2D Results (With Exact Dates)
                 </h3>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 font-bold">
-                        <th className="py-2 px-3">Date</th>
-                        <th className="py-2 px-3">2:00 PM Draw</th>
-                        <th className="py-2 px-3">5:00 PM Draw</th>
-                        <th className="py-2 px-3">9:00 PM Draw</th>
+                        <th className="py-2 px-3">Draw Date</th>
+                        <th className="py-2 px-3">3D · 2:00 PM</th>
+                        <th className="py-2 px-3">3D · 5:00 PM</th>
+                        <th className="py-2 px-3">3D · 9:00 PM</th>
+                        <th className="py-2 px-3">2D (EZ2) · 2PM / 5PM / 9PM</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50">
-                      {[
-                        { date: 'Yesterday', d2: '4-8-2', d5: '7-1-9', d9: '3-5-6' },
-                        { date: '2 Days Ago', d2: '1-9-0', d5: '8-4-3', d9: '2-7-5' },
-                        { date: '3 Days Ago', d2: '6-2-8', d5: '3-0-4', d9: '9-1-7' },
-                        { date: '4 Days Ago', d2: '5-7-1', d5: '2-8-6', d9: '4-3-0' },
-                        { date: '5 Days Ago', d2: '9-3-5', d5: '6-9-2', d9: '1-8-4' },
-                        { date: '6 Days Ago', d2: '2-4-7', d5: '5-1-0', d9: '8-6-9' },
-                        { date: '7 Days Ago (Last Week)', d2: '8-5-3', d5: '4-7-1', d9: '6-2-0' },
-                      ].map((row, idx) => (
-                        <tr key={idx} className={theme.textMain}>
-                          <td className="py-2.5 px-3 font-semibold">{row.date}</td>
-                          <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">{row.d2}</td>
-                          <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">{row.d5}</td>
-                          <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">{row.d9}</td>
+                      {(pcsoSnapshot?.last5DaysCombined || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className={`py-5 text-center ${theme.textMuted}`}>
+                            {pcsoLoading ? 'Loading live PCSO 5-day history...' : 'Tap Refresh above to load live PCSO 5-day history.'}
+                          </td>
                         </tr>
-                      ))}
+                      ) : (
+                        (pcsoSnapshot?.last5DaysCombined || []).map((day) => (
+                          <tr key={day.isoDate} className={theme.textMain}>
+                            <td className="py-2.5 px-3 font-bold whitespace-nowrap">{day.date}</td>
+                            <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                              {day.swertres.draw2pm || '—'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                              {day.swertres.draw5pm || '—'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                              {day.swertres.draw9pm || 'Stand by'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-blue-600 dark:text-sky-400 whitespace-nowrap">
+                              {day.ez2.draw2pm || '—'} · {day.ez2.draw5pm || '—'} · {day.ez2.draw9pm || 'Stand by'}
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>

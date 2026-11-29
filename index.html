@@ -55,7 +55,7 @@
     <script>
       (function () {
         try {
-          var mode = localStorage.getItem('choychat_theme_mode') || 'dark';
+          var mode = localStorage.getItem('choychat_theme_mode_v2') || 'dark';
           var isDark =
             mode === 'dark' ||
             (mode === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);

@@ -12,6 +12,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof WebPushType;
+import { getLivePcsoResults } from './src/server/pcsoLottoService.ts';
 import {
   ChoyStore,
   ALLOWED_CHAT_ROOMS,
@@ -231,6 +232,204 @@ async function sendWebPushToTarget(
   } catch (err) {
     console.warn('[WebPush] Dispatch skipped:', err instanceof Error ? err.message : err);
     return 0;
+  }
+}
+
+async function sendWebPushToUser(
+  userId: string,
+  payload: Record<string, unknown>,
+  urgency: 'normal' | 'high' = 'normal'
+): Promise<{ deliveredCount: number; subscriptionCount: number }> {
+  try {
+    await ensureWebPushConfigured();
+    const subs = await store.listPushSubscriptionsForUserIds([userId], '');
+    if (subs.length === 0) {
+      return { deliveredCount: 0, subscriptionCount: 0 };
+    }
+
+    const body = JSON.stringify(payload);
+    const ttl = urgency === 'high' ? 300 : 86400;
+    let deliveredCount = 0;
+
+    await Promise.allSettled(
+      subs.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+            },
+            body,
+            { TTL: ttl, urgency }
+          );
+          deliveredCount += 1;
+        } catch (err: unknown) {
+          const statusCode =
+            typeof err === 'object' && err !== null && 'statusCode' in err
+              ? Number((err as { statusCode?: number }).statusCode)
+              : 0;
+          if (statusCode === 404 || statusCode === 410) {
+            await store.removePushSubscription(sub.endpoint).catch(() => {});
+          }
+        }
+      })
+    );
+
+    return { deliveredCount, subscriptionCount: subs.length };
+  } catch (err) {
+    console.warn('[WebPush] User push dispatch skipped:', err instanceof Error ? err.message : err);
+    return { deliveredCount: 0, subscriptionCount: 0 };
+  }
+}
+
+const LOAN_DAY_MS = 24 * 60 * 60 * 1000;
+const testLoanPushCooldownByUser = new Map<string, number>();
+
+function formatPhpForPush(val: number): string {
+  return `₱${Number(val || 0).toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function describeLoanDueCountdownServer(daysUntilDue: number): string {
+  if (daysUntilDue < -1) return `Overdue by ${Math.abs(daysUntilDue)} days`;
+  if (daysUntilDue === -1) return 'Overdue by 1 day';
+  if (daysUntilDue === 0) return 'Due today';
+  if (daysUntilDue === 1) return 'Due tomorrow';
+  return `Due in ${daysUntilDue} days`;
+}
+
+let loanDuePushSweepRunning = false;
+
+async function runAutomatedLoanDuePushSweep(targetUserId?: string): Promise<{
+  checkedLoans: number;
+  sentCount: number;
+}> {
+  if (!targetUserId && loanDuePushSweepRunning) {
+    return { checkedLoans: 0, sentCount: 0 };
+  }
+  if (!targetUserId) {
+    loanDuePushSweepRunning = true;
+  }
+
+  try {
+    const [allApps, allPayments] = await Promise.all([
+      store.listLoanApplications(),
+      store.listLoanPayments(),
+    ]);
+
+    const activeApps = allApps.filter(
+      (loan) =>
+        (loan.status === 'approved' || loan.status === 'disbursed') &&
+        (!targetUserId || loan.userId === targetUserId)
+    );
+    if (activeApps.length === 0) {
+      return { checkedLoans: 0, sentCount: 0 };
+    }
+
+    const verifiedPaidByLoan = new Map<string, { total: number; interest: number }>();
+    for (const payment of allPayments) {
+      if (payment.status !== 'verified') continue;
+      const prev = verifiedPaidByLoan.get(payment.loanId) || { total: 0, interest: 0 };
+      prev.total += Number(payment.amountPhp || 0);
+      prev.interest += Number(payment.interestPaidPhp || 0);
+      verifiedPaidByLoan.set(payment.loanId, prev);
+    }
+
+    const loansByUser = new Map<string, typeof activeApps>();
+    for (const loan of activeApps) {
+      const list = loansByUser.get(loan.userId) || [];
+      list.push(loan);
+      loansByUser.set(loan.userId, list);
+    }
+
+    const nowMs = Date.now();
+    let checkedLoans = 0;
+    let sentCount = 0;
+
+    for (const [userId, userLoans] of loansByUser.entries()) {
+      const dash = await store.getUserDashboard(userId);
+      const prefs = dash.loanReminderPrefs;
+      if (!prefs || !prefs.enabled || !prefs.pushEnabled) continue;
+
+      const leadDays = Math.min(14, Math.max(1, Number(prefs.leadDays) || 3));
+      const repeatMs = Math.max(1, Number(prefs.repeatIntervalHours) || 24) * 60 * 60 * 1000;
+      const nextSentMap: Record<string, number> = { ...(prefs.lastPushSentByLoan || {}) };
+      let updatedUserPrefs = false;
+
+      for (const loan of userLoans) {
+        checkedLoans += 1;
+        const paid = verifiedPaidByLoan.get(loan.id) || { total: 0, interest: 0 };
+        const remainingBalance = Math.max(0, Number((loan.totalPayablePhp - paid.total).toFixed(2)));
+        const remainingInterest = Math.max(0, Number((loan.totalInterestPhp - paid.interest).toFixed(2)));
+        if (remainingBalance <= 0) continue;
+
+        const createdMs = new Date(loan.createdAt).getTime();
+        const baseMs = Number.isFinite(createdMs) ? createdMs : nowMs;
+        const termDays = Math.max(1, Number(loan.termDays) || 30);
+        const dueMs = baseMs + termDays * LOAN_DAY_MS;
+        const daysUntilDue = Math.ceil((dueMs - nowMs) / LOAN_DAY_MS);
+
+        if (daysUntilDue > leadDays) continue;
+
+        const lastSentMs = Number(nextSentMap[loan.id] || 0);
+        if (nowMs - lastSentMs < repeatMs) continue;
+
+        const loanCode = loan.id.slice(-6).toUpperCase();
+        const dueLabel = new Date(dueMs).toLocaleDateString('en-PH', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        });
+        const countdown = describeLoanDueCountdownServer(daysUntilDue);
+        const isOverdue = daysUntilDue < 0;
+
+        const title = isOverdue
+          ? `Choy Loan Overdue · #${loanCode}`
+          : `Loan Due Reminder · #${loanCode} (${countdown})`;
+        const body = `Remaining balance: ${formatPhpForPush(remainingBalance)} (incl. ${formatPhpForPush(
+          remainingInterest
+        )} interest). Due ${dueLabel}. Open Choy Loan to record your repayment.`;
+
+        const result = await sendWebPushToUser(
+          userId,
+          {
+            kind: 'loan_due',
+            title,
+            body,
+            loanId: loan.id,
+            tag: `choy-loan-due-${loan.id}`,
+            url: `/?openLoan=history&loanId=${encodeURIComponent(loan.id)}`,
+          },
+          isOverdue || daysUntilDue <= 1 ? 'high' : 'normal'
+        );
+
+        if (result.deliveredCount > 0) {
+          nextSentMap[loan.id] = nowMs;
+          updatedUserPrefs = true;
+          sentCount += 1;
+        }
+      }
+
+      if (updatedUserPrefs) {
+        dash.loanReminderPrefs = {
+          ...prefs,
+          lastPushSentByLoan: nextSentMap,
+          updatedAt: new Date(nowMs).toISOString(),
+        };
+        await store.saveUserDashboard(dash);
+      }
+    }
+
+    return { checkedLoans, sentCount };
+  } catch (err) {
+    console.warn('[LoanPushScheduler] Sweep failed:', err instanceof Error ? err.message : err);
+    return { checkedLoans: 0, sentCount: 0 };
+  } finally {
+    if (!targetUserId) {
+      loanDuePushSweepRunning = false;
+    }
   }
 }
 
@@ -1232,6 +1431,7 @@ app.get('/api/auth/session', async (req, res) => {
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: user.newsfeed,
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
     });
   } catch {
@@ -1288,6 +1488,7 @@ app.post('/api/auth/setup-admin', async (req, res) => {
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: user.newsfeed,
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
     });
   } catch (err: unknown) {
@@ -1584,6 +1785,7 @@ app.post('/api/auth/register', async (req, res) => {
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: user.newsfeed,
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
     });
   } catch (err: unknown) {
@@ -1623,6 +1825,7 @@ app.post('/api/auth/login', async (req, res) => {
           blockedUsers: adminUser.blockedUsers,
           avatar: adminUser.avatar,
           newsfeed: adminUser.newsfeed,
+          readReceiptsEnabled: adminUser.readReceiptsEnabled !== false,
         },
       });
     }
@@ -1648,6 +1851,7 @@ app.post('/api/auth/login', async (req, res) => {
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: user.newsfeed,
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
     });
   } catch (err: unknown) {
@@ -2617,13 +2821,16 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: normalizeUserNewsfeed(user.newsfeed),
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
       posts: filteredPosts.map((p) =>
         p.mediaUrl ? { ...p, mediaUrl: rewriteBrokenR2MediaUrl(p.mediaUrl) } : p
       ),
-      messages: messages.map((m) =>
-        m.mediaUrl ? { ...m, mediaUrl: rewriteBrokenR2MediaUrl(m.mediaUrl) } : m
-      ),
+      messages: messages.map((m) => ({
+        ...m,
+        seenBy: Array.isArray(m.seenBy) ? m.seenBy : [],
+        ...(m.mediaUrl ? { mediaUrl: rewriteBrokenR2MediaUrl(m.mediaUrl) } : {}),
+      })),
       chatGroups,
       activeGroupCalls,
       users: visibleUsers,
@@ -2635,10 +2842,7 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
       choyProgramsConfig,
       announcements: visibleAnnouncements,
       onlineUsers: getOnlineUserNames(),
-      userDashboard: (() => {
-        const { withdrawalPinHash: _hidden, ...safeDash } = userDashboard;
-        return safeDash;
-      })(),
+      userDashboard: sanitizeUserDashboardForClient(userDashboard),
       userDashboardMeta,
       musicTracks,
       longVideos,
@@ -3140,6 +3344,82 @@ app.delete('/api/choy/messages/room/:room', requireAuth, async (req: AuthedReque
   }
 });
 
+app.post('/api/choy/messages/seen', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    if (user.readReceiptsEnabled === false) {
+      return res.json({
+        ok: true,
+        updatedCount: 0,
+        updatedIds: [],
+        seenAt: new Date().toISOString(),
+        skippedByPrivacy: true,
+      });
+    }
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim() : '';
+    if (!rawRoomId || rawRoomId.length > 80 || /[\x00-\x1f\x7f]/.test(rawRoomId)) {
+      return res.status(400).json({ error: 'Invalid chat room' });
+    }
+
+    let roomType: 'dm' | 'group' | 'vip' = 'dm';
+    let resolvedRoomId = '';
+
+    const matchedAllowed = (ALLOWED_CHAT_ROOMS as readonly string[]).find(
+      (r) => r.toLowerCase() === rawRoomId.toLowerCase()
+    );
+    if (matchedAllowed) {
+      roomType = 'vip';
+      resolvedRoomId = matchedAllowed;
+    } else if (rawRoomId.startsWith('grp_')) {
+      const group = await store.getChatGroupById(rawRoomId);
+      if (!group) {
+        return res.status(404).json({ error: 'Group chat not found' });
+      }
+      const isMember =
+        user.role === 'admin' ||
+        group.createdById === user.id ||
+        (group.adminId || group.createdById) === user.id ||
+        group.memberIds.includes(user.id);
+      if (!isMember) {
+        return res.status(403).json({ error: 'You are not a member of this group chat.' });
+      }
+      roomType = 'group';
+      resolvedRoomId = group.id;
+    } else {
+      const allUsers = await store.listUsers(true);
+      const matchedUser = allUsers.find((u) => u.name.trim().toLowerCase() === rawRoomId.toLowerCase());
+      if (!matchedUser) {
+        return res.status(404).json({ error: 'Chat user not found' });
+      }
+      if (!canViewerSeeUser(user, matchedUser)) {
+        return res.status(403).json({ error: 'Access denied for this conversation.' });
+      }
+      roomType = 'dm';
+      resolvedRoomId = matchedUser.name.trim();
+    }
+
+    const result = await store.markMessagesSeen({
+      roomId: resolvedRoomId,
+      roomType,
+      readerUserId: user.id,
+      readerUserName: user.name,
+    });
+
+    if (result.updatedCount > 0) {
+      broadcastSync('messages');
+    }
+
+    return res.json({
+      ok: true,
+      updatedCount: result.updatedCount,
+      updatedIds: result.updatedIds,
+      seenAt: result.seenAt,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to mark messages as seen' });
+  }
+});
+
 app.put('/api/choy/blocked-users', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
@@ -3152,6 +3432,156 @@ app.put('/api/choy/blocked-users', requireAuth, async (req: AuthedRequest, res: 
   }
 });
 
+app.put('/api/choy/privacy/read-receipts', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res.status(400).json({ error: 'enabled must be a boolean' });
+    }
+    const saved = await store.updateReadReceiptsEnabled(user.id, req.body.enabled);
+    broadcastSync('users');
+    return res.json({ ok: true, readReceiptsEnabled: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update read receipts setting' });
+  }
+});
+
+const WALLET_PIN_MAX_ATTEMPTS = 5;
+const WALLET_PIN_LOCKOUT_MS = 60 * 1000;
+const walletPinAttemptsByUser = new Map<string, { failures: number; lockedUntilMs: number }>();
+
+function checkWalletPinRateLimit(userId: string): { allowed: boolean; retryAfterSec: number } {
+  const state = walletPinAttemptsByUser.get(userId);
+  if (!state) return { allowed: true, retryAfterSec: 0 };
+  const nowMs = Date.now();
+  if (state.lockedUntilMs > nowMs) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((state.lockedUntilMs - nowMs) / 1000)) };
+  }
+  if (state.lockedUntilMs > 0 && state.lockedUntilMs <= nowMs) {
+    walletPinAttemptsByUser.delete(userId);
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function recordWalletPinFailure(userId: string): { remainingAttempts: number; retryAfterSec: number } {
+  const nowMs = Date.now();
+  const prev = walletPinAttemptsByUser.get(userId);
+  const failures = (prev && prev.lockedUntilMs <= nowMs ? prev.failures : 0) + 1;
+  if (failures >= WALLET_PIN_MAX_ATTEMPTS) {
+    walletPinAttemptsByUser.set(userId, { failures, lockedUntilMs: nowMs + WALLET_PIN_LOCKOUT_MS });
+    return { remainingAttempts: 0, retryAfterSec: Math.ceil(WALLET_PIN_LOCKOUT_MS / 1000) };
+  }
+  walletPinAttemptsByUser.set(userId, { failures, lockedUntilMs: 0 });
+  return { remainingAttempts: Math.max(0, WALLET_PIN_MAX_ATTEMPTS - failures), retryAfterSec: 0 };
+}
+
+function clearWalletPinFailures(userId: string) {
+  walletPinAttemptsByUser.delete(userId);
+}
+
+const WALLET_BIOMETRIC_CHALLENGE_TTL_MS = 2 * 60 * 1000;
+const walletBiometricChallenges = new Map<
+  string,
+  { challenge: string; purpose: 'register' | 'unlock'; expiresAtMs: number }
+>();
+
+function fromBase64UrlStrict(input: unknown, maxBytes = 4096): Buffer | null {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed || !/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
+  const padded = trimmed.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (trimmed.length % 4)) % 4);
+  try {
+    const buf = Buffer.from(padded, 'base64');
+    if (buf.length === 0 || buf.length > maxBytes) return null;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+function verifyWebAuthnOrigin(clientOrigin: unknown, req: Request): { ok: boolean; hostname: string } {
+  if (typeof clientOrigin !== 'string' || !clientOrigin.trim()) {
+    return { ok: false, hostname: '' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(clientOrigin);
+  } catch {
+    return { ok: false, hostname: '' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, hostname: '' };
+  }
+  const reqOriginHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (reqOriginHeader) {
+    try {
+      const reqOriginUrl = new URL(reqOriginHeader);
+      if (parsed.origin === reqOriginUrl.origin) {
+        return { ok: true, hostname: parsed.hostname };
+      }
+      return { ok: false, hostname: '' };
+    } catch {
+      return { ok: false, hostname: '' };
+    }
+  }
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (!rawHost) return { ok: false, hostname: '' };
+  if (parsed.host.toLowerCase() === rawHost) {
+    return { ok: true, hostname: parsed.hostname };
+  }
+  return { ok: false, hostname: '' };
+}
+
+function verifyWebAuthnAuthenticatorData(authData: Buffer, expectedRpId: string): boolean {
+  if (authData.length < 37 || !expectedRpId) return false;
+  const expectedRpHash = crypto.createHash('sha256').update(expectedRpId).digest();
+  const actualRpHash = authData.subarray(0, 32);
+  if (!crypto.timingSafeEqual(expectedRpHash, actualRpHash)) return false;
+  const flags = authData[32];
+  const userPresent = (flags & 0x01) !== 0;
+  const userVerified = (flags & 0x04) !== 0;
+  return userPresent && userVerified;
+}
+
+function consumeBiometricChallenge(
+  userId: string,
+  expectedPurpose: 'register' | 'unlock'
+): { ok: true; challenge: string } | { ok: false; error: string } {
+  const entry = walletBiometricChallenges.get(userId);
+  walletBiometricChallenges.delete(userId);
+  if (!entry || entry.purpose !== expectedPurpose) {
+    return { ok: false, error: 'Biometric verification challenge is missing or already used. Please try again.' };
+  }
+  if (Date.now() > entry.expiresAtMs) {
+    return { ok: false, error: 'Biometric verification challenge expired. Please try again.' };
+  }
+  return { ok: true, challenge: entry.challenge };
+}
+
+type ClientSafeUserDashboard = Omit<
+  Awaited<ReturnType<typeof store.getUserDashboard>>,
+  'withdrawalPinHash' | 'walletPinHash' | 'walletBiometricPublicKeySpki'
+>;
+
+function sanitizeUserDashboardForClient(
+  dash: Awaited<ReturnType<typeof store.getUserDashboard>>
+): ClientSafeUserDashboard {
+  const { withdrawalPinHash, walletPinHash, walletBiometricPublicKeySpki, ...rest } = dash;
+  const hasBiometric = Boolean(dash.walletBiometricCredentialId && walletBiometricPublicKeySpki);
+  return {
+    ...rest,
+    hasWithdrawalPin: Boolean(withdrawalPinHash),
+    hasWalletPin: Boolean(walletPinHash),
+    walletPinLockEnabled: dash.walletPinLockEnabled !== false,
+    hasWalletBiometric: hasBiometric,
+    walletBiometricEnabled: Boolean(dash.walletBiometricEnabled && hasBiometric),
+    bookmarkedPostIds: Array.isArray(dash.bookmarkedPostIds) ? dash.bookmarkedPostIds : [],
+  };
+}
+
 app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
@@ -3161,11 +3591,435 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
     const makeTxId = () => `tx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     const prependTx = (list: WalletTxItem[], item: WalletTxItem): WalletTxItem[] => [item, ...list].slice(0, 60);
 
+    if (
+      action === 'daily_claim' ||
+      action === 'claim_daily' ||
+      action === 'choy_wallet_daily' ||
+      action === 'choy_wallet_daily_claim' ||
+      action === 'claim_daily_coins' ||
+      action === 'free_daily_coins'
+    ) {
+      return res.status(400).json({ error: 'Daily free coins have been permanently removed.' });
+    }
+
     if (action === 'toggle_public_name') {
       dash.publicShowName = Boolean(req.body?.publicShowName);
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'toggle_bookmark_post') {
+      const mode = req.body?.mode === 'clear_all' ? 'clear_all' : req.body?.mode === 'remove' ? 'remove' : 'toggle';
+      const existing = Array.isArray(dash.bookmarkedPostIds) ? [...dash.bookmarkedPostIds] : [];
+
+      if (mode === 'clear_all') {
+        dash.bookmarkedPostIds = [];
+        const saved = await store.saveUserDashboard(dash);
+        return res.json({
+          ok: true,
+          bookmarked: false,
+          bookmarkedPostIds: [],
+          userDashboard: sanitizeUserDashboardForClient(saved),
+        });
+      }
+
+      const postId = typeof req.body?.postId === 'string' ? req.body.postId.trim().slice(0, 80) : '';
+      if (!postId) {
+        return res.status(400).json({ error: 'Valid post ID is required.' });
+      }
+
+      const alreadySaved = existing.includes(postId);
+      let nextList: string[];
+      let bookmarked: boolean;
+
+      if (alreadySaved || mode === 'remove') {
+        nextList = existing.filter((id) => id !== postId);
+        bookmarked = false;
+      } else {
+        const allPosts = await store.listPosts();
+        const targetPost = allPosts.find((p) => p.id === postId);
+        if (!targetPost) {
+          return res.status(404).json({ error: 'Post not found.' });
+        }
+        nextList = [postId, ...existing.filter((id) => id !== postId)].slice(0, 200);
+        bookmarked = true;
+      }
+
+      dash.bookmarkedPostIds = nextList;
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        bookmarked,
+        bookmarkedPostIds: saved.bookmarkedPostIds || [],
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'set_wallet_pin') {
+      const newPin = String(req.body?.walletPin || '').trim();
+      const currentPin = String(req.body?.currentWalletPin || '').trim();
+      if (!/^\d{4,6}$/.test(newPin)) {
+        return res.status(400).json({ error: 'Wallet PIN must be 4 to 6 numeric digits.' });
+      }
+      if (dash.walletPinHash) {
+        const lockCheck = checkWalletPinRateLimit(user.id);
+        if (!lockCheck.allowed) {
+          return res.status(429).json({
+            error: `Too many incorrect PIN attempts. Try again in ${lockCheck.retryAfterSec}s.`,
+            retryAfterSec: lockCheck.retryAfterSec,
+          });
+        }
+        if (!currentPin || !verifyPin(currentPin, dash.walletPinHash)) {
+          const failState = recordWalletPinFailure(user.id);
+          return res.status(403).json({
+            error:
+              failState.retryAfterSec > 0
+                ? `Too many incorrect PIN attempts. Try again in ${failState.retryAfterSec}s.`
+                : `Current Wallet PIN is incorrect. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+            retryAfterSec: failState.retryAfterSec,
+          });
+        }
+        clearWalletPinFailures(user.id);
+      }
+      dash.walletPinHash = hashPin(newPin);
+      dash.hasWalletPin = true;
+      dash.walletPinLockEnabled = true;
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        unlocked: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'verify_wallet_pin') {
+      const candidatePin = String(req.body?.walletPin || '').trim();
+      if (!dash.walletPinHash) {
+        return res.status(400).json({ error: 'No Wallet PIN has been set yet. Create a 4–6 digit PIN first.' });
+      }
+      const lockCheck = checkWalletPinRateLimit(user.id);
+      if (!lockCheck.allowed) {
+        return res.status(429).json({
+          error: `Too many incorrect PIN attempts. Please wait ${lockCheck.retryAfterSec}s before trying again.`,
+          retryAfterSec: lockCheck.retryAfterSec,
+        });
+      }
+      if (!/^\d{4,6}$/.test(candidatePin) || !verifyPin(candidatePin, dash.walletPinHash)) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error:
+            failState.retryAfterSec > 0
+              ? `Too many incorrect PIN attempts. Wallet locked for ${failState.retryAfterSec}s.`
+              : `Incorrect Wallet PIN. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+      clearWalletPinFailures(user.id);
+      return res.json({
+        ok: true,
+        unlocked: true,
+        userDashboard: sanitizeUserDashboardForClient(dash),
+      });
+    }
+
+    if (action === 'toggle_wallet_pin_lock') {
+      const nextEnabled = Boolean(req.body?.enabled);
+      const currentPin = String(req.body?.walletPin || '').trim();
+      if (!nextEnabled && dash.walletPinHash) {
+        const lockCheck = checkWalletPinRateLimit(user.id);
+        if (!lockCheck.allowed) {
+          return res.status(429).json({
+            error: `Too many incorrect PIN attempts. Try again in ${lockCheck.retryAfterSec}s.`,
+            retryAfterSec: lockCheck.retryAfterSec,
+          });
+        }
+        if (!currentPin || !verifyPin(currentPin, dash.walletPinHash)) {
+          const failState = recordWalletPinFailure(user.id);
+          return res.status(403).json({
+            error:
+              failState.retryAfterSec > 0
+                ? `Too many incorrect PIN attempts. Try again in ${failState.retryAfterSec}s.`
+                : `Enter your current Wallet PIN to disable Wallet PIN Lock.`,
+            retryAfterSec: failState.retryAfterSec,
+          });
+        }
+        clearWalletPinFailures(user.id);
+      }
+      dash.walletPinLockEnabled = nextEnabled;
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'wallet_biometric_challenge') {
+      const purpose = req.body?.purpose === 'register' ? 'register' : req.body?.purpose === 'unlock' ? 'unlock' : '';
+      if (!purpose) {
+        return res.status(400).json({ error: 'Invalid biometric challenge purpose.' });
+      }
+      if (!dash.walletPinHash) {
+        return res.status(400).json({ error: 'Set a 4–6 digit Wallet PIN first before using Biometric Unlock.' });
+      }
+      const lockCheck = checkWalletPinRateLimit(user.id);
+      if (!lockCheck.allowed) {
+        return res.status(429).json({
+          error: `Too many failed unlock attempts. Please wait ${lockCheck.retryAfterSec}s.`,
+          retryAfterSec: lockCheck.retryAfterSec,
+        });
+      }
+      if (purpose === 'register') {
+        const currentPin = String(req.body?.currentWalletPin || '').trim();
+        if (!/^\d{4,6}$/.test(currentPin) || !verifyPin(currentPin, dash.walletPinHash)) {
+          const failState = recordWalletPinFailure(user.id);
+          return res.status(403).json({
+            error:
+              failState.retryAfterSec > 0
+                ? `Too many incorrect PIN attempts. Try again in ${failState.retryAfterSec}s.`
+                : `Incorrect Wallet PIN. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+            retryAfterSec: failState.retryAfterSec,
+          });
+        }
+      }
+      if (
+        purpose === 'unlock' &&
+        (!dash.walletBiometricEnabled || !dash.walletBiometricCredentialId || !dash.walletBiometricPublicKeySpki)
+      ) {
+        return res.status(400).json({ error: 'Biometric Unlock is not currently enabled on this account.' });
+      }
+      const challenge = crypto.randomBytes(32).toString('base64url');
+      walletBiometricChallenges.set(user.id, {
+        challenge,
+        purpose,
+        expiresAtMs: Date.now() + WALLET_BIOMETRIC_CHALLENGE_TTL_MS,
+      });
+      return res.json({
+        ok: true,
+        challenge,
+        credentialId: purpose === 'unlock' ? dash.walletBiometricCredentialId : undefined,
+        user: { id: user.id, name: user.name },
+      });
+    }
+
+    if (action === 'wallet_biometric_register') {
+      if (!dash.walletPinHash) {
+        return res.status(400).json({ error: 'Create a 4–6 digit Wallet PIN before enabling Biometric Unlock.' });
+      }
+      const lockCheck = checkWalletPinRateLimit(user.id);
+      if (!lockCheck.allowed) {
+        return res.status(429).json({
+          error: `Too many incorrect attempts. Try again in ${lockCheck.retryAfterSec}s.`,
+          retryAfterSec: lockCheck.retryAfterSec,
+        });
+      }
+      const currentPin = String(req.body?.currentWalletPin || '').trim();
+      if (!/^\d{4,6}$/.test(currentPin) || !verifyPin(currentPin, dash.walletPinHash)) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error:
+            failState.retryAfterSec > 0
+              ? `Too many incorrect PIN attempts. Try again in ${failState.retryAfterSec}s.`
+              : `Enter your current Wallet PIN to enroll Biometric Unlock. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      const challengeCheck = consumeBiometricChallenge(user.id, 'register');
+      if (!challengeCheck.ok) {
+        return res.status(400).json({ error: challengeCheck.error });
+      }
+
+      const credentialId = typeof req.body?.credentialId === 'string' ? req.body.credentialId.trim() : '';
+      const clientDataBuf = fromBase64UrlStrict(req.body?.clientDataJSON, 8192);
+      const spkiBuf = fromBase64UrlStrict(req.body?.publicKeySpki, 2048);
+      const algorithm = Number(req.body?.algorithm);
+      const deviceLabel =
+        typeof req.body?.deviceLabel === 'string' && req.body.deviceLabel.trim()
+          ? req.body.deviceLabel.trim().slice(0, 60)
+          : 'Device Biometrics';
+
+      if (!credentialId || credentialId.length < 16 || credentialId.length > 512 || !/^[A-Za-z0-9_-]+$/.test(credentialId)) {
+        return res.status(400).json({ error: 'Invalid biometric credential identifier.' });
+      }
+      if (!clientDataBuf || !spkiBuf || (algorithm !== -7 && algorithm !== -257)) {
+        return res.status(400).json({ error: 'Unsupported or malformed biometric public key payload.' });
+      }
+
+      let clientData: { type?: string; challenge?: string; origin?: string };
+      try {
+        clientData = JSON.parse(clientDataBuf.toString('utf8')) as {
+          type?: string;
+          challenge?: string;
+          origin?: string;
+        };
+      } catch {
+        return res.status(400).json({ error: 'Invalid biometric clientDataJSON.' });
+      }
+
+      const originCheck = verifyWebAuthnOrigin(clientData.origin, req);
+      if (
+        clientData.type !== 'webauthn.create' ||
+        typeof clientData.challenge !== 'string' ||
+        !timingSafeStringEqual(clientData.challenge, challengeCheck.challenge) ||
+        !originCheck.ok
+      ) {
+        return res.status(403).json({ error: 'Biometric enrollment challenge or origin verification failed.' });
+      }
+
+      try {
+        const pubKey = crypto.createPublicKey({ key: spkiBuf, format: 'der', type: 'spki' });
+        if (algorithm === -7 && pubKey.asymmetricKeyType !== 'ec') {
+          return res.status(400).json({ error: 'Biometric key algorithm mismatch (expected EC key).' });
+        }
+        if (algorithm === -257 && pubKey.asymmetricKeyType !== 'rsa') {
+          return res.status(400).json({ error: 'Biometric key algorithm mismatch (expected RSA key).' });
+        }
+      } catch {
+        return res.status(400).json({ error: 'Could not validate biometric public key.' });
+      }
+
+      clearWalletPinFailures(user.id);
+      dash.walletBiometricCredentialId = credentialId;
+      dash.walletBiometricPublicKeySpki = spkiBuf.toString('base64url');
+      dash.walletBiometricAlgorithm = algorithm;
+      dash.walletBiometricDeviceLabel = deviceLabel;
+      dash.walletBiometricEnrolledAt = now;
+      dash.walletBiometricEnabled = true;
+      dash.hasWalletBiometric = true;
+      dash.walletPinLockEnabled = true;
+
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'wallet_biometric_verify') {
+      const lockCheck = checkWalletPinRateLimit(user.id);
+      if (!lockCheck.allowed) {
+        return res.status(429).json({
+          error: `Too many failed unlock attempts. Wallet locked for ${lockCheck.retryAfterSec}s.`,
+          retryAfterSec: lockCheck.retryAfterSec,
+        });
+      }
+      if (!dash.walletBiometricEnabled || !dash.walletBiometricCredentialId || !dash.walletBiometricPublicKeySpki) {
+        return res.status(400).json({ error: 'Biometric Unlock is not enabled. Use your Wallet PIN instead.' });
+      }
+
+      const challengeCheck = consumeBiometricChallenge(user.id, 'unlock');
+      if (!challengeCheck.ok) {
+        return res.status(400).json({ error: challengeCheck.error });
+      }
+
+      const credentialId = typeof req.body?.credentialId === 'string' ? req.body.credentialId.trim() : '';
+      const clientDataBuf = fromBase64UrlStrict(req.body?.clientDataJSON, 8192);
+      const authDataBuf = fromBase64UrlStrict(req.body?.authenticatorData, 4096);
+      const signatureBuf = fromBase64UrlStrict(req.body?.signature, 1024);
+
+      if (
+        !credentialId ||
+        !timingSafeStringEqual(credentialId, dash.walletBiometricCredentialId) ||
+        !clientDataBuf ||
+        !authDataBuf ||
+        !signatureBuf
+      ) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error: 'Biometric verification failed. Please try again or enter your Wallet PIN.',
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      let clientData: { type?: string; challenge?: string; origin?: string };
+      try {
+        clientData = JSON.parse(clientDataBuf.toString('utf8')) as {
+          type?: string;
+          challenge?: string;
+          origin?: string;
+        };
+      } catch {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error: 'Malformed biometric assertion data.',
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      const originCheck = verifyWebAuthnOrigin(clientData.origin, req);
+      if (
+        clientData.type !== 'webauthn.get' ||
+        typeof clientData.challenge !== 'string' ||
+        !timingSafeStringEqual(clientData.challenge, challengeCheck.challenge) ||
+        !originCheck.ok ||
+        !verifyWebAuthnAuthenticatorData(authDataBuf, originCheck.hostname)
+      ) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error: 'Biometric verification could not be confirmed on this device. Use your Wallet PIN instead.',
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      let signatureValid = false;
+      try {
+        const spkiBuf = fromBase64UrlStrict(dash.walletBiometricPublicKeySpki, 2048);
+        if (spkiBuf) {
+          const publicKey = crypto.createPublicKey({ key: spkiBuf, format: 'der', type: 'spki' });
+          const clientDataHash = crypto.createHash('sha256').update(clientDataBuf).digest();
+          const signedPayload = Buffer.concat([authDataBuf, clientDataHash]);
+          signatureValid = crypto.verify('sha256', signedPayload, publicKey, signatureBuf);
+        }
+      } catch {
+        signatureValid = false;
+      }
+
+      if (!signatureValid) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error:
+            failState.retryAfterSec > 0
+              ? `Too many failed unlock attempts. Wallet locked for ${failState.retryAfterSec}s.`
+              : 'Biometric signature verification failed. Enter your Wallet PIN to unlock.',
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      clearWalletPinFailures(user.id);
+      return res.json({
+        ok: true,
+        unlocked: true,
+        userDashboard: sanitizeUserDashboardForClient(dash),
+      });
+    }
+
+    if (action === 'wallet_biometric_toggle') {
+      if (!dash.walletBiometricCredentialId || !dash.walletBiometricPublicKeySpki) {
+        return res.status(400).json({ error: 'Enroll Fingerprint or Face ID first before toggling Biometric Unlock.' });
+      }
+      dash.walletBiometricEnabled = Boolean(req.body?.enabled);
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'wallet_biometric_remove') {
+      dash.walletBiometricEnabled = false;
+      dash.hasWalletBiometric = false;
+      dash.walletBiometricCredentialId = undefined;
+      dash.walletBiometricPublicKeySpki = undefined;
+      dash.walletBiometricAlgorithm = undefined;
+      dash.walletBiometricDeviceLabel = undefined;
+      dash.walletBiometricEnrolledAt = undefined;
+      walletBiometricChallenges.delete(user.id);
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
     }
 
     if (action === 'wallet_topup') {
@@ -3184,7 +4038,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'set_withdrawal_pin') {
@@ -3195,8 +4049,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       dash.withdrawalPinHash = hashPin(newPin);
       dash.hasWithdrawalPin = true;
       const saved = await store.saveUserDashboard(dash);
-      const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-      return res.json({ ok: true, userDashboard: { ...safeDash, hasWithdrawalPin: true } });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'update_cover_photo') {
@@ -3205,8 +4058,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       dash.coverPhotoUrl = cleanCover || undefined;
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-      return res.json({ ok: true, userDashboard: safeDash });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'save_media_folders') {
@@ -3234,8 +4086,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       });
       dash.mediaFolders = sanitizedFolders;
       const saved = await store.saveUserDashboard(dash);
-      const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-      return res.json({ ok: true, userDashboard: safeDash });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'wallet_withdraw') {
@@ -3314,8 +4165,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       });
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-      return res.json({ ok: true, userDashboard: safeDash, withdrawalId: reqId });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved), withdrawalId: reqId });
     }
 
     if (action === 'wallet_transfer') {
@@ -3377,7 +4227,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       await store.saveUserDashboard(recipientDash);
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'choy_wallet_convert') {
@@ -3422,7 +4272,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         ...dash.transactions,
       ].slice(0, 60);
       const saved = await store.saveUserDashboard(dash);
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     const resolvePromoDiscount = (
@@ -3472,7 +4322,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       const paymentMethod: 'wallet' | 'choy_wallet' =
         req.body?.paymentMethod === 'choy_wallet' ? 'choy_wallet' : 'wallet';
       if (dash.choyProActive) {
-        return res.json({ ok: true, userDashboard: dash });
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(dash) });
       }
       const proOtpCheck = verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
       if (!proOtpCheck.ok) {
@@ -3526,7 +4376,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       }
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'update_subscription') {
@@ -3534,14 +4384,13 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       if (subAction === 'toggle_renew') {
         dash.subscriptionAutoRenew = !dash.subscriptionAutoRenew;
         const saved = await store.saveUserDashboard(dash);
-        return res.json({ ok: true, userDashboard: saved });
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
       if (subAction === 'cancel') {
         dash.subscriptionStatus = 'cancelled';
         dash.subscriptionAutoRenew = false;
         const saved = await store.saveUserDashboard(dash);
-        const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-        return res.json({ ok: true, userDashboard: safeDash });
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
       if (subAction === 'start_trial') {
         const rawTrialPlan = req.body?.plan;
@@ -3580,8 +4429,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         });
         const saved = await store.saveUserDashboard(dash);
         broadcastSync('users');
-        const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-        return res.json({ ok: true, userDashboard: safeDash });
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
       const programsCfg = await store.getChoyProgramsConfig();
       type SubPlan = 'free' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
@@ -3659,13 +4507,13 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       dash.subscriptionAutoRenew = plan !== 'free';
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'accept_rules') {
       dash.rulesAcceptedAt = now;
       const saved = await store.saveUserDashboard(dash);
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'sign_acknowledgment') {
@@ -3676,7 +4524,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       dash.acknowledgmentSignedName = signedName;
       dash.acknowledgmentSignedAt = now;
       const saved = await store.saveUserDashboard(dash);
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     return res.status(400).json({ error: 'Unknown dashboard action.' });
@@ -3754,14 +4602,81 @@ app.post('/api/choy/admin/wallet-topup', requireAuth, requireAdmin, async (req: 
     const savedTarget = await store.saveUserDashboard(targetDash);
     broadcastSync('users');
 
+    const safeTarget = sanitizeUserDashboardForClient(savedTarget);
     return res.json({
       ok: true,
       targetUserName: targetUser.name,
-      targetDashboard: savedTarget,
-      ...(targetUser.id === adminUser.id ? { userDashboard: savedTarget } : {}),
+      targetDashboard: safeTarget,
+      ...(targetUser.id === adminUser.id ? { userDashboard: safeTarget } : {}),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to adjust member wallet.' });
+  }
+});
+
+app.get('/api/choy/admin/member-balances', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [allUsers, allDashboards] = await Promise.all([
+      store.listUsers(true),
+      store.listAllUserDashboards(),
+    ]);
+    const dashByUserId = new Map(allDashboards.map((d) => [d.userId, d]));
+    const members = allUsers.map((u) => {
+      const dash = dashByUserId.get(u.id);
+      return {
+        id: u.id,
+        name: u.name,
+        phone: u.phone,
+        role: u.role,
+        status: u.status,
+        walletBalance: Math.max(0, Number(dash?.walletBalance || 0)),
+        choyWalletBalance: Math.max(0, Number(dash?.choyWalletBalance || 0)),
+        updatedAt: dash?.updatedAt || new Date().toISOString(),
+      };
+    });
+    const totalChoyCoins = Math.round(members.reduce((sum, m) => sum + m.choyWalletBalance, 0) * 100) / 100;
+    const totalWalletPhp = Math.round(members.reduce((sum, m) => sum + m.walletBalance, 0) * 100) / 100;
+    const nonZeroCoinUsers = members.filter((m) => m.choyWalletBalance > 0).length;
+    const nonZeroWalletUsers = members.filter((m) => m.walletBalance > 0).length;
+
+    return res.json({
+      ok: true,
+      members,
+      summary: {
+        totalUsers: members.length,
+        totalChoyCoins,
+        totalWalletPhp,
+        nonZeroCoinUsers,
+        nonZeroWalletUsers,
+      },
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load member balances.' });
+  }
+});
+
+app.post('/api/choy/admin/reset-all-coins', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const adminUser = req.choyUser!;
+    const includeCashWallet = req.body?.includeCashWallet !== false;
+    const result = await store.resetAllUserCoinsAndBalances({ includeCashWallet });
+    await store.appendActivityLog({
+      category: 'payment',
+      actor: adminUser.name,
+      message: includeCashWallet
+        ? `Reset ALL users' CHOY Coins (${result.totalChoyCleared} CHOY) and Cash Wallet (₱${result.totalWalletCleared.toFixed(2)}) to 0 across ${result.affectedUsers} account(s).`
+        : `Reset ALL users' CHOY Coins (${result.totalChoyCleared} CHOY) to 0 across ${result.affectedUsers} account(s).`,
+    });
+    const ownDashboard = await store.getUserDashboard(adminUser.id);
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      ...result,
+      includeCashWallet,
+      userDashboard: sanitizeUserDashboardForClient(ownDashboard),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to reset user coin balances.' });
   }
 });
 
@@ -3789,6 +4704,7 @@ app.patch('/api/admin/users/:id/newsfeed', requireAuth, requireAdmin, async (req
         blockedUsers: updated.blockedUsers,
         avatar: updated.avatar,
         newsfeed: updated.newsfeed,
+        readReceiptsEnabled: updated.readReceiptsEnabled !== false,
       },
     });
   } catch (err: unknown) {
@@ -6125,6 +7041,14 @@ async function startServer() {
   // Prevent Cloud Run / reverse-proxy 5s keep-alive race causing ERR_CONNECTION_RESET / Failed to fetch
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
+
+  // Automated Loan Due Push Reminder Scheduler (initial check 20s after boot, then every 15 minutes)
+  setTimeout(() => {
+    void runAutomatedLoanDuePushSweep();
+  }, 20_000);
+  setInterval(() => {
+    void runAutomatedLoanDuePushSweep();
+  }, 15 * 60 * 1000);
 }
 
 // 5d. Sync all repositories from a GitHub organization or user
@@ -6506,7 +7430,7 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
     const visibleOrders = user.role === 'admin' ? allOrders : allOrders.filter((o) => o.userId === user.id);
     broadcastSync('marketplace');
 
-    return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: savedDash });
+    return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: sanitizeUserDashboardForClient(savedDash) });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Checkout failed.' });
   }
@@ -6653,7 +7577,7 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
 
       const savedDash = await store.saveUserDashboard(dash);
       broadcastSync('marketplace');
-      return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: savedDash });
+      return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: sanitizeUserDashboardForClient(savedDash) });
     }
 
     if (user.role !== 'admin') {
@@ -6833,7 +7757,7 @@ app.post('/api/choy/profile-kyc', requireAuth, async (req: AuthedRequest, res: R
     }
 
     broadcastSync('users');
-    return res.json({ ok: true, userDashboard: savedDash, privateBucketStored: Boolean(verifiedPrivateAssetId) });
+    return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(savedDash), privateBucketStored: Boolean(verifiedPrivateAssetId) });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save profile verification' });
   }
@@ -7503,7 +8427,7 @@ app.post(
 
       const savedDash = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      return res.json({ ok: true, userDashboard: savedDash });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(savedDash) });
     } catch (err: unknown) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update profile verification status' });
     }
@@ -7826,7 +8750,7 @@ app.post('/api/choy/invest/buy', requireAuth, async (req: AuthedRequest, res: Re
       serverTime: startedAt,
       investment: serializeUserInvestmentForMember(newInvestment, nowMs),
       investments: myInvestments,
-      userDashboard: savedDash,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to activate investment plan.' });
@@ -7910,7 +8834,7 @@ app.post('/api/choy/invest/claim', requireAuth, async (req: AuthedRequest, res: 
       claimedAmount: totalClaimedNow,
       serverTime: nowIso,
       investments: myInvestments,
-      userDashboard: savedDash,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to claim live earnings.' });
@@ -8031,11 +8955,41 @@ app.delete('/api/choy/admin/invest/products/:id', requireAuth, requireAdmin, asy
   }
 });
 
-// ---- SWERTRES OFFICIAL RESULT SYNC (NEWSFEED + LIVE BOARD) ----
-app.get('/api/choy/swertres/latest', requireAuth, async (_req: AuthedRequest, res: Response) => {
+// ---- SWERTRES & PHILIPPINES PCSO LIVE LOTTO RESULTS (3D, 2D EZ2, MAJOR LOTTO + LAST 5 DAYS) ----
+app.get('/api/choy/pcso/live', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
-    const latest = await store.getSwertresOfficialResult();
-    return res.json({ ok: true, latest });
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const pcso = await getLivePcsoResults(forceRefresh);
+    return res.json({ ok: true, pcso });
+  } catch (err: unknown) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to fetch live PCSO lotto results right now.',
+    });
+  }
+});
+
+app.get('/api/choy/swertres/latest', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    try {
+      const pcso = await getLivePcsoResults(forceRefresh);
+      return res.json({
+        ok: true,
+        latest: {
+          drawTime: pcso.swertresLatest.drawTime,
+          digits: pcso.swertresLatest.digits,
+          drawDate: pcso.swertresLatest.drawDate,
+          publishedAt: pcso.swertresLatest.publishedAt,
+          publishedIso: pcso.swertresLatest.publishedIso,
+          source: pcso.source,
+          isLive: true,
+        },
+        pcso,
+      });
+    } catch {
+      const fallbackStored = await store.getSwertresOfficialResult();
+      return res.json({ ok: true, latest: fallbackStored, pcso: null });
+    }
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Swertres result.' });
   }
@@ -8102,19 +9056,203 @@ const sanitizeLoanImageField = (val: unknown): string => {
 app.get('/api/choy/loan/state', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
-    const [config, programs, allApps, allPayments] = await Promise.all([
+    const [config, programs, allApps, allPayments, dash, pushSubs] = await Promise.all([
       store.getLoanConfig(),
       store.getChoyProgramsConfig(),
       store.listLoanApplications(),
       store.listLoanPayments(),
+      store.getUserDashboard(user.id),
+      store.listPushSubscriptionsForUserIds([user.id], ''),
     ]);
     const loanEnabled = Boolean(config.enabled && programs.featureToggles?.loan === true);
     const myApplications = allApps.filter((a) => a.userId === user.id);
     const myLoanIds = new Set(myApplications.map((a) => a.id));
     const myPayments = allPayments.filter((p) => p.userId === user.id || myLoanIds.has(p.loanId));
-    return res.json({ ok: true, loanEnabled, config, myApplications, myPayments });
+    return res.json({
+      ok: true,
+      loanEnabled,
+      config,
+      myApplications,
+      myPayments,
+      reminderPrefs: dash.loanReminderPrefs,
+      pushSubscriptionCount: pushSubs.length,
+    });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load loan state.' });
+  }
+});
+
+app.get('/api/choy/loan/reminder-settings', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [dash, pushSubs] = await Promise.all([
+      store.getUserDashboard(user.id),
+      store.listPushSubscriptionsForUserIds([user.id], ''),
+    ]);
+    return res.json({
+      ok: true,
+      reminderPrefs: dash.loanReminderPrefs,
+      pushSubscriptionCount: pushSubs.length,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load loan reminder settings.',
+    });
+  }
+});
+
+app.put('/api/choy/loan/reminder-settings', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const dash = await store.getUserDashboard(user.id);
+    const current = dash.loanReminderPrefs || {
+      enabled: false,
+      pushEnabled: true,
+      leadDays: 3,
+      repeatIntervalHours: 24 as const,
+      lastPushSentByLoan: {},
+    };
+
+    const nextEnabled = typeof body.enabled === 'boolean' ? body.enabled : current.enabled;
+    const nextPushEnabled =
+      typeof body.pushEnabled === 'boolean' ? body.pushEnabled : current.pushEnabled;
+
+    const rawLead = Number(body.leadDays);
+    const nextLeadDays =
+      Number.isFinite(rawLead) && rawLead >= 1 && rawLead <= 14
+        ? Math.round(rawLead)
+        : current.leadDays;
+
+    const rawRepeat = Number(body.repeatIntervalHours);
+    const nextRepeatHours: 6 | 12 | 24 =
+      rawRepeat === 6 || rawRepeat === 12 || rawRepeat === 24
+        ? rawRepeat
+        : current.repeatIntervalHours;
+
+    dash.loanReminderPrefs = {
+      enabled: nextEnabled,
+      pushEnabled: nextPushEnabled,
+      leadDays: nextLeadDays,
+      repeatIntervalHours: nextRepeatHours,
+      lastPushSentByLoan: { ...(current.lastPushSentByLoan || {}) },
+      updatedAt: new Date().toISOString(),
+    };
+
+    const saved = await store.saveUserDashboard(dash);
+    const pushSubs = await store.listPushSubscriptionsForUserIds([user.id], '');
+
+    let sentNowCount = 0;
+    if (saved.loanReminderPrefs?.enabled && saved.loanReminderPrefs?.pushEnabled && pushSubs.length > 0) {
+      const sweep = await runAutomatedLoanDuePushSweep(user.id);
+      sentNowCount = sweep.sentCount;
+    }
+
+    const latestDash = sentNowCount > 0 ? await store.getUserDashboard(user.id) : saved;
+
+    return res.json({
+      ok: true,
+      reminderPrefs: latestDash.loanReminderPrefs,
+      pushSubscriptionCount: pushSubs.length,
+      sentNowCount,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to save loan reminder settings.',
+    });
+  }
+});
+
+app.post('/api/choy/loan/reminder-test-push', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const now = Date.now();
+    const lastSent = testLoanPushCooldownByUser.get(user.id) || 0;
+    if (now - lastSent < 5000) {
+      return res.status(429).json({ error: 'Please wait a few seconds before sending another test push.' });
+    }
+    testLoanPushCooldownByUser.set(user.id, now);
+
+    const [dash, allApps, allPayments] = await Promise.all([
+      store.getUserDashboard(user.id),
+      store.listLoanApplications(),
+      store.listLoanPayments(),
+    ]);
+
+    const leadDays = dash.loanReminderPrefs?.leadDays || 3;
+    const activeLoans = allApps.filter(
+      (a) => a.userId === user.id && (a.status === 'approved' || a.status === 'disbursed')
+    );
+
+    let nextLoanInfo: { loanId: string; loanCode: string; remainingBalance: number; dueLabel: string } | null = null;
+    if (activeLoans.length > 0) {
+      const verifiedPaid = new Map<string, number>();
+      for (const p of allPayments) {
+        if (p.status === 'verified') {
+          verifiedPaid.set(p.loanId, (verifiedPaid.get(p.loanId) || 0) + Number(p.amountPhp || 0));
+        }
+      }
+      const candidates = activeLoans
+        .map((loan) => {
+          const paid = verifiedPaid.get(loan.id) || 0;
+          const remainingBalance = Math.max(0, Number((loan.totalPayablePhp - paid).toFixed(2)));
+          const createdMs = new Date(loan.createdAt).getTime();
+          const dueMs = (Number.isFinite(createdMs) ? createdMs : now) + Math.max(1, Number(loan.termDays) || 30) * LOAN_DAY_MS;
+          return {
+            loanId: loan.id,
+            loanCode: loan.id.slice(-6).toUpperCase(),
+            remainingBalance,
+            dueMs,
+          };
+        })
+        .filter((item) => item.remainingBalance > 0)
+        .sort((a, b) => a.dueMs - b.dueMs);
+
+      if (candidates[0]) {
+        nextLoanInfo = {
+          loanId: candidates[0].loanId,
+          loanCode: candidates[0].loanCode,
+          remainingBalance: candidates[0].remainingBalance,
+          dueLabel: new Date(candidates[0].dueMs).toLocaleDateString('en-PH', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          }),
+        };
+      }
+    }
+
+    const title = nextLoanInfo
+      ? `Choy Loan Push Test · #${nextLoanInfo.loanCode}`
+      : `Choy Loan Automated Reminders (${leadDays}-Day Alert)`;
+    const body = nextLoanInfo
+      ? `Automated push alerts are connected! You will be reminded ${leadDays} day${leadDays === 1 ? '' : 's'} before Loan #${nextLoanInfo.loanCode} (${formatPhpForPush(nextLoanInfo.remainingBalance)}) is due on ${nextLoanInfo.dueLabel}.`
+      : `Automated push reminders are active! You will receive push alerts ${leadDays} day${leadDays === 1 ? '' : 's'} before any active loan due date.`;
+
+    const pushResult = await sendWebPushToUser(
+      user.id,
+      {
+        kind: 'loan_due',
+        title,
+        body,
+        loanId: nextLoanInfo?.loanId || '',
+        tag: 'choy-loan-reminder-test',
+        url: nextLoanInfo
+          ? `/?openLoan=history&loanId=${encodeURIComponent(nextLoanInfo.loanId)}`
+          : '/?openLoan=history',
+      },
+      'high'
+    );
+
+    return res.json({
+      ok: true,
+      deliveredCount: pushResult.deliveredCount,
+      subscriptionCount: pushResult.subscriptionCount,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to send test push notification.',
+    });
   }
 });
 
@@ -8691,6 +9829,295 @@ app.get('/api/choy/payment-terminal/transactions', requireAuth, async (req: Auth
   }
 });
 
+interface WalletQrPaymentRequest {
+  code: string;
+  recipientUserId: string;
+  recipientName: string;
+  walletType: 'wallet' | 'choy_wallet';
+  amountMode: 'fixed' | 'open';
+  amount: number;
+  note: string;
+  status: 'pending' | 'paid' | 'expired';
+  createdAtMs: number;
+  expiresAtMs: number;
+  payerUserId?: string;
+  payerName?: string;
+  paidAmount?: number;
+  paidAt?: string;
+  txId?: string;
+}
+
+const walletQrRequests = new Map<string, WalletQrPaymentRequest>();
+const walletQrProcessingCodes = new Set<string>();
+const WALLET_QR_TTL_MS = 15 * 60 * 1000;
+const WALLET_QR_CODE_RE = /^WQR-[A-Z0-9]{6,12}$/;
+
+function pruneWalletQrRequests(nowMs = Date.now()) {
+  const maxRetentionMs = 24 * 60 * 60 * 1000;
+  for (const [code, item] of walletQrRequests.entries()) {
+    if (item.status === 'pending' && nowMs > item.expiresAtMs) {
+      item.status = 'expired';
+    }
+    if (nowMs - item.createdAtMs > maxRetentionMs) {
+      walletQrRequests.delete(code);
+    }
+  }
+}
+
+function generateWalletQrCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(8);
+  let suffix = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    suffix += alphabet[bytes[i] % alphabet.length];
+  }
+  return `WQR-${suffix}`;
+}
+
+app.post('/api/choy/payment-terminal/wallet-qr', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const walletType: 'wallet' | 'choy_wallet' =
+      body.walletType === 'choy_wallet' ? 'choy_wallet' : 'wallet';
+    const amountMode: 'fixed' | 'open' = body.amountMode === 'open' ? 'open' : 'fixed';
+    const rawAmount = Math.round(Number(body.amount) * 100) / 100;
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : '';
+
+    if (amountMode === 'fixed') {
+      if (!Number.isFinite(rawAmount) || rawAmount < 1 || rawAmount > 100000) {
+        return res.status(400).json({
+          error:
+            walletType === 'choy_wallet'
+              ? 'Enter a valid CHOY Coin amount between 1 and 100,000.'
+              : 'Enter a valid amount between ₱1.00 and ₱100,000.00.',
+        });
+      }
+    }
+
+    if (walletType === 'choy_wallet') {
+      const programsCfg = await store.getChoyProgramsConfig();
+      if (!programsCfg.choyWallet.allowTransfers && user.role !== 'admin') {
+        return res.status(403).json({
+          error: 'CHOY Coin transfers are currently paused by Admin.',
+        });
+      }
+    }
+
+    const nowMs = Date.now();
+    pruneWalletQrRequests(nowMs);
+
+    let code = generateWalletQrCode();
+    while (walletQrRequests.has(code)) {
+      code = generateWalletQrCode();
+    }
+
+    const requestRecord: WalletQrPaymentRequest = {
+      code,
+      recipientUserId: user.id,
+      recipientName: user.name,
+      walletType,
+      amountMode,
+      amount: amountMode === 'fixed' ? rawAmount : 0,
+      note,
+      status: 'pending',
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + WALLET_QR_TTL_MS,
+    };
+
+    walletQrRequests.set(code, requestRecord);
+    return res.json({ ok: true, request: requestRecord });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to create Wallet QR payment request.',
+    });
+  }
+});
+
+app.get('/api/choy/payment-terminal/wallet-qr/:code', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const rawCode = String(req.params.code || '').trim().toUpperCase();
+    if (!WALLET_QR_CODE_RE.test(rawCode)) {
+      return res.status(400).json({ error: 'Invalid Wallet QR payment code format.' });
+    }
+
+    const nowMs = Date.now();
+    pruneWalletQrRequests(nowMs);
+    const record = walletQrRequests.get(rawCode);
+    if (!record) {
+      return res.status(404).json({ error: 'Wallet QR payment request not found or expired.' });
+    }
+
+    if (record.status === 'pending' && nowMs > record.expiresAtMs) {
+      record.status = 'expired';
+    }
+
+    let ownDashboard: ClientSafeUserDashboard | undefined;
+    if (record.status === 'paid' && record.recipientUserId === user.id) {
+      const latestDash = await store.getUserDashboard(user.id);
+      ownDashboard = sanitizeUserDashboardForClient(latestDash);
+    }
+
+    const canSeeSettlementDetails =
+      user.role === 'admin' ||
+      record.recipientUserId === user.id ||
+      record.payerUserId === user.id;
+
+    const responseRecord: WalletQrPaymentRequest = canSeeSettlementDetails
+      ? record
+      : {
+          code: record.code,
+          recipientUserId: record.recipientUserId,
+          recipientName: record.recipientName,
+          walletType: record.walletType,
+          amountMode: record.amountMode,
+          amount: record.amount,
+          note: record.note,
+          status: record.status,
+          createdAtMs: record.createdAtMs,
+          expiresAtMs: record.expiresAtMs,
+        };
+
+    return res.json({
+      ok: true,
+      request: responseRecord,
+      isSelf: record.recipientUserId === user.id,
+      ownDashboard,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load Wallet QR payment request.',
+    });
+  }
+});
+
+app.post('/api/choy/payment-terminal/wallet-qr/:code/pay', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const user = req.choyUser!;
+  const rawCode = String(req.params.code || '').trim().toUpperCase();
+  if (!WALLET_QR_CODE_RE.test(rawCode)) {
+    return res.status(400).json({ error: 'Invalid Wallet QR payment code format.' });
+  }
+
+  if (walletQrProcessingCodes.has(rawCode)) {
+    return res.status(409).json({ error: 'This QR payment is already being processed.' });
+  }
+
+  walletQrProcessingCodes.add(rawCode);
+  try {
+    const nowMs = Date.now();
+    pruneWalletQrRequests(nowMs);
+    const record = walletQrRequests.get(rawCode);
+    if (!record) {
+      return res.status(404).json({ error: 'Wallet QR payment request not found.' });
+    }
+    if (record.status === 'paid') {
+      return res.status(409).json({ error: 'This Wallet QR payment has already been completed.' });
+    }
+    if (record.status === 'expired' || nowMs > record.expiresAtMs) {
+      record.status = 'expired';
+      return res.status(410).json({ error: 'This Wallet QR code has expired. Ask the recipient for a fresh QR.' });
+    }
+    if (record.recipientUserId === user.id) {
+      return res.status(400).json({ error: 'You cannot pay your own Wallet QR code.' });
+    }
+
+    // Server enforces fixed amount when amountMode === 'fixed'
+    const payAmount =
+      record.amountMode === 'fixed'
+        ? record.amount
+        : Math.round(Number(req.body?.amount) * 100) / 100;
+
+    if (!Number.isFinite(payAmount) || payAmount < 1 || payAmount > 100000) {
+      return res.status(400).json({
+        error:
+          record.walletType === 'choy_wallet'
+            ? 'Enter a valid CHOY Coin amount between 1 and 100,000.'
+            : 'Enter a valid amount between ₱1.00 and ₱100,000.00.',
+      });
+    }
+
+    const allUsers = await store.listUsers(true);
+    const recipient = allUsers.find((u) => u.id === record.recipientUserId);
+    if (!recipient) {
+      return res.status(404).json({ error: 'Recipient account no longer exists.' });
+    }
+
+    const payerDash = await store.getUserDashboard(user.id);
+    if (record.walletType === 'wallet') {
+      if (payerDash.walletBalance < payAmount) {
+        return res.status(400).json({ error: 'Insufficient Cash Wallet balance to complete this QR payment.' });
+      }
+      payerDash.walletBalance = Math.round((payerDash.walletBalance - payAmount) * 100) / 100;
+    } else {
+      const programsCfg = await store.getChoyProgramsConfig();
+      if (!programsCfg.choyWallet.allowTransfers && user.role !== 'admin') {
+        return res.status(403).json({ error: 'CHOY Coin transfers are currently paused by Admin.' });
+      }
+      if (payerDash.choyWalletBalance < payAmount) {
+        return res.status(400).json({ error: 'Insufficient CHOY Wallet balance to complete this QR payment.' });
+      }
+      payerDash.choyWalletBalance = Math.round((payerDash.choyWalletBalance - payAmount) * 100) / 100;
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const txId = `tx_wqr_${nowMs.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const prependTx = (list: WalletTxItem[], item: WalletTxItem): WalletTxItem[] => [item, ...list].slice(0, 60);
+    const qrNote = record.note ? `QR Pay (${record.code}): ${record.note}` : `QR Pay (${record.code})`;
+
+    payerDash.transactions = prependTx(payerDash.transactions, {
+      id: txId,
+      walletType: record.walletType,
+      kind: 'transfer_out',
+      amount: -payAmount,
+      note: qrNote,
+      counterparty: recipient.name,
+      createdAt: nowIso,
+    });
+    const savedPayerDash = await store.saveUserDashboard(payerDash);
+
+    const recipientDash = await store.getUserDashboard(recipient.id);
+    if (record.walletType === 'wallet') {
+      recipientDash.walletBalance = Math.round((recipientDash.walletBalance + payAmount) * 100) / 100;
+    } else {
+      recipientDash.choyWalletBalance = Math.round((recipientDash.choyWalletBalance + payAmount) * 100) / 100;
+    }
+    recipientDash.transactions = prependTx(recipientDash.transactions, {
+      id: `${txId}_rcpt`,
+      walletType: record.walletType,
+      kind: 'transfer_in',
+      amount: payAmount,
+      note: qrNote,
+      counterparty: user.name,
+      createdAt: nowIso,
+    });
+    await store.saveUserDashboard(recipientDash);
+
+    record.status = 'paid';
+    record.payerUserId = user.id;
+    record.payerName = user.name;
+    record.paidAmount = payAmount;
+    record.paidAt = nowIso;
+    record.txId = txId;
+
+    broadcastSync('users');
+
+    const safePayerDash = sanitizeUserDashboardForClient(savedPayerDash);
+    return res.json({
+      ok: true,
+      request: record,
+      userDashboard: safePayerDash,
+      txId,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to process Wallet QR payment.',
+    });
+  } finally {
+    walletQrProcessingCodes.delete(rawCode);
+  }
+});
+
 app.post('/api/choy/payment-terminal/charge', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
@@ -9128,11 +10555,10 @@ app.post('/api/choy/games/credit-win', requireAuth, async (req: AuthedRequest, r
 
     const saved = await store.saveUserDashboard(dash);
     broadcastSync('users');
-    const { withdrawalPinHash: _hidden, ...safeDash } = saved;
     return res.json({
       ok: true,
       creditedUserId: requestedTargetId,
-      ownDashboard: requestedTargetId === actor.id ? safeDash : undefined,
+      ownDashboard: requestedTargetId === actor.id ? sanitizeUserDashboardForClient(saved) : undefined,
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to credit game payout.' });
@@ -9230,12 +10656,11 @@ app.get('/api/choy/dtr/state', requireAuth, async (req: AuthedRequest, res: Resp
   try {
     const user = req.choyUser!;
     const dash = await processDueTrialAutoDeduct(user.id);
-    const { withdrawalPinHash: _hidden, ...safeDash } = dash;
     return res.json({
       ok: true,
       dtrSubscription: dash.dtrSubscription || null,
       dtrEmployees: dash.dtrEmployees || [],
-      ownDashboard: safeDash,
+      ownDashboard: sanitizeUserDashboardForClient(dash),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Employee DTR state.' });
@@ -9289,11 +10714,10 @@ app.post('/api/choy/dtr/subscription', requireAuth, async (req: AuthedRequest, r
     ].slice(0, 60);
 
     const saved = await store.saveUserDashboard(dash);
-    const { withdrawalPinHash: _hidden, ...safeDash } = saved;
     return res.json({
       ok: true,
       dtrSubscription: saved.dtrSubscription,
-      ownDashboard: safeDash,
+      ownDashboard: sanitizeUserDashboardForClient(saved),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to start DTR trial.' });
@@ -9314,11 +10738,10 @@ app.post('/api/choy/dtr/cancel', requireAuth, async (req: AuthedRequest, res: Re
       };
     }
     const saved = await store.saveUserDashboard(dash);
-    const { withdrawalPinHash: _hidden, ...safeDash } = saved;
     return res.json({
       ok: true,
       dtrSubscription: saved.dtrSubscription || null,
-      ownDashboard: safeDash,
+      ownDashboard: sanitizeUserDashboardForClient(saved),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to cancel DTR subscription.' });

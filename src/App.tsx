@@ -63,6 +63,7 @@ import {
   BellOff,
   Forward,
   Check,
+  CheckCheck,
   ArrowLeft,
   Music,
   MapPin,
@@ -101,7 +102,10 @@ import {
   CalendarClock,
   Trophy,
   Ticket,
-  Banknote
+  Banknote,
+  Bookmark,
+  BookmarkCheck,
+  Lock
 } from 'lucide-react';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -123,16 +127,18 @@ import {
 } from './components/InvestPanel';
 import { LoanPanel } from './components/LoanPanel';
 import { SidebarRealisticIcon, type SidebarIconId } from './components/SidebarRealisticIcon';
+import { getSwertresDrawWindow } from './components/SwertresBallRow';
 import {
-  SwertresBallRow,
-  getSwertresDrawWindow,
-  type SwertresOfficialResultPayload,
-} from './components/SwertresBallRow';
+  PhilippinesLottoBoard,
+  type PcsoLiveSnapshot,
+} from './components/PhilippinesLottoBoard';
 import {
   SecurityStudio,
   type StudioAnnouncementItem,
   type StudioAnnouncementTarget,
 } from './components/SecurityStudio';
+import { WalletBiometricSettingsCard } from './components/WalletBiometricSettingsCard';
+import type { WalletActionResponse } from './utils/walletBiometrics';
 import { GitHubIntelligence } from './components/GitHubIntelligence';
 import { ChatVideoPlayer } from './components/ChatVideoPlayer';
 import { CallDurationTimer, type CallTimeLimitSeconds } from './components/CallDurationTimer';
@@ -222,6 +228,7 @@ interface CurrentUser {
   blockedUsers: string[];
   avatar?: string;
   newsfeed?: SelectableNewsfeed;
+  readReceiptsEnabled?: boolean;
 }
 
 interface UserAccount {
@@ -272,6 +279,12 @@ interface Post {
   viewedBy: string[];
 }
 
+interface MessageReadReceipt {
+  userId: string;
+  userName: string;
+  seenAt: string;
+}
+
 interface Message {
   id: string;
   senderId?: string;
@@ -285,6 +298,7 @@ interface Message {
   createdAtMs: number;
   isMe?: boolean;
   reactions?: string[];
+  seenBy?: MessageReadReceipt[];
   isLocalOnly?: boolean;
   isQueuedOffline?: boolean;
 }
@@ -394,6 +408,7 @@ const BLANK_USER_AVATAR =
 const NAV_PERSIST_KEY = 'choychat_nav_state_v3';
 const VALID_PERSISTED_TABS = new Set<string>([
   'dashboard',
+  'saved',
   'user_created_name',
   'groupchat',
   'wallet',
@@ -681,6 +696,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<
     | 'dashboard'
+    | 'saved'
     | 'user_created_name'
     | 'groupchat'
     | 'wallet'
@@ -714,7 +730,7 @@ export default function App() {
   >(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      if (params.has('stripe_tx') || params.has('choy_pay')) return 'payment_terminal';
+      if (params.has('stripe_tx') || params.has('choy_pay') || params.has('wallet_qr')) return 'payment_terminal';
       const saved = readPersistedNavState();
       if (typeof saved.activeTab === 'string' && VALID_PERSISTED_TABS.has(saved.activeTab)) {
         return saved.activeTab as 'feed';
@@ -730,11 +746,17 @@ export default function App() {
       : 'choy_pro';
   });
   const [paymentTerminalView, setPaymentTerminalView] = useState<PaymentTerminalView>(() => {
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('choy_pay')) {
-      return 'terminal';
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('wallet_qr')) return 'wallet_qr';
+      if (params.has('choy_pay')) return 'terminal';
     }
     const saved = readPersistedNavState();
-    return saved.paymentTerminalView === 'admin' ? 'admin' : 'terminal';
+    return saved.paymentTerminalView === 'admin'
+      ? 'admin'
+      : saved.paymentTerminalView === 'wallet_qr'
+      ? 'wallet_qr'
+      : 'terminal';
   });
   const [investView, setInvestView] = useState<InvestPanelView>(() => {
     const saved = readPersistedNavState();
@@ -755,18 +777,45 @@ export default function App() {
     subscriptionPlan: 'free',
     subscriptionStatus: 'active',
     subscriptionAutoRenew: false,
+    hasWalletPin: false,
+    walletPinLockEnabled: true,
+    bookmarkedPostIds: [],
     transactions: [],
     updatedAt: new Date().toISOString(),
   });
+  const [isWalletUnlocked, setIsWalletUnlocked] = useState(false);
 
   const handleSetUserDashboardData = (next: Partial<UserDashboardData>) => {
     setUserDashboardData((prev) => ({
       ...prev,
       ...next,
-      walletBalance: 0,
-      choyWalletBalance: 0,
+      walletBalance:
+        next.walletBalance !== undefined && Number.isFinite(Number(next.walletBalance))
+          ? Math.max(0, Number(next.walletBalance))
+          : prev.walletBalance,
+      choyWalletBalance:
+        next.choyWalletBalance !== undefined && Number.isFinite(Number(next.choyWalletBalance))
+          ? Math.max(0, Number(next.choyWalletBalance))
+          : prev.choyWalletBalance,
     }));
   };
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('choy_zero_all_coins_v2') !== 'done') {
+        const keysToReset: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('choy_user_coins_')) keysToReset.push(k);
+        }
+        keysToReset.forEach((k) => localStorage.setItem(k, '0'));
+        localStorage.setItem('choy_zero_all_coins_v2', 'done');
+        window.dispatchEvent(new Event('choy:reset-local-coins'));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [userDashboardMeta, setUserDashboardMeta] = useState<
     Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string }>
   >({});
@@ -937,33 +986,10 @@ export default function App() {
   });
   const [deleteConvoTarget, setDeleteConvoTarget] = useState<{ room: string; label: string } | null>(null);
   const [isDeletingConvo, setIsDeletingConvo] = useState(false);
-  const [newsfeedSwertresOfficial, setNewsfeedSwertresOfficial] = useState<SwertresOfficialResultPayload>(() => {
-    try {
-      const saved = localStorage.getItem('choy_swertres_latest_official');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const rawDigits = typeof parsed.digits === 'string'
-          ? parsed.digits.replace(/[^0-9]/g, '').split('').map((n: string) => Number(n))
-          : Array.isArray(parsed.digits)
-          ? parsed.digits.map((n: unknown) => Number(n))
-          : [4, 8, 2];
-        return {
-          drawTime: String(parsed.drawTime || '2:00 PM'),
-          digits: [rawDigits[0] ?? 4, rawDigits[1] ?? 8, rawDigits[2] ?? 2],
-          drawDate: String(parsed.drawDate || new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })),
-          publishedAt: String(parsed.publishedAt || new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' })),
-        };
-      }
-    } catch {
-      // ignore
-    }
-    return {
-      drawTime: '2:00 PM',
-      digits: [4, 8, 2],
-      drawDate: new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }),
-      publishedAt: new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }),
-    };
-  });
+  const [pcsoLiveSnapshot, setPcsoLiveSnapshot] = useState<PcsoLiveSnapshot | null>(null);
+  const [pcsoLoading, setPcsoLoading] = useState<boolean>(true);
+  const [pcsoRefreshing, setPcsoRefreshing] = useState<boolean>(false);
+  const [pcsoError, setPcsoError] = useState<string | null>(null);
   const [swertresDrawWindow, setSwertresDrawWindow] = useState(() => getSwertresDrawWindow(Date.now()));
   const [pinnedChatRooms, setPinnedChatRooms] = useState<string[]>([]);
   const [chatGroups, setChatGroups] = useState<ChatGroupItem[]>([]);
@@ -1383,6 +1409,14 @@ export default function App() {
   const [isMediaGalleryOpen, setIsMediaGalleryOpen] = useState(false);
   const [zoomedImage, setZoomedImage] = useState<{ src: string; caption?: string } | null>(null);
   const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
+  const [readReceiptsEnabled, setReadReceiptsEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('choychat_read_receipts_v1') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [isSavingReadReceipts, setIsSavingReadReceipts] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isDrawingRef = useRef(false);
   const lastDrawPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -1704,50 +1738,45 @@ export default function App() {
     };
   }, [currentUser?.id]);
 
-  useEffect(() => {
-    if (!currentUser) return;
-    let active = true;
-    const loadLatestSwertres = async () => {
+  const loadLivePcsoResults = useCallback(
+    async (forceRefresh = false) => {
+      if (!currentUser) return;
+      if (forceRefresh) {
+        setPcsoRefreshing(true);
+      } else {
+        setPcsoLoading((prev) => (pcsoLiveSnapshot ? false : prev));
+      }
       try {
         const headers: Record<string, string> = {};
         if (authToken) headers.Authorization = `Bearer ${authToken}`;
-        const res = await fetch('/api/choy/swertres/latest', { credentials: 'include', headers });
-        if (!res.ok) return;
+        const url = forceRefresh
+          ? '/api/choy/pcso/live?refresh=1'
+          : '/api/choy/pcso/live';
+        const res = await fetch(url, { credentials: 'include', headers });
         const data = await res.json().catch(() => ({}));
-        if (!active || !data?.latest || !Array.isArray(data.latest.digits)) return;
-        const next: SwertresOfficialResultPayload = {
-          drawTime: String(data.latest.drawTime || '9:00 PM'),
-          digits: [
-            Number(data.latest.digits[0]) || 0,
-            Number(data.latest.digits[1]) || 0,
-            Number(data.latest.digits[2]) || 0,
-          ],
-          drawDate: String(data.latest.drawDate || new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })),
-          publishedAt: String(data.latest.publishedAt || ''),
-          publishedIso: typeof data.latest.publishedIso === 'string' ? data.latest.publishedIso : undefined,
-        };
-        setNewsfeedSwertresOfficial(next);
-        try {
-          localStorage.setItem(
-            'choy_swertres_latest_official',
-            JSON.stringify({
-              drawTime: next.drawTime,
-              digits: next.digits.join('-'),
-              drawDate: next.drawDate,
-              publishedAt: next.publishedAt,
-            })
-          );
-        } catch {
-          // ignore
+        if (!res.ok || !data?.pcso) {
+          setPcsoError(data?.error || 'Unable to sync live PCSO results right now.');
+          return;
         }
+        setPcsoLiveSnapshot(data.pcso as PcsoLiveSnapshot);
+        setPcsoError(null);
       } catch {
-        // ignore
+        setPcsoError('Unable to reach live PCSO feed right now.');
+      } finally {
+        setPcsoLoading(false);
+        setPcsoRefreshing(false);
       }
-    };
-    void loadLatestSwertres();
-    const poll = window.setInterval(loadLatestSwertres, 30000);
+    },
+    [currentUser, authToken, pcsoLiveSnapshot]
+  );
+
+  useEffect(() => {
+    if (!currentUser) return;
+    void loadLivePcsoResults(false);
+    const poll = window.setInterval(() => {
+      void loadLivePcsoResults(false);
+    }, 120000);
     return () => {
-      active = false;
       window.clearInterval(poll);
     };
   }, [currentUser, authToken]);
@@ -1890,6 +1919,7 @@ export default function App() {
 
   type AppTabId =
     | 'dashboard'
+    | 'saved'
     | 'user_created_name'
     | 'groupchat'
     | 'wallet'
@@ -1938,8 +1968,25 @@ export default function App() {
     if (!currentUser) {
       navHistoryRef.current = [];
       setNavHistoryCount(0);
+      setIsWalletUnlocked(false);
     }
   }, [currentUser]);
+
+  // Automatically re-lock Wallet whenever user navigates away from Wallet / Choy Wallet
+  useEffect(() => {
+    if (activeTab !== 'wallet' && activeTab !== 'choy_wallet') {
+      setIsWalletUnlocked(false);
+    }
+  }, [activeTab]);
+
+  // Auto-lock Wallet session after 5 minutes for safety
+  useEffect(() => {
+    if (!isWalletUnlocked) return;
+    const timer = window.setTimeout(() => {
+      setIsWalletUnlocked(false);
+    }, 5 * 60 * 1000);
+    return () => window.clearTimeout(timer);
+  }, [isWalletUnlocked]);
 
   useEffect(() => {
     const prev = prevNavSnapRef.current;
@@ -2030,6 +2077,7 @@ export default function App() {
 
   const getTabDisplayName = (tab: AppTabId, feedFilter: AppNavSnapshot['feedFilter']): string => {
     if (tab === 'dashboard') return 'Newsfeed';
+    if (tab === 'saved') return 'Saved Posts';
     if (tab === 'user_created_name') return 'Created Name';
     if (tab === 'groupchat') return 'Groupchat';
     if (tab === 'wallet') return 'Wallet';
@@ -2372,6 +2420,14 @@ export default function App() {
       if (data.user) {
         setCurrentUser(data.user);
         setBlockedUsers(Array.isArray(data.user.blockedUsers) ? data.user.blockedUsers : []);
+        if (typeof data.user.readReceiptsEnabled === 'boolean') {
+          setReadReceiptsEnabled(data.user.readReceiptsEnabled);
+          try {
+            localStorage.setItem('choychat_read_receipts_v1', String(data.user.readReceiptsEnabled));
+          } catch {
+            // ignore storage quota errors
+          }
+        }
       }
       if (Array.isArray(data.posts)) {
         setPosts(
@@ -2437,7 +2493,16 @@ export default function App() {
           time: formatIsoTime(typeof m.createdAt === 'string' ? m.createdAt : undefined),
           createdAtMs: typeof m.createdAt === 'string' ? new Date(m.createdAt).getTime() : Date.now(),
           isMe: m.senderId === myId,
-          reactions: Array.isArray(m.reactions) ? (m.reactions as string[]) : []
+          reactions: Array.isArray(m.reactions) ? (m.reactions as string[]) : [],
+          seenBy: Array.isArray(m.seenBy)
+            ? (m.seenBy as Array<Record<string, unknown>>)
+                .map((r) => ({
+                  userId: String(r.userId || '').trim(),
+                  userName: String(r.userName || 'Member').trim() || 'Member',
+                  seenAt: typeof r.seenAt === 'string' ? r.seenAt : '',
+                }))
+                .filter((r) => Boolean(r.userId))
+            : [],
         }));
 
         if (initialMsgSyncDoneRef.current) {
@@ -3317,8 +3382,16 @@ export default function App() {
       roomId?: string;
       callId?: string;
       callerName?: string;
+      loanId?: string;
+      loanViewTarget?: 'dashboard' | 'history';
       action?: string;
     }) => {
+      if (params.kind === 'loan_due') {
+        setActiveTab('loan');
+        setLoanView(params.loanViewTarget === 'dashboard' ? 'dashboard' : 'history');
+        return;
+      }
+
       if (params.kind === 'call' && params.callId) {
         const targetRoom = (params.callerName || params.roomId || 'VIP Group').trim();
         setActiveChat(targetRoom);
@@ -3353,7 +3426,15 @@ export default function App() {
     const urlParams = new URLSearchParams(window.location.search);
     const openChatParam = urlParams.get('openChat');
     const incomingCallParam = urlParams.get('incomingCall');
-    if (incomingCallParam) {
+    const openLoanParam = urlParams.get('openLoan');
+    if (openLoanParam === 'history' || openLoanParam === 'dashboard') {
+      applyNotificationRoute({
+        kind: 'loan_due',
+        loanId: urlParams.get('loanId') || undefined,
+        loanViewTarget: openLoanParam,
+      });
+      window.history.replaceState({}, '', '/');
+    } else if (incomingCallParam) {
       applyNotificationRoute({
         kind: 'call',
         callId: incomingCallParam,
@@ -3375,6 +3456,7 @@ export default function App() {
         roomId?: string;
         callId?: string;
         callerName?: string;
+        loanId?: string;
         action?: string;
       };
       if (msg && msg.type === 'CHOY_NOTIFICATION_ACTION') {
@@ -4812,6 +4894,154 @@ export default function App() {
     };
   }, [highlightedMsgId, activeTab, activeChat, activeChatMobileView]);
 
+  const pendingSeenAckIdsRef = useRef<Set<string>>(new Set());
+  const acknowledgedSeenIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    pendingSeenAckIdsRef.current.clear();
+    acknowledgedSeenIdsRef.current.clear();
+  }, [currentUser?.id]);
+
+  const handleToggleReadReceipts = useCallback(async () => {
+    if (isSavingReadReceipts) return;
+    const prevValue = readReceiptsEnabled;
+    const nextValue = !prevValue;
+
+    setReadReceiptsEnabled(nextValue);
+    setCurrentUser((prev) => (prev ? { ...prev, readReceiptsEnabled: nextValue } : prev));
+    try {
+      localStorage.setItem('choychat_read_receipts_v1', String(nextValue));
+    } catch {
+      // ignore storage errors
+    }
+
+    if (!currentUser) {
+      showNotice(
+        nextValue
+          ? 'Read Receipts turned ON'
+          : 'Read Receipts turned OFF — your read status is private'
+      );
+      return;
+    }
+
+    setIsSavingReadReceipts(true);
+    try {
+      const result = await apiFetch('/api/choy/privacy/read-receipts', {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: nextValue }),
+      });
+      const confirmed =
+        typeof result?.readReceiptsEnabled === 'boolean' ? result.readReceiptsEnabled : nextValue;
+      setReadReceiptsEnabled(confirmed);
+      setCurrentUser((prev) => (prev ? { ...prev, readReceiptsEnabled: confirmed } : prev));
+      try {
+        localStorage.setItem('choychat_read_receipts_v1', String(confirmed));
+      } catch {
+        // ignore storage errors
+      }
+      showNotice(
+        confirmed
+          ? 'Read Receipts ON — others can see when you open messages'
+          : 'Read Receipts OFF — your read status is now private'
+      );
+    } catch {
+      setReadReceiptsEnabled(prevValue);
+      setCurrentUser((prev) => (prev ? { ...prev, readReceiptsEnabled: prevValue } : prev));
+      try {
+        localStorage.setItem('choychat_read_receipts_v1', String(prevValue));
+      } catch {
+        // ignore storage errors
+      }
+      showNotice('Could not update Read Receipts setting. Please try again.');
+    } finally {
+      setIsSavingReadReceipts(false);
+    }
+  }, [isSavingReadReceipts, readReceiptsEnabled, currentUser, apiFetch, showNotice]);
+
+  const syncActiveRoomReadReceipts = useCallback(() => {
+    if (!currentUser || !readReceiptsEnabled || activeTab !== 'messages') return;
+    const room = activeChat.trim();
+    if (!room) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (typeof window !== 'undefined' && window.innerWidth < 768 && !activeChatMobileView) return;
+
+    const unseenIncoming = cloudMessages.filter((m) => {
+      if (m.isMe || m.isLocalOnly || m.isQueuedOffline) return false;
+      if (m.senderId === currentUser.id || m.senderId === 'system') return false;
+      if (!messageBelongsToRoom(m, room, currentUser.name)) return false;
+      if (pendingSeenAckIdsRef.current.has(m.id) || acknowledgedSeenIdsRef.current.has(m.id)) {
+        return false;
+      }
+      return !(m.seenBy || []).some((entry) => entry.userId === currentUser.id);
+    });
+
+    if (unseenIncoming.length === 0) return;
+
+    const unseenIdSet = new Set(unseenIncoming.map((m) => m.id));
+    unseenIdSet.forEach((id) => pendingSeenAckIdsRef.current.add(id));
+    const seenAtIso = new Date().toISOString();
+
+    setCloudMessages((prev) =>
+      prev.map((m) => {
+        if (!unseenIdSet.has(m.id)) return m;
+        const existing = m.seenBy || [];
+        if (existing.some((entry) => entry.userId === currentUser.id)) return m;
+        return {
+          ...m,
+          seenBy: [
+            ...existing,
+            { userId: currentUser.id, userName: currentUser.name, seenAt: seenAtIso },
+          ],
+        };
+      })
+    );
+
+    void apiFetch('/api/choy/messages/seen', {
+      method: 'POST',
+      body: JSON.stringify({ roomId: room }),
+    })
+      .then((res) => {
+        if (res?.ok && !res?.skippedByPrivacy) {
+          unseenIdSet.forEach((id) => acknowledgedSeenIdsRef.current.add(id));
+        }
+      })
+      .catch(() => {
+        // Retry automatically on next focus, room switch, or sync
+      })
+      .finally(() => {
+        unseenIdSet.forEach((id) => pendingSeenAckIdsRef.current.delete(id));
+      });
+  }, [
+    activeTab,
+    activeChat,
+    activeChatMobileView,
+    cloudMessages,
+    currentUser,
+    readReceiptsEnabled,
+    apiFetch,
+  ]);
+
+  useEffect(() => {
+    syncActiveRoomReadReceipts();
+  }, [syncActiveRoomReadReceipts]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState !== 'hidden') {
+        syncActiveRoomReadReceipts();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('resize', handleVisibilityOrFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('resize', handleVisibilityOrFocus);
+    };
+  }, [syncActiveRoomReadReceipts]);
+
   const jumpToSearchResultMessage = useCallback(
     (m: Message) => {
       const targetRoom = getMessageRoomTargetId(m, currentUser?.name || '');
@@ -5823,6 +6053,115 @@ export default function App() {
     },
     [currentUser, isUserDashboardBusy, apiFetch]
   );
+
+  const handleWalletPinAction = useCallback(
+    async (payload: Record<string, unknown>): Promise<WalletActionResponse> => {
+      if (!currentUser) return { ok: false, error: 'Please sign in first.' };
+      try {
+        const res = await fetch('/api/choy/user-dashboard/action', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json().catch(() => ({}))) as WalletActionResponse & {
+          userDashboard?: UserDashboardData;
+        };
+        if (!res.ok || !data.ok) {
+          return {
+            ok: false,
+            error: data.error || 'Wallet security request failed.',
+            retryAfterSec: typeof data.retryAfterSec === 'number' ? data.retryAfterSec : undefined,
+          };
+        }
+        if (data.userDashboard) {
+          setUserDashboardData(data.userDashboard);
+        }
+        return {
+          ok: true,
+          challenge: data.challenge,
+          credentialId: data.credentialId,
+          unlocked: data.unlocked,
+          user: data.user,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Network error verifying wallet security.',
+        };
+      }
+    },
+    [currentUser, authToken]
+  );
+
+  const handleToggleBookmarkPost = useCallback(
+    async (postId: string, mode: 'toggle' | 'remove' = 'toggle') => {
+      if (!currentUser || !postId) return;
+      const prevIds = Array.isArray(userDashboardData.bookmarkedPostIds)
+        ? userDashboardData.bookmarkedPostIds
+        : [];
+      const already = prevIds.includes(postId);
+      const optimisticNext =
+        already || mode === 'remove'
+          ? prevIds.filter((id) => id !== postId)
+          : [postId, ...prevIds.filter((id) => id !== postId)].slice(0, 200);
+
+      setUserDashboardData((prev) => ({
+        ...prev,
+        bookmarkedPostIds: optimisticNext,
+      }));
+
+      try {
+        const res = (await apiFetch('/api/choy/user-dashboard/action', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'toggle_bookmark_post',
+            postId,
+            mode,
+          }),
+        })) as {
+          ok?: boolean;
+          bookmarked?: boolean;
+          userDashboard?: UserDashboardData;
+        };
+        if (res.userDashboard) {
+          setUserDashboardData(res.userDashboard);
+        }
+        showNotice(res.bookmarked ? 'Saved to your Saved posts section.' : 'Removed from Saved posts.');
+      } catch (err) {
+        setUserDashboardData((prev) => ({
+          ...prev,
+          bookmarkedPostIds: prevIds,
+        }));
+        showNotice(err instanceof Error ? err.message : 'Could not update bookmark.');
+      }
+    },
+    [currentUser, userDashboardData.bookmarkedPostIds, apiFetch]
+  );
+
+  const handleClearAllBookmarks = useCallback(async () => {
+    if (!currentUser) return;
+    const prevIds = Array.isArray(userDashboardData.bookmarkedPostIds)
+      ? userDashboardData.bookmarkedPostIds
+      : [];
+    setUserDashboardData((prev) => ({ ...prev, bookmarkedPostIds: [] }));
+    try {
+      const res = (await apiFetch('/api/choy/user-dashboard/action', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'toggle_bookmark_post', mode: 'clear_all' }),
+      })) as { userDashboard?: UserDashboardData };
+      if (res.userDashboard) {
+        setUserDashboardData(res.userDashboard);
+      }
+      showNotice('Cleared all saved posts.');
+    } catch (err) {
+      setUserDashboardData((prev) => ({ ...prev, bookmarkedPostIds: prevIds }));
+      showNotice(err instanceof Error ? err.message : 'Could not clear bookmarks.');
+    }
+  }, [currentUser, userDashboardData.bookmarkedPostIds, apiFetch]);
 
   const handleUpdateCreatedNameDirect = useCallback(
     async (newName: string): Promise<{ ok: boolean; error?: string }> => {
@@ -8398,6 +8737,7 @@ export default function App() {
             {(
               [
                 { id: 'feed', label: 'Newsfeed', iconId: 'feed' },
+                { id: 'saved', label: 'Saved', iconId: 'saved' },
                 { id: 'messages', label: 'Message', iconId: 'messages' },
                 { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
                 { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
@@ -8448,6 +8788,24 @@ export default function App() {
                 >
                   <SidebarRealisticIcon id={item.iconId} active={isActive} size="sm" />
                   <span className="truncate flex-1">{item.label}</span>
+                  {item.id === 'saved' && (userDashboardData.bookmarkedPostIds?.length || 0) > 0 && (
+                    <span
+                      className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+                        isActive ? 'text-white/90' : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {userDashboardData.bookmarkedPostIds?.length}
+                    </span>
+                  )}
+                  {(item.id === 'wallet' || item.id === 'choy_wallet') &&
+                    userDashboardData.walletPinLockEnabled !== false &&
+                    !isWalletUnlocked && (
+                      <Lock
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isActive ? 'text-white/85' : 'text-slate-400 dark:text-slate-400'
+                        }`}
+                      />
+                    )}
                   {isTabFeatureDisabled(item.id) && (
                     <span
                       className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shrink-0 ${
@@ -8749,8 +9107,24 @@ export default function App() {
             </span>
           </div>
 
-          {/* Right: App Back Button (Opposite 3-dots Sidebar Button) */}
+          {/* Right: Quick Dark/Light Toggle & App Back Button */}
           <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 min-w-[72px] sm:min-w-[96px]">
+            <button
+              type="button"
+              onClick={toggleLightDark}
+              className={`min-h-[38px] sm:min-h-[40px] p-2 sm:px-2.5 sm:py-1.5 border rounded-xl transition shadow-xs flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${theme.searchButton}`}
+              title={resolvedTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              aria-label={resolvedTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {resolvedTheme === 'dark' ? (
+                <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+              ) : (
+                <Moon className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+              )}
+              <span className="hidden md:inline text-[11px]">
+                {resolvedTheme === 'dark' ? 'Dark' : 'Light'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={goBackInApp}
@@ -8849,44 +9223,17 @@ export default function App() {
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 {/* MAIN NEWSFEED STREAM (8 cols on desktop — wide canvas!) */}
                 <div className="lg:col-span-8 space-y-4 min-w-0">
-              {/* Swertres Official Result Only (Billiard Balls + Date & Time; Countdown ONLY within 1 hour of draw) */}
-              <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-[#0D4F2B]/50 border border-slate-800 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-md text-white">
-                <div className="flex flex-col sm:flex-row items-center gap-3.5 text-center sm:text-left">
-                  <SwertresBallRow digits={newsfeedSwertresOfficial.digits} size="lg" gapClassName="gap-2.5" />
-                  <div>
-                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
-                      <h3 className="text-sm sm:text-base font-black tracking-wide text-white">
-                        Swertres Official Result
-                      </h3>
-                      <span className="px-2 py-0.5 rounded-full bg-[#EA580C]/20 border border-[#EA580C]/45 text-orange-300 font-extrabold text-[10px] uppercase">
-                        {newsfeedSwertresOfficial.drawTime} Draw
-                      </span>
-                    </div>
-                    <p className="text-xs text-emerald-300/90 font-semibold mt-1">
-                      {newsfeedSwertresOfficial.drawDate || new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })} · {newsfeedSwertresOfficial.publishedAt || newsfeedSwertresOfficial.drawTime}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  {swertresDrawWindow.withinOneHour && (
-                    <div className="text-right px-3 py-1.5 rounded-xl bg-[#EA580C]/15 border border-[#EA580C]/40">
-                      <div className="text-[10px] font-bold uppercase text-orange-300">
-                        Next ({swertresDrawWindow.nextDrawLabel})
-                      </div>
-                      <div className="text-sm font-black text-orange-200 font-mono tabular-nums">
-                        {swertresDrawWindow.formattedCountdown}
-                      </div>
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('games')}
-                    className="px-4 py-2.5 rounded-xl bg-[#EA580C] hover:bg-[#DC4F08] text-white font-black text-xs shadow transition"
-                  >
-                    Play Swertres
-                  </button>
-                </div>
-              </div>
+              {/* Real Live Philippines PCSO Lotto Results (3D Swertres, 2D EZ2, Major Lotto + Last 5 Days with Dates) */}
+              <PhilippinesLottoBoard
+                pcso={pcsoLiveSnapshot}
+                loading={pcsoLoading}
+                refreshing={pcsoRefreshing}
+                error={pcsoError}
+                drawWindow={swertresDrawWindow}
+                variant="newsfeed"
+                onRefresh={() => void loadLivePcsoResults(true)}
+                onPlaySwertres={() => setActiveTab('games')}
+              />
 
               {/* NEWSFEED B TRIBAL / BRAVE & STRONG BANNER: MUGI WARA RULES */}
               {((currentUser?.newsfeed === 'feed_b' || currentUser?.newsfeed === 'feed_bc') ||
@@ -9479,6 +9826,7 @@ export default function App() {
                       {/* Post Engagement Counts & Analytical Views Summary Bar */}
                       {(() => {
                         const isLiked = p.likes.includes(currentUser.id);
+                        const isBookmarked = (userDashboardData.bookmarkedPostIds || []).includes(p.id);
                         const likesCount = p.likes.length;
                         const commentsCount = p.comments.length;
                         const sharesCount = p.shares || 0;
@@ -9541,41 +9889,59 @@ export default function App() {
                               </button>
                             </div>
 
-                            {/* Action Buttons: Like, Comment, Share */}
-                            <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-emerald-100/80 dark:border-emerald-800/60">
+                            {/* Action Buttons: Like, Comment, Share, Save */}
+                            <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-emerald-100/80 dark:border-emerald-800/60">
                               <button
                                 type="button"
                                 onClick={() => handleTogglePostLike(p.id)}
-                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 ${
+                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 whitespace-nowrap ${
                                   isLiked
                                     ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-400/50'
                                     : 'bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-800/70 border border-transparent'
                                 }`}
                               >
-                                <Heart className={`w-4 h-4 ${isLiked ? 'fill-rose-500 text-rose-500' : ''}`} />
-                                <span>{isLiked ? 'Liked' : 'Like'}</span>
+                                <Heart className={`w-4 h-4 shrink-0 ${isLiked ? 'fill-rose-500 text-rose-500' : ''}`} />
+                                <span className="truncate">{isLiked ? 'Liked' : 'Like'}</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() =>
                                   setOpenCommentsByPost((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
                                 }
-                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 ${
+                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 whitespace-nowrap ${
                                   isCommentsOpen
                                     ? 'bg-emerald-500/20 text-emerald-950 dark:text-white border border-emerald-400/50'
                                     : 'bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-800/70 border border-transparent'
                                 }`}
                               >
-                                <MessageCircle className="w-4 h-4" />
-                                <span>Comment</span>
+                                <MessageCircle className="w-4 h-4 shrink-0" />
+                                <span className="truncate">Comment</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleSharePost(p)}
-                                className="py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-800/70 transition active:scale-95"
+                                className="py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-800/70 transition active:scale-95 whitespace-nowrap"
                               >
-                                <Share2 className="w-4 h-4" />
-                                <span>Share</span>
+                                <Share2 className="w-4 h-4 shrink-0" />
+                                <span className="truncate">Share</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleBookmarkPost(p.id)}
+                                aria-pressed={isBookmarked}
+                                title={isBookmarked ? 'Remove from Saved posts' : 'Save post to Saved section'}
+                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 whitespace-nowrap ${
+                                  isBookmarked
+                                    ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300 border border-amber-400/60'
+                                    : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300 border border-transparent'
+                                }`}
+                              >
+                                {isBookmarked ? (
+                                  <BookmarkCheck className="w-4 h-4 shrink-0 fill-amber-500 text-amber-500" />
+                                ) : (
+                                  <Bookmark className="w-4 h-4 shrink-0" />
+                                )}
+                                <span className="truncate">{isBookmarked ? 'Saved' : 'Save'}</span>
                               </button>
                             </div>
 
@@ -10291,7 +10657,8 @@ export default function App() {
 
           {/* INDIVIDUAL SIDEBAR PANEL VIEWS */}
           {!activeTabBlockedComingSoon &&
-            (activeTab === 'user_created_name' ||
+            (activeTab === 'saved' ||
+              activeTab === 'user_created_name' ||
               activeTab === 'groupchat' ||
               activeTab === 'wallet' ||
               activeTab === 'choy_pro' ||
@@ -10318,6 +10685,22 @@ export default function App() {
               messages={messages}
               postsCount={posts.length}
               unreadMessagesCount={0}
+              posts={posts}
+              onToggleBookmarkPost={(postId, mode) => void handleToggleBookmarkPost(postId, mode)}
+              onClearAllBookmarks={() => void handleClearAllBookmarks()}
+              onTogglePostLike={(postId) => void handleTogglePostLike(postId)}
+              onSharePostById={(postId) => {
+                const target = posts.find((item) => item.id === postId);
+                if (target) void handleSharePost(target);
+              }}
+              onZoomImage={(url) => setZoomedImage({ src: url })}
+              isWalletUnlocked={isWalletUnlocked}
+              onWalletUnlocked={() => setIsWalletUnlocked(true)}
+              onLockWallet={() => {
+                setIsWalletUnlocked(false);
+                showNotice('Wallet locked.');
+              }}
+              onWalletPinAction={handleWalletPinAction}
               onNavigate={(tab) => setActiveTab(tab)}
               onDashboardAction={handleUserDashboardAction}
               onUpdateCreatedName={handleUpdateCreatedNameDirect}
@@ -10616,6 +10999,19 @@ export default function App() {
                         caption: img.caption || `${currentUser.name} • Valid ID`,
                       })
                     }
+                  />
+
+                  {/* SECURITY SETTINGS — WALLET BIOMETRIC UNLOCK (FINGERPRINT / FACE ID) */}
+                  <WalletBiometricSettingsCard
+                    hasWalletPin={Boolean(userDashboardData.hasWalletPin)}
+                    walletPinLockEnabled={userDashboardData.walletPinLockEnabled !== false}
+                    hasWalletBiometric={Boolean(userDashboardData.hasWalletBiometric)}
+                    walletBiometricEnabled={Boolean(userDashboardData.walletBiometricEnabled)}
+                    walletBiometricDeviceLabel={userDashboardData.walletBiometricDeviceLabel}
+                    walletBiometricEnrolledAt={userDashboardData.walletBiometricEnrolledAt}
+                    userId={currentUser.id}
+                    userName={currentUser.name}
+                    onWalletSecurityAction={handleWalletPinAction}
                   />
 
                   {/* My Recent Posts */}
@@ -11289,6 +11685,38 @@ export default function App() {
                           <span>White</span>
                         </button>
                       </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={readReceiptsEnabled}
+                        disabled={isSavingReadReceipts}
+                        onClick={() => void handleToggleReadReceipts()}
+                        title={
+                          readReceiptsEnabled
+                            ? 'Read Receipts ON — click to hide your Seen status for more privacy'
+                            : 'Read Receipts OFF (Private) — click to turn read receipts back on'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[10px] font-bold shrink-0 transition disabled:opacity-60 ${
+                          readReceiptsEnabled
+                            ? msgBgMode === 'black'
+                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-300 hover:bg-sky-500/30'
+                              : msgBgMode === 'white'
+                              ? 'bg-blue-50 border-blue-300 text-[#1D4ED8] hover:bg-blue-100'
+                              : 'bg-[#2563EB]/12 dark:bg-sky-500/20 border-[#2563EB]/35 dark:border-sky-400/40 text-[#1D4ED8] dark:text-sky-300 hover:bg-[#2563EB]/20'
+                            : msgBgMode === 'black'
+                            ? 'bg-neutral-900 border-neutral-700 text-neutral-300 hover:bg-neutral-800'
+                            : msgBgMode === 'white'
+                            ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                            : 'bg-slate-100 dark:bg-white/10 border-slate-300 dark:border-white/20 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-white/15'
+                        }`}
+                      >
+                        {readReceiptsEnabled ? (
+                          <CheckCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={2.3} />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                        )}
+                        <span>{readReceiptsEnabled ? 'Receipts: On' : 'Receipts: Off'}</span>
+                      </button>
                     </div>
                     {msgSearchQuery.trim() && (() => {
                       const q = msgSearchQuery.trim();
@@ -11376,9 +11804,63 @@ export default function App() {
                       );
                     }
 
-                    return displayedMsgs.map((m) => {
+                    const isGroupActiveRoom =
+                      isCustomGroupRoomId(activeChat) ||
+                      activeChat.trim().toLowerCase() === 'vip group';
+                    let lastSeenOutgoingIdx = -1;
+                    let lastOutgoingIdx = -1;
+                    if (!isCrossRoomSearch) {
+                      displayedMsgs.forEach((msg, i) => {
+                        if (msg.isMe && !msg.isQueuedOffline && !msg.isLocalOnly) {
+                          lastOutgoingIdx = i;
+                          const readers = (msg.seenBy || []).filter(
+                            (r) => r.userId && r.userId !== currentUser?.id
+                          );
+                          if (readers.length > 0) {
+                            lastSeenOutgoingIdx = i;
+                          }
+                        }
+                      });
+                    }
+
+                    return displayedMsgs.map((m, msgIndex) => {
                       const roomLabel = getMessageRoomLabel(m, currentUser?.name || '', chatGroups);
                       const isJumpHighlighted = highlightedMsgId === m.id;
+                      const otherReaders =
+                        m.isMe && !m.isQueuedOffline && !m.isLocalOnly
+                          ? (m.seenBy || []).filter((r) => r.userId && r.userId !== currentUser?.id)
+                          : [];
+                      const isLatestSeenOutgoing =
+                        otherReaders.length > 0 &&
+                        (isCrossRoomSearch || msgIndex === lastSeenOutgoingIdx);
+                      const isLatestUnreadOutgoing =
+                        m.isMe &&
+                        !m.isQueuedOffline &&
+                        !m.isLocalOnly &&
+                        otherReaders.length === 0 &&
+                        !isCrossRoomSearch &&
+                        msgIndex === lastOutgoingIdx;
+                      const seenTooltip =
+                        otherReaders.length > 0
+                          ? `Seen by ${otherReaders
+                              .map((r) =>
+                                r.seenAt ? `${r.userName} (${formatIsoTime(r.seenAt)})` : r.userName
+                              )
+                              .join(', ')}`
+                          : '';
+                      const latestReader =
+                        otherReaders.length > 0 ? otherReaders[otherReaders.length - 1] : null;
+                      const latestSeenTime =
+                        latestReader && latestReader.seenAt ? formatIsoTime(latestReader.seenAt) : '';
+                      const seenCompactLabel = isGroupActiveRoom || otherReaders.length > 1
+                        ? otherReaders.length === 1
+                          ? `Seen by ${otherReaders[0].userName}`
+                          : otherReaders.length === 2
+                          ? `Seen by ${otherReaders[0].userName}, ${otherReaders[1].userName}`
+                          : `Seen by ${otherReaders[0].userName} +${otherReaders.length - 1}`
+                        : latestSeenTime
+                        ? `Seen · ${latestSeenTime}`
+                        : 'Seen';
                       return (
                       <div
                         key={m.id}
@@ -11734,6 +12216,43 @@ export default function App() {
                                 </div>
                               )}
                             </div>
+
+                            {readReceiptsEnabled && m.isMe && !m.isLocalOnly && otherReaders.length > 0 && (
+                              <span
+                                title={seenTooltip}
+                                aria-label={seenTooltip}
+                                className={`inline-flex items-center gap-1 ml-1 text-[10px] font-semibold tracking-tight select-none ${
+                                  msgBgMode === 'black'
+                                    ? 'text-sky-400'
+                                    : msgBgMode === 'white'
+                                    ? 'text-[#2563EB]'
+                                    : 'text-[#2563EB] dark:text-sky-400'
+                                }`}
+                              >
+                                <CheckCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={2.3} />
+                                {isLatestSeenOutgoing ? (
+                                  <span>{seenCompactLabel}</span>
+                                ) : (
+                                  <span className="sr-only">Seen</span>
+                                )}
+                              </span>
+                            )}
+
+                            {readReceiptsEnabled && isLatestUnreadOutgoing && (
+                              <span
+                                title="Sent — waiting for recipient to open"
+                                className={`inline-flex items-center gap-0.5 ml-1 text-[10px] font-medium tracking-tight select-none ${
+                                  msgBgMode === 'black'
+                                    ? 'text-neutral-400'
+                                    : msgBgMode === 'white'
+                                    ? 'text-slate-500'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                <Check className="w-3 h-3 shrink-0 opacity-80" strokeWidth={2.2} />
+                                <span>Sent</span>
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>
@@ -14635,6 +15154,7 @@ export default function App() {
                 {(
                   [
                     { id: 'feed', label: 'Newsfeed', iconId: 'feed' },
+                    { id: 'saved', label: 'Saved', iconId: 'saved' },
                     { id: 'messages', label: 'Message', iconId: 'messages' },
                     { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
                     { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
@@ -14686,6 +15206,24 @@ export default function App() {
                     >
                       <SidebarRealisticIcon id={item.iconId} active={isActive} size="md" />
                       <span className="truncate flex-1">{item.label}</span>
+                      {item.id === 'saved' && (userDashboardData.bookmarkedPostIds?.length || 0) > 0 && (
+                        <span
+                          className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
+                            isActive ? 'text-white/90' : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {userDashboardData.bookmarkedPostIds?.length}
+                        </span>
+                      )}
+                      {(item.id === 'wallet' || item.id === 'choy_wallet') &&
+                        userDashboardData.walletPinLockEnabled !== false &&
+                        !isWalletUnlocked && (
+                          <Lock
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isActive ? 'text-white/85' : 'text-slate-400 dark:text-slate-400'
+                            }`}
+                          />
+                        )}
                       {isTabFeatureDisabled(item.id) && (
                         <span
                           className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shrink-0 ${
@@ -15070,6 +15608,43 @@ export default function App() {
                           {isHeadBubblePipOpen ? 'Focus Floating Mini-Window' : 'Pop Out Floating Mini-Window'}
                         </button>
                       )}
+                    </div>
+
+                    {/* Message Read Receipts Privacy Toggle */}
+                    <div className="p-3 rounded-xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {readReceiptsEnabled ? (
+                            <CheckCheck className="w-4 h-4 text-[#1D4ED8] dark:text-sky-400 shrink-0" />
+                          ) : (
+                            <EyeOff className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              Read Receipts
+                            </div>
+                            <div className="text-[10px] text-slate-600 dark:text-white/70">
+                              {readReceiptsEnabled
+                                ? 'Active — Others can see when you read messages'
+                                : 'Private — Your Seen status is hidden & not sent'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={readReceiptsEnabled}
+                          disabled={isSavingReadReceipts}
+                          onClick={() => void handleToggleReadReceipts()}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition disabled:opacity-60 ${
+                            readReceiptsEnabled
+                              ? 'bg-[#2563EB] text-white shadow-xs'
+                              : 'bg-slate-200 text-slate-700 dark:bg-white/15 dark:text-white/80'
+                          }`}
+                        >
+                          {readReceiptsEnabled ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
                     </div>
 
                     {/* Live GPS Location Activation */}

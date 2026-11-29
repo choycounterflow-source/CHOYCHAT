@@ -288,6 +288,36 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
   const [topupNote, setTopupNote] = useState('');
   const [topupBusy, setTopupBusy] = useState(false);
 
+  // All User Balances & Bulk Zero-Reset Audit State
+  const [memberBalances, setMemberBalances] = useState<
+    Array<{
+      id: string;
+      name: string;
+      phone: string;
+      role: 'admin' | 'member';
+      status: string;
+      walletBalance: number;
+      choyWalletBalance: number;
+      updatedAt: string;
+    }>
+  >([]);
+  const [balanceSummary, setBalanceSummary] = useState<{
+    totalUsers: number;
+    totalChoyCoins: number;
+    totalWalletPhp: number;
+    nonZeroCoinUsers: number;
+    nonZeroWalletUsers: number;
+  }>({
+    totalUsers: 0,
+    totalChoyCoins: 0,
+    totalWalletPhp: 0,
+    nonZeroCoinUsers: 0,
+    nonZeroWalletUsers: 0,
+  });
+  const [loadingBalances, setLoadingBalances] = useState(false);
+  const [resetAllBusy, setResetAllBusy] = useState(false);
+  const [confirmResetMode, setConfirmResetMode] = useState<null | 'coins_only' | 'all_balances'>(null);
+
   useEffect(() => {
     setSubTab(initialTab);
   }, [initialTab]);
@@ -302,6 +332,31 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
     if (authToken) h.Authorization = `Bearer ${authToken}`;
     return h;
   };
+
+  const fetchMemberBalances = async () => {
+    setLoadingBalances(true);
+    try {
+      const res = await fetch('/api/choy/admin/member-balances', {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.members)) {
+        setMemberBalances(data.members);
+        if (data.summary) setBalanceSummary(data.summary);
+      }
+    } catch {
+      // ignore transient load failure
+    } finally {
+      setLoadingBalances(false);
+    }
+  };
+
+  useEffect(() => {
+    if (subTab === 'choy_wallet') {
+      void fetchMemberBalances();
+    }
+  }, [subTab, authToken]);
 
   const currentToggles: ChoyFeatureToggles = {
     ...DEFAULT_FEATURE_TOGGLES,
@@ -495,10 +550,54 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
         } ${data.targetUserName || 'member'}'s ${topupWalletType === 'choy_wallet' ? 'Choy Wallet' : 'Cash Wallet'}.`
       );
       setTopupNote('');
+      void fetchMemberBalances();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Wallet update failed.');
     } finally {
       setTopupBusy(false);
+    }
+  };
+
+  const handleResetAllUserCoins = async (includeCashWallet: boolean) => {
+    setErrorMsg(null);
+    setNotice(null);
+    setResetAllBusy(true);
+    try {
+      const res = await fetch('/api/choy/admin/reset-all-coins', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ includeCashWallet }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to reset all user balances.');
+      }
+      if (data.userDashboard) {
+        onOwnDashboardUpdated?.(data.userDashboard);
+      }
+      try {
+        const keysToReset: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('choy_user_coins_')) keysToReset.push(k);
+        }
+        keysToReset.forEach((k) => localStorage.setItem(k, '0'));
+        window.dispatchEvent(new Event('choy:reset-local-coins'));
+      } catch {
+        // ignore storage errors
+      }
+      setNotice(
+        includeCashWallet
+          ? `Reset ${data.affectedUsers || 0} account(s) to 0 CHOY and ₱0.00 (cleared ${Number(data.totalChoyCleared || 0).toLocaleString()} CHOY and ₱${Number(data.totalWalletCleared || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`
+          : `Reset ${data.affectedUsers || 0} account(s) to 0 CHOY (cleared ${Number(data.totalChoyCleared || 0).toLocaleString()} CHOY).`
+      );
+      setConfirmResetMode(null);
+      await fetchMemberBalances();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset balances.');
+    } finally {
+      setResetAllBusy(false);
     }
   };
 
@@ -1376,6 +1475,139 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
               </span>
             </button>
           </form>
+
+          {/* All User Balances & Zero-Balance Audit */}
+          <div className="lg:col-span-2 bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700/70 rounded-2xl p-5 shadow-xs space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <Users className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+                  <span>All User Balances &amp; Zero-Balance Audit</span>
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
+                  {balanceSummary.totalUsers} account(s) · Total CHOY:{' '}
+                  <strong className="text-amber-600 dark:text-amber-400">
+                    {balanceSummary.totalChoyCoins.toLocaleString()} CHOY
+                  </strong>{' '}
+                  · Total Cash:{' '}
+                  <strong className="text-blue-600 dark:text-sky-400">
+                    ₱{balanceSummary.totalWalletPhp.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </strong>{' '}
+                  · Daily free coins: <strong>Disabled</strong>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void fetchMemberBalances()}
+                  disabled={loadingBalances}
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingBalances ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetMode('coins_only')}
+                  disabled={resetAllBusy}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Coins className="w-3.5 h-3.5" />
+                  <span>Zero All Coins (0 CHOY)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetMode('all_balances')}
+                  disabled={resetAllBusy}
+                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Zero All Coins &amp; Cash</span>
+                </button>
+              </div>
+            </div>
+
+            {confirmResetMode && (
+              <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs font-bold text-rose-900 dark:text-rose-200">
+                  {confirmResetMode === 'all_balances'
+                    ? `Confirm resetting EVERY user's CHOY Coins AND Cash Wallet balance to 0 across all ${balanceSummary.totalUsers} account(s)?`
+                    : `Confirm resetting EVERY user's CHOY Coins balance to 0 across all ${balanceSummary.totalUsers} account(s)?`}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetMode(null)}
+                    disabled={resetAllBusy}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleResetAllUserCoins(confirmResetMode === 'all_balances')}
+                    disabled={resetAllBusy}
+                    className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-black inline-flex items-center gap-1.5"
+                  >
+                    {resetAllBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Confirm Zero Reset</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300">
+                  <tr>
+                    <th className="py-2.5 px-3 font-bold">Member</th>
+                    <th className="py-2.5 px-3 font-bold">Role</th>
+                    <th className="py-2.5 px-3 font-bold text-right">CHOY Coins</th>
+                    <th className="py-2.5 px-3 font-bold text-right">Cash Wallet</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {memberBalances.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-6 text-center text-slate-500 dark:text-slate-400">
+                        {loadingBalances ? 'Checking all user accounts...' : 'No registered accounts found yet. All new accounts start at 0 CHOY and ₱0.00.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    memberBalances.map((m) => (
+                      <tr key={m.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold text-slate-900 dark:text-white">{m.name}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">{m.phone}</div>
+                        </td>
+                        <td className="py-2.5 px-3 capitalize text-slate-600 dark:text-slate-300 font-semibold">
+                          {m.role}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono font-black tabular-nums ${
+                            m.choyWalletBalance > 0
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {m.choyWalletBalance.toLocaleString()} CHOY
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono font-black tabular-nums ${
+                            m.walletBalance > 0
+                              ? 'text-blue-600 dark:text-sky-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          ₱{m.walletBalance.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 

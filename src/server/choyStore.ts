@@ -74,6 +74,7 @@ export interface StoredUser {
   privateRealAvatarAssetId?: string;
   privacyConsentAccepted?: boolean;
   privacyConsentAt?: string;
+  readReceiptsEnabled?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -117,6 +118,12 @@ export interface StoredPost {
   createdAt: string;
 }
 
+export interface MessageReadReceipt {
+  userId: string;
+  userName: string;
+  seenAt: string;
+}
+
 export interface StoredMessage {
   id: string;
   senderId: string;
@@ -127,6 +134,7 @@ export interface StoredMessage {
   mediaType: 'text' | 'image' | 'video' | 'audio' | 'file';
   transcript?: string;
   reactions: string[];
+  seenBy?: MessageReadReceipt[];
   createdAt: string;
 }
 
@@ -439,6 +447,15 @@ export interface UserDtrEmployeeRecord {
   updatedAt: string;
 }
 
+export interface StoredLoanReminderPrefs {
+  enabled: boolean;
+  pushEnabled: boolean;
+  leadDays: number;
+  repeatIntervalHours: 6 | 12 | 24;
+  lastPushSentByLoan: Record<string, number>;
+  updatedAt?: string;
+}
+
 export interface StoredUserDashboard {
   userId: string;
   publicShowName: boolean;
@@ -457,10 +474,20 @@ export interface StoredUserDashboard {
   mediaFolders?: UserMediaFolderItem[];
   withdrawalPinHash?: string;
   hasWithdrawalPin?: boolean;
+  walletPinHash?: string;
+  hasWalletPin?: boolean;
+  walletPinLockEnabled?: boolean;
+  hasWalletBiometric?: boolean;
+  walletBiometricEnabled?: boolean;
+  walletBiometricCredentialId?: string;
+  walletBiometricPublicKeySpki?: string;
+  walletBiometricAlgorithm?: number;
+  walletBiometricDeviceLabel?: string;
+  walletBiometricEnrolledAt?: string;
+  bookmarkedPostIds?: string[];
   withdrawalRequests?: UserWithdrawalRequestItem[];
   dtrSubscription?: UserDtrSubscription;
   dtrEmployees?: UserDtrEmployeeRecord[];
-  lastDailyClaimAt?: string;
   rulesAcceptedAt?: string;
   acknowledgmentSignedName?: string;
   acknowledgmentSignedAt?: string;
@@ -476,6 +503,7 @@ export interface StoredUserDashboard {
   kycReviewedBy?: string;
   kycReviewedAt?: string;
   kycRejectionReason?: string;
+  loanReminderPrefs?: StoredLoanReminderPrefs;
   transactions: WalletTxItem[];
   updatedAt: string;
 }
@@ -1659,6 +1687,7 @@ export class ChoyStore {
 
   private memMarketplaceOrders: StoredMarketplaceOrder[] = [];
   private zeroStarterBalancesV1 = false;
+  private zeroAllUserCoinsV2 = false;
   private memSeeded = false;
   private persistInFlight: Promise<void> | null = null;
   private persistQueued = false;
@@ -1793,6 +1822,7 @@ export class ChoyStore {
         this.memAbandonedCarts = data.abandonedCarts as StoredAbandonedCart[];
       }
       if (data.zeroStarterBalancesV1 === true) this.zeroStarterBalancesV1 = true;
+      if (data.zeroAllUserCoinsV2 === true) this.zeroAllUserCoinsV2 = true;
       this.memSeeded = true;
       console.log(
         `[ChoyStore] Loaded persistent local store (${this.memUsers.length} users, ${this.memPosts.length} posts, ${this.memMessages.length} messages).`
@@ -1862,6 +1892,7 @@ export class ChoyStore {
           contactMessages: this.memContactMessages,
           abandonedCarts: this.memAbandonedCarts,
           zeroStarterBalancesV1: this.zeroStarterBalancesV1,
+          zeroAllUserCoinsV2: this.zeroAllUserCoinsV2,
         };
         const tmpPath = `${LOCAL_DATA_FILE}.tmp.${process.pid}`;
         await fs.promises.writeFile(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
@@ -1996,6 +2027,7 @@ export class ChoyStore {
               await this.ensurePostgresSessionKey(pool);
               await this.seedIfEmptyPostgres();
               await this.ensureZeroStarterBalancesPostgres(pool);
+              await this.ensureZeroAllUserCoinsPostgres(pool);
               this.usePostgres = true;
               this._storageStatus = 'postgres_connected';
               console.log(
@@ -2033,17 +2065,24 @@ export class ChoyStore {
     if (!loaded) {
       this.seedMemory();
       this.zeroStarterBalancesV1 = true;
+      this.zeroAllUserCoinsV2 = true;
       await this.persistMemory();
-    } else if (!this.zeroStarterBalancesV1) {
+    } else if (!this.zeroStarterBalancesV1 || !this.zeroAllUserCoinsV2) {
       this.memUserDashboards = this.memUserDashboards.map((dash) => this.stripPreseededBalances(dash));
+      for (const u of this.memUsers) {
+        if (!this.memUserDashboards.some((d) => d.userId === u.id)) {
+          this.memUserDashboards.push(this.normalizeUserDashboard(u.id, null));
+        }
+      }
       this.zeroStarterBalancesV1 = true;
+      this.zeroAllUserCoinsV2 = true;
       await this.persistMemory();
-      console.log('[ChoyStore] Reset pre-seeded user wallet & coin balances to 0 in local store.');
+      console.log('[ChoyStore] Reset all user coin & starter balances to 0 in local store (v2).');
     }
     console.log('[ChoyStore] Running with persistent local disk fallback (.choychat-data.json).');
   }
 
-  private stripPreseededBalances(dash: StoredUserDashboard): StoredUserDashboard {
+  private stripPreseededBalances(dash: StoredUserDashboard, includeCashWallet = true): StoredUserDashboard {
     const cleanedTxs = Array.isArray(dash.transactions)
       ? dash.transactions.filter((tx) => {
           const id = String(tx?.id || '').toLowerCase();
@@ -2051,15 +2090,21 @@ export class ChoyStore {
           return (
             !id.startsWith('tx_wallet_init_') &&
             !id.startsWith('tx_choy_init_') &&
+            !id.startsWith('tx_daily_') &&
             !note.includes('starter cash wallet') &&
             !note.includes('free choy') &&
-            !note.includes('daily reward')
+            !note.includes('free coin') &&
+            !note.includes('daily reward') &&
+            !note.includes('daily claim') &&
+            !note.includes('daily bonus') &&
+            !note.includes('daily free')
           );
         })
       : [];
+    const { ...rest } = dash;
     return {
-      ...dash,
-      walletBalance: 0,
+      ...rest,
+      walletBalance: includeCashWallet ? 0 : Math.max(0, Number(dash.walletBalance || 0)),
       choyWalletBalance: 0,
       transactions: cleanedTxs,
       updatedAt: new Date().toISOString(),
@@ -2077,7 +2122,7 @@ export class ChoyStore {
       for (const row of rows.rows) {
         const userId = String(row.user_id);
         const normalized = this.normalizeUserDashboard(userId, row.data as Partial<StoredUserDashboard>);
-        const zeroed = this.stripPreseededBalances(normalized);
+        const zeroed = this.stripPreseededBalances(normalized, true);
         await pool.query(
           'UPDATE app_user_dashboards SET data = $2::jsonb, updated_at = NOW() WHERE user_id = $1',
           [userId, JSON.stringify(zeroed)]
@@ -2097,6 +2142,37 @@ export class ChoyStore {
     }
   }
 
+  private async ensureZeroAllUserCoinsPostgres(pool: Pool): Promise<void> {
+    try {
+      const check = await pool.query('SELECT id FROM app_settings WHERE id = $1 LIMIT 1', [
+        'migration_zero_all_user_coins_v2',
+      ]);
+      if (check.rowCount && check.rowCount > 0) return;
+
+      const rows = await pool.query('SELECT user_id, data FROM app_user_dashboards');
+      for (const row of rows.rows) {
+        const userId = String(row.user_id);
+        const normalized = this.normalizeUserDashboard(userId, row.data as Partial<StoredUserDashboard>);
+        const zeroed = this.stripPreseededBalances(normalized, true);
+        await pool.query(
+          'UPDATE app_user_dashboards SET data = $2::jsonb, updated_at = NOW() WHERE user_id = $1',
+          [userId, JSON.stringify(zeroed)]
+        );
+      }
+
+      await pool.query(
+        'INSERT INTO app_settings (id, data) VALUES ($1, $2::jsonb) ON CONFLICT (id) DO NOTHING',
+        ['migration_zero_all_user_coins_v2', JSON.stringify({ done: true, appliedAt: new Date().toISOString() })]
+      );
+      console.log(`[ChoyStore] Zeroed all user coins & starter balances (v2) across ${rows.rows.length} PostgreSQL dashboard(s).`);
+    } catch (err) {
+      console.error(
+        '[ChoyStore] Zero all user coins (v2) migration warning:',
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
   private async createTables(): Promise<void> {
     if (!this.pool) return;
     await this.pool.query(`
@@ -2110,6 +2186,7 @@ export class ChoyStore {
         blocked_users JSONB NOT NULL DEFAULT '[]'::jsonb,
         avatar_url TEXT,
         newsfeed TEXT NOT NULL DEFAULT 'feed_a',
+        read_receipts_enabled BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
@@ -2117,6 +2194,7 @@ export class ChoyStore {
       ALTER TABLE app_users ADD COLUMN IF NOT EXISTS newsfeed TEXT NOT NULL DEFAULT 'feed_a';
       ALTER TABLE app_users ADD COLUMN IF NOT EXISTS encrypted_real_name TEXT;
       ALTER TABLE app_users ADD COLUMN IF NOT EXISTS private_kyc_meta JSONB NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE app_users ADD COLUMN IF NOT EXISTS read_receipts_enabled BOOLEAN NOT NULL DEFAULT TRUE;
       CREATE TABLE IF NOT EXISTS app_posts (
         id TEXT PRIMARY KEY,
         author_id TEXT NOT NULL,
@@ -2146,9 +2224,11 @@ export class ChoyStore {
         media_type TEXT NOT NULL DEFAULT 'text',
         transcript TEXT,
         reactions JSONB NOT NULL DEFAULT '[]'::jsonb,
+        seen_by JSONB NOT NULL DEFAULT '[]'::jsonb,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       ALTER TABLE app_messages ADD COLUMN IF NOT EXISTS transcript TEXT;
+      ALTER TABLE app_messages ADD COLUMN IF NOT EXISTS seen_by JSONB NOT NULL DEFAULT '[]'::jsonb;
       CREATE TABLE IF NOT EXISTS app_ledger (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -2889,6 +2969,25 @@ export class ChoyStore {
     return clean;
   }
 
+  public async updateReadReceiptsEnabled(userId: string, enabled: boolean): Promise<boolean> {
+    await this.ready();
+    const cleanEnabled = Boolean(enabled);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        'UPDATE app_users SET read_receipts_enabled = $1, updated_at = NOW() WHERE id = $2',
+        [cleanEnabled, userId]
+      );
+    } else {
+      const found = this.memUsers.find((u) => u.id === userId);
+      if (found) {
+        found.readReceiptsEnabled = cleanEnabled;
+        found.updatedAt = new Date().toISOString();
+        await this.persistMemory();
+      }
+    }
+    return cleanEnabled;
+  }
+
   // ---- POSTS ----
   private normalizePostRow(r: Record<string, unknown>): StoredPost {
     const rawLikes = Array.isArray(r.likes) ? r.likes : [];
@@ -3157,6 +3256,27 @@ export class ChoyStore {
   }
 
   // ---- MESSAGES ----
+  private normalizeMessageSeenBy(raw: unknown): MessageReadReceipt[] {
+    if (!Array.isArray(raw)) return [];
+    const seenIds = new Set<string>();
+    const list: MessageReadReceipt[] = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const userId = typeof obj.userId === 'string' ? obj.userId.trim() : '';
+      if (!userId || seenIds.has(userId)) continue;
+      const userName =
+        typeof obj.userName === 'string' && obj.userName.trim() ? obj.userName.trim() : 'Member';
+      const seenAt =
+        typeof obj.seenAt === 'string' && obj.seenAt.trim()
+          ? obj.seenAt.trim()
+          : new Date().toISOString();
+      seenIds.add(userId);
+      list.push({ userId, userName, seenAt });
+    }
+    return list;
+  }
+
   public async listMessages(): Promise<StoredMessage[]> {
     await this.ready();
     if (this.usePostgres && this.pool) {
@@ -3171,24 +3291,33 @@ export class ChoyStore {
         mediaType: r.media_type,
         transcript: r.transcript || undefined,
         reactions: Array.isArray(r.reactions) ? r.reactions : [],
+        seenBy: this.normalizeMessageSeenBy(r.seen_by),
         createdAt: new Date(r.created_at).toISOString(),
       }));
     }
-    return [...this.memMessages].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return [...this.memMessages]
+      .map((m) => ({
+        ...m,
+        seenBy: this.normalizeMessageSeenBy(m.seenBy),
+      }))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
-  public async createMessage(msg: Omit<StoredMessage, 'id' | 'createdAt' | 'reactions'>): Promise<StoredMessage> {
+  public async createMessage(
+    msg: Omit<StoredMessage, 'id' | 'createdAt' | 'reactions' | 'seenBy'>
+  ): Promise<StoredMessage> {
     await this.ready();
     const item: StoredMessage = {
       ...msg,
       id: 'm_' + crypto.randomUUID().slice(0, 12),
       reactions: [],
+      seenBy: [],
       createdAt: new Date().toISOString(),
     };
     if (this.usePostgres && this.pool) {
       await this.pool.query(
-        `INSERT INTO app_messages (id, sender_id, sender_name, room_id, text, media_url, media_type, transcript, reactions)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+        `INSERT INTO app_messages (id, sender_id, sender_name, room_id, text, media_url, media_type, transcript, reactions, seen_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb)`,
         [
           item.id,
           item.senderId,
@@ -3199,6 +3328,7 @@ export class ChoyStore {
           item.mediaType,
           item.transcript || null,
           JSON.stringify(item.reactions),
+          JSON.stringify(item.seenBy || []),
         ]
       );
     } else {
@@ -3206,6 +3336,110 @@ export class ChoyStore {
       await this.persistMemory();
     }
     return item;
+  }
+
+  public async markMessagesSeen(params: {
+    roomId: string;
+    roomType: 'dm' | 'group' | 'vip';
+    readerUserId: string;
+    readerUserName: string;
+  }): Promise<{ updatedCount: number; updatedIds: string[]; seenAt: string }> {
+    await this.ready();
+    const cleanRoomId = params.roomId.trim();
+    const readerUserId = params.readerUserId.trim();
+    const readerUserName = params.readerUserName.trim() || 'Member';
+    const seenAt = new Date().toISOString();
+
+    if (!cleanRoomId || !readerUserId) {
+      return { updatedCount: 0, updatedIds: [], seenAt };
+    }
+
+    const receiptEntry: MessageReadReceipt = {
+      userId: readerUserId,
+      userName: readerUserName,
+      seenAt,
+    };
+
+    if (this.usePostgres && this.pool) {
+      const receiptJson = JSON.stringify([receiptEntry]);
+      const matchJson = JSON.stringify([{ userId: readerUserId }]);
+
+      if (params.roomType === 'vip') {
+        const res = await this.pool.query(
+          `UPDATE app_messages
+           SET seen_by = (CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) || $1::jsonb
+           WHERE sender_id <> $2
+             AND sender_id <> 'system'
+             AND LOWER(TRIM(room_id)) = 'vip group'
+             AND NOT ((CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) @> $3::jsonb)
+           RETURNING id`,
+          [receiptJson, readerUserId, matchJson]
+        );
+        const updatedIds = res.rows.map((r) => String(r.id));
+        return { updatedCount: updatedIds.length, updatedIds, seenAt };
+      }
+
+      if (params.roomType === 'group') {
+        const res = await this.pool.query(
+          `UPDATE app_messages
+           SET seen_by = (CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) || $1::jsonb
+           WHERE sender_id <> $2
+             AND sender_id <> 'system'
+             AND TRIM(room_id) = $4
+             AND NOT ((CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) @> $3::jsonb)
+           RETURNING id`,
+          [receiptJson, readerUserId, matchJson, cleanRoomId]
+        );
+        const updatedIds = res.rows.map((r) => String(r.id));
+        return { updatedCount: updatedIds.length, updatedIds, seenAt };
+      }
+
+      // Direct message: messages sent BY cleanRoomId TO readerUserName
+      const res = await this.pool.query(
+        `UPDATE app_messages
+         SET seen_by = (CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) || $1::jsonb
+         WHERE sender_id <> $2
+           AND sender_id <> 'system'
+           AND LOWER(TRIM(sender_name)) = LOWER($4)
+           AND LOWER(TRIM(room_id)) = LOWER($5)
+           AND NOT ((CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) @> $3::jsonb)
+         RETURNING id`,
+        [receiptJson, readerUserId, matchJson, cleanRoomId, readerUserName]
+      );
+      const updatedIds = res.rows.map((r) => String(r.id));
+      return { updatedCount: updatedIds.length, updatedIds, seenAt };
+    }
+
+    const roomLower = cleanRoomId.toLowerCase();
+    const readerNameLower = readerUserName.toLowerCase();
+    const updatedIds: string[] = [];
+
+    for (const m of this.memMessages) {
+      if (m.senderId === readerUserId || m.senderId === 'system') continue;
+      const mRoomTrim = String(m.roomId || '').trim();
+      const mRoomLower = mRoomTrim.toLowerCase();
+      const mSenderLower = String(m.senderName || '').trim().toLowerCase();
+
+      const matchesRoom =
+        params.roomType === 'vip'
+          ? mRoomLower === 'vip group'
+          : params.roomType === 'group'
+          ? mRoomTrim === cleanRoomId
+          : mSenderLower === roomLower && mRoomLower === readerNameLower;
+
+      if (!matchesRoom) continue;
+
+      const currentSeen = this.normalizeMessageSeenBy(m.seenBy);
+      if (currentSeen.some((entry) => entry.userId === readerUserId)) continue;
+
+      m.seenBy = [...currentSeen, receiptEntry];
+      updatedIds.push(m.id);
+    }
+
+    if (updatedIds.length > 0) {
+      await this.persistMemory();
+    }
+    return { updatedCount: updatedIds.length, updatedIds, seenAt };
   }
 
   public async deleteMessage(messageId: string, userId: string, isAdminUser: boolean): Promise<boolean> {
@@ -5011,6 +5245,7 @@ export class ChoyStore {
       privateRealAvatarAssetId: typeof meta.privateRealAvatarAssetId === 'string' ? meta.privateRealAvatarAssetId : undefined,
       privacyConsentAccepted: Boolean(meta.privacyConsentAccepted),
       privacyConsentAt: typeof meta.privacyConsentAt === 'string' ? meta.privacyConsentAt : undefined,
+      readReceiptsEnabled: r.read_receipts_enabled !== false,
       createdAt: new Date(String(r.created_at)).toISOString(),
       updatedAt: new Date(String(r.updated_at)).toISOString(),
     };
@@ -5083,10 +5318,46 @@ export class ChoyStore {
           ? raw.withdrawalPinHash.trim()
           : undefined,
       hasWithdrawalPin: Boolean(raw?.withdrawalPinHash),
+      walletPinHash:
+        typeof raw?.walletPinHash === 'string' && raw.walletPinHash.trim()
+          ? raw.walletPinHash.trim()
+          : undefined,
+      hasWalletPin: Boolean(raw?.walletPinHash),
+      walletPinLockEnabled: raw?.walletPinLockEnabled !== false,
+      walletBiometricCredentialId:
+        typeof raw?.walletBiometricCredentialId === 'string' && raw.walletBiometricCredentialId.trim()
+          ? raw.walletBiometricCredentialId.trim().slice(0, 512)
+          : undefined,
+      walletBiometricPublicKeySpki:
+        typeof raw?.walletBiometricPublicKeySpki === 'string' && raw.walletBiometricPublicKeySpki.trim()
+          ? raw.walletBiometricPublicKeySpki.trim().slice(0, 2048)
+          : undefined,
+      walletBiometricAlgorithm:
+        raw?.walletBiometricAlgorithm === -7 || raw?.walletBiometricAlgorithm === -257
+          ? raw.walletBiometricAlgorithm
+          : undefined,
+      walletBiometricDeviceLabel:
+        typeof raw?.walletBiometricDeviceLabel === 'string' && raw.walletBiometricDeviceLabel.trim()
+          ? raw.walletBiometricDeviceLabel.trim().slice(0, 60)
+          : undefined,
+      walletBiometricEnrolledAt:
+        typeof raw?.walletBiometricEnrolledAt === 'string' ? raw.walletBiometricEnrolledAt : undefined,
+      hasWalletBiometric: Boolean(raw?.walletBiometricCredentialId && raw?.walletBiometricPublicKeySpki),
+      walletBiometricEnabled: Boolean(
+        raw?.walletBiometricEnabled && raw?.walletBiometricCredentialId && raw?.walletBiometricPublicKeySpki
+      ),
+      bookmarkedPostIds: Array.isArray(raw?.bookmarkedPostIds)
+        ? Array.from(
+            new Set(
+              raw.bookmarkedPostIds
+                .map((id) => (typeof id === 'string' ? id.trim().slice(0, 80) : ''))
+                .filter(Boolean)
+            )
+          ).slice(0, 200)
+        : [],
       withdrawalRequests: Array.isArray(raw?.withdrawalRequests) ? raw.withdrawalRequests.slice(0, 40) : [],
       dtrSubscription: raw?.dtrSubscription && typeof raw.dtrSubscription === 'object' ? raw.dtrSubscription : undefined,
       dtrEmployees: Array.isArray(raw?.dtrEmployees) ? raw.dtrEmployees.slice(0, 500) : [],
-      lastDailyClaimAt: typeof raw?.lastDailyClaimAt === 'string' ? raw.lastDailyClaimAt : undefined,
       rulesAcceptedAt: typeof raw?.rulesAcceptedAt === 'string' ? raw.rulesAcceptedAt : undefined,
       acknowledgmentSignedName:
         typeof raw?.acknowledgmentSignedName === 'string' ? raw.acknowledgmentSignedName : undefined,
@@ -5122,6 +5393,40 @@ export class ChoyStore {
         typeof raw?.kycRejectionReason === 'string' && raw.kycRejectionReason.trim()
           ? raw.kycRejectionReason.trim().slice(0, 260)
           : undefined,
+      loanReminderPrefs: (() => {
+        const rawPrefs = raw?.loanReminderPrefs;
+        if (!rawPrefs || typeof rawPrefs !== 'object') {
+          return {
+            enabled: false,
+            pushEnabled: true,
+            leadDays: 3,
+            repeatIntervalHours: 24 as const,
+            lastPushSentByLoan: {},
+          };
+        }
+        const rawLead = Number(rawPrefs.leadDays);
+        const leadDays = Number.isFinite(rawLead) ? Math.min(14, Math.max(1, Math.round(rawLead))) : 3;
+        const rawHours = Number(rawPrefs.repeatIntervalHours);
+        const repeatIntervalHours: 6 | 12 | 24 =
+          rawHours === 6 ? 6 : rawHours === 12 ? 12 : 24;
+        const cleanSentMap: Record<string, number> = {};
+        if (rawPrefs.lastPushSentByLoan && typeof rawPrefs.lastPushSentByLoan === 'object') {
+          for (const [k, v] of Object.entries(rawPrefs.lastPushSentByLoan)) {
+            const ts = Number(v);
+            if (typeof k === 'string' && k.trim() && Number.isFinite(ts) && ts > 0) {
+              cleanSentMap[k.trim().slice(0, 80)] = ts;
+            }
+          }
+        }
+        return {
+          enabled: Boolean(rawPrefs.enabled),
+          pushEnabled: rawPrefs.pushEnabled !== false,
+          leadDays,
+          repeatIntervalHours,
+          lastPushSentByLoan: cleanSentMap,
+          updatedAt: typeof rawPrefs.updatedAt === 'string' ? rawPrefs.updatedAt : undefined,
+        };
+      })(),
       transactions,
       updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : now,
     };
@@ -5219,6 +5524,66 @@ export class ChoyStore {
         .filter((d): d is StoredUserDashboard => Boolean(d));
     }
     return this.memUserDashboards.map((d) => this.normalizeUserDashboard(d.userId, d));
+  }
+
+  public async resetAllUserCoinsAndBalances(options?: {
+    includeCashWallet?: boolean;
+  }): Promise<{ affectedUsers: number; totalChoyCleared: number; totalWalletCleared: number }> {
+    await this.ready();
+    const includeCashWallet = options?.includeCashWallet !== false;
+    let affectedUsers = 0;
+    let totalChoyCleared = 0;
+    let totalWalletCleared = 0;
+
+    if (this.usePostgres && this.pool) {
+      const usersRes = await this.pool.query('SELECT id FROM app_users');
+      const dashRes = await this.pool.query('SELECT user_id, data FROM app_user_dashboards');
+      const dashMap = new Map<string, Partial<StoredUserDashboard>>();
+      for (const row of dashRes.rows) {
+        const uid = String(row.user_id || '').trim();
+        if (uid) dashMap.set(uid, (row.data || {}) as Partial<StoredUserDashboard>);
+      }
+      const allIds = new Set<string>([
+        ...usersRes.rows.map((r) => String(r.id || '').trim()).filter(Boolean),
+        ...dashMap.keys(),
+      ]);
+
+      for (const uid of allIds) {
+        const normalized = this.normalizeUserDashboard(uid, dashMap.get(uid) || null);
+        totalChoyCleared = Math.round((totalChoyCleared + normalized.choyWalletBalance) * 100) / 100;
+        if (includeCashWallet) {
+          totalWalletCleared = Math.round((totalWalletCleared + normalized.walletBalance) * 100) / 100;
+        }
+        const zeroed = this.stripPreseededBalances(normalized, includeCashWallet);
+        await this.pool.query(
+          `INSERT INTO app_user_dashboards (user_id, data, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+          [uid, JSON.stringify(zeroed)]
+        );
+        affectedUsers += 1;
+      }
+      return { affectedUsers, totalChoyCleared, totalWalletCleared };
+    }
+
+    const allIds = new Set<string>([
+      ...this.memUsers.map((u) => u.id),
+      ...this.memUserDashboards.map((d) => d.userId),
+    ]);
+    const nextDashboards: StoredUserDashboard[] = [];
+    for (const uid of allIds) {
+      const existing = this.memUserDashboards.find((d) => d.userId === uid) || null;
+      const normalized = this.normalizeUserDashboard(uid, existing);
+      totalChoyCleared = Math.round((totalChoyCleared + normalized.choyWalletBalance) * 100) / 100;
+      if (includeCashWallet) {
+        totalWalletCleared = Math.round((totalWalletCleared + normalized.walletBalance) * 100) / 100;
+      }
+      nextDashboards.push(this.stripPreseededBalances(normalized, includeCashWallet));
+      affectedUsers += 1;
+    }
+    this.memUserDashboards = nextDashboards;
+    await this.persistMemory();
+    return { affectedUsers, totalChoyCleared, totalWalletCleared };
   }
 
   public async listMarketplaceItems(): Promise<StoredMarketplaceItem[]> {

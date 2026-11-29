@@ -5,7 +5,7 @@ export type ThemeMode = 'dark' | 'light' | 'system';
 export type ResolvedTheme = 'dark' | 'light';
 export type FontScale = 'compact' | 'standard' | 'large';
 
-const STORAGE_THEME_KEY = 'choychat_theme_mode';
+const STORAGE_THEME_KEY = 'choychat_theme_mode_v2';
 const STORAGE_COLOR_THEME_KEY = 'choychat_color_theme_v1';
 const STORAGE_FONT_KEY = 'choychat_font_scale';
 const STORAGE_MOTION_KEY = 'choychat_reduced_motion';

@@ -55,7 +55,7 @@ registerRoute(
 );
 
 interface ChoyPushPayload {
-  kind?: 'message' | 'call' | 'call_ended';
+  kind?: 'message' | 'call' | 'call_ended' | 'loan_due';
   title?: string;
   body?: string;
   icon?: string;
@@ -65,6 +65,7 @@ interface ChoyPushPayload {
   roomId?: string;
   callId?: string;
   callerName?: string;
+  loanId?: string;
   url?: string;
 }
 
@@ -149,6 +150,40 @@ self.addEventListener('push', (event: PushEvent) => {
         return;
       }
 
+      if (kind === 'loan_due') {
+        const loanTag = payload.tag || `choy-loan-due-${payload.loanId || 'reminder'}`;
+        const loanUrl =
+          payload.url ||
+          (payload.loanId
+            ? `/?openLoan=history&loanId=${encodeURIComponent(payload.loanId)}`
+            : '/?openLoan=history');
+        const options: NotificationOptions & {
+          vibrate?: number[];
+          renotify?: boolean;
+          actions?: Array<{ action: string; title: string }>;
+        } = {
+          body: payload.body || 'You have an upcoming Choy Loan repayment due soon.',
+          icon: iconUrl,
+          badge: badgeUrl,
+          tag: loanTag,
+          renotify: true,
+          silent: false,
+          vibrate: [220, 120, 220],
+          data: {
+            kind: 'loan_due',
+            loanId: payload.loanId || '',
+            url: loanUrl,
+          },
+          actions: [{ action: 'open_loan', title: 'View & Pay Loan' }],
+        };
+
+        await self.registration.showNotification(
+          payload.title || 'Choy Loan Repayment Reminder',
+          options
+        );
+        return;
+      }
+
       // Standard background message notification (shows sender profile icon on home/lock screen)
       const msgTag = payload.tag || `choy-msg-${payload.roomId || 'chat'}`;
       const options: NotificationOptions & {
@@ -183,6 +218,7 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
     callId?: string;
     roomId?: string;
     callerName?: string;
+    loanId?: string;
     url?: string;
   };
   const clickedAction = event.action || 'open';
@@ -216,6 +252,11 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
             )}&room=${encodeURIComponent(data.roomId || 'VIP Group')}&action=${encodeURIComponent(
               clickedAction === 'answer' ? 'answer' : 'open'
             )}`
+          : data.kind === 'loan_due'
+          ? data.url ||
+            (data.loanId
+              ? `/?openLoan=history&loanId=${encodeURIComponent(data.loanId)}`
+              : '/?openLoan=history')
           : data.url || `/?openChat=${encodeURIComponent(data.roomId || 'VIP Group')}`;
 
       const windowClients = await self.clients.matchAll({
@@ -233,6 +274,7 @@ self.addEventListener('notificationclick', (event: NotificationEvent) => {
             callId: data.callId || '',
             roomId: data.roomId || 'VIP Group',
             callerName: data.callerName || '',
+            loanId: data.loanId || '',
           });
           return;
         }

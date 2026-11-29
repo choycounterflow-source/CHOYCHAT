@@ -8,6 +8,7 @@ import loanIconImg from '../assets/images/sidebar_icon_loan_1795937259226.jpg';
 
 export type SidebarIconId =
   | 'feed'
+  | 'saved'
   | 'messages'
   | 'groupchat'
   | 'marketplace'
@@ -72,6 +73,7 @@ interface StudioMaterial {
 
 const STUDIO_MATERIALS: Record<SidebarIconId, StudioMaterial> = {
   feed: { rim: '#60A5FA', accentLight: '#93C5FD', accentMid: '#2563EB', accentDark: '#1E3A8A', glow: '#3B82F6' },
+  saved: { rim: '#FBBF24', accentLight: '#FEF08A', accentMid: '#D97706', accentDark: '#78350F', glow: '#F59E0B' },
   messages: { rim: '#38BDF8', accentLight: '#7DD3FC', accentMid: '#0284C7', accentDark: '#0C4A6E', glow: '#38BDF8' },
   groupchat: { rim: '#818CF8', accentLight: '#C7D2FE', accentMid: '#4F46E5', accentDark: '#312E81', glow: '#6366F1' },
   marketplace: { rim: '#FB923C', accentLight: '#FED7AA', accentMid: '#EA580C', accentDark: '#9A3412', glow: '#F97316' },
@@ -136,6 +138,25 @@ function renderStudioSculpt(
           <rect x="22.5" y="16.8" width="5" height="2" rx="1" fill="#94A3B8" />
           <rect x="12.5" y="21.5" width="15" height="2" rx="1" fill="#94A3B8" />
           <rect x="12.5" y="25" width="10.5" height="2" rx="1" fill="#CBD5E1" />
+        </g>
+      );
+    case 'saved':
+      return (
+        <g filter={`url(#${ids.shadow})`}>
+          {/* Sculpted 3D metallic & gold bookmark ribbon */}
+          <path
+            d="M12 8.5h16a2.4 2.4 0 0 1 2.4 2.4v20.6l-10.4-6-10.4 6V10.9A2.4 2.4 0 0 1 12 8.5z"
+            fill={accent}
+            stroke={gold}
+            strokeWidth="1.1"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M15 11.5h10v11.6l-5-2.9-5 2.9V11.5z"
+            fill={ceramic}
+            opacity="0.92"
+          />
+          <circle cx="20" cy="15.4" r="2.2" fill={gold} stroke="#FEF08A" strokeWidth="0.7" />
         </g>
       );
     case 'messages':

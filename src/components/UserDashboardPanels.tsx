@@ -50,7 +50,13 @@ import {
   MapPin,
   Phone,
   Settings2,
+  Lock,
+  KeyRound,
 } from 'lucide-react';
+import { WalletPinLockGate } from './WalletPinLockGate';
+import { WalletBiometricSettingsCard } from './WalletBiometricSettingsCard';
+import { SavedPostsSection, type SavedFeedPostItem } from './SavedPostsSection';
+import type { WalletActionResponse } from '../utils/walletBiometrics';
 import {
   ResponsiveContainer,
   BarChart,
@@ -110,6 +116,14 @@ export interface UserDashboardData {
   coverPhotoUrl?: string;
   mediaFolders?: UserMediaFolder[];
   hasWithdrawalPin?: boolean;
+  hasWalletPin?: boolean;
+  walletPinLockEnabled?: boolean;
+  hasWalletBiometric?: boolean;
+  walletBiometricEnabled?: boolean;
+  walletBiometricCredentialId?: string;
+  walletBiometricDeviceLabel?: string;
+  walletBiometricEnrolledAt?: string;
+  bookmarkedPostIds?: string[];
   withdrawalRequests?: UserWithdrawalRequest[];
   walletBalance: number;
   choyWalletBalance: number;
@@ -124,7 +138,6 @@ export interface UserDashboardData {
   subscriptionPaymentLabel?: string;
   dtrSubscription?: Record<string, unknown>;
   dtrEmployees?: Array<Record<string, unknown>>;
-  lastDailyClaimAt?: string;
   rulesAcceptedAt?: string;
   acknowledgmentSignedName?: string;
   acknowledgmentSignedAt?: string;
@@ -160,6 +173,7 @@ export interface MarketplaceItem {
 
 export type UserDashboardTabId =
   | 'dashboard'
+  | 'saved'
   | 'profile'
   | 'user_created_name'
   | 'messages'
@@ -229,6 +243,16 @@ interface UserDashboardSectionProps {
   choyProgramsConfig?: ChoyProgramsConfig;
   onOpenAdminChoySetup?: (tab: AdminChoySetupTab) => void;
   authToken?: string | null;
+  posts?: SavedFeedPostItem[];
+  onToggleBookmarkPost?: (postId: string, mode?: 'toggle' | 'remove') => void;
+  onClearAllBookmarks?: () => void;
+  onTogglePostLike?: (postId: string) => void;
+  onSharePostById?: (postId: string) => void;
+  onZoomImage?: (url: string) => void;
+  isWalletUnlocked?: boolean;
+  onWalletUnlocked?: () => void;
+  onLockWallet?: () => void;
+  onWalletPinAction?: (payload: Record<string, unknown>) => Promise<WalletActionResponse>;
 }
 
 export function buildAdminProfileCopyText(
@@ -359,6 +383,16 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   choyProgramsConfig,
   onOpenAdminChoySetup,
   authToken,
+  posts = [],
+  onToggleBookmarkPost,
+  onClearAllBookmarks,
+  onTogglePostLike,
+  onSharePostById,
+  onZoomImage,
+  isWalletUnlocked = false,
+  onWalletUnlocked,
+  onLockWallet,
+  onWalletPinAction,
 }) => {
   const [nameInput, setNameInput] = useState(currentUser.name);
   const [nameSaving, setNameSaving] = useState(false);
@@ -374,6 +408,13 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   const [newWithdrawalPin, setNewWithdrawalPin] = useState('');
   const [confirmWithdrawalPin, setConfirmWithdrawalPin] = useState('');
   const [showChangeWithdrawPin, setShowChangeWithdrawPin] = useState(false);
+  const [showWalletLockPanel, setShowWalletLockPanel] = useState(false);
+  const [currWalletLockPin, setCurrWalletLockPin] = useState('');
+  const [nextWalletLockPin, setNextWalletLockPin] = useState('');
+  const [confirmWalletLockPin, setConfirmWalletLockPin] = useState('');
+  const [disableLockPin, setDisableLockPin] = useState('');
+  const [walletLockBusy, setWalletLockBusy] = useState(false);
+  const [walletLockMsg, setWalletLockMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [withdrawOtpToken, setWithdrawOtpToken] = useState<string | null>(null);
   const [withdrawOtpRequired, setWithdrawOtpRequired] = useState(false);
@@ -801,6 +842,23 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
     return null;
   }
 
+  // 1B. SAVED (BOOKMARKED NEWSFEED POSTS)
+  if (section === 'saved') {
+    return (
+      <SavedPostsSection
+        currentUserId={currentUser.id}
+        bookmarkedPostIds={Array.isArray(dashboard.bookmarkedPostIds) ? dashboard.bookmarkedPostIds : []}
+        posts={posts}
+        onToggleBookmark={(postId, mode) => onToggleBookmarkPost?.(postId, mode)}
+        onClearAllBookmarks={() => onClearAllBookmarks?.()}
+        onToggleLike={(postId) => onTogglePostLike?.(postId)}
+        onSharePost={(postId) => onSharePostById?.(postId)}
+        onZoomImage={(url) => onZoomImage?.(url)}
+        onOpenFeed={() => onNavigate('feed')}
+      />
+    );
+  }
+
   // 2. CREATED NAME (PUBLIC SHOW)
   if (section === 'user_created_name') {
     const handleSaveName = async (e: React.FormEvent) => {
@@ -1083,7 +1141,30 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
 
   // 4. WALLET (CASH / PHP WALLET)
   if (section === 'wallet') {
+    const walletLockEnabled = dashboard.walletPinLockEnabled !== false;
+    if (walletLockEnabled && !isWalletUnlocked) {
+      return (
+        <WalletPinLockGate
+          walletLabel="Wallet"
+          userName={currentUser.name}
+          hasWalletPin={Boolean(dashboard.hasWalletPin)}
+          hasWalletBiometric={Boolean(dashboard.hasWalletBiometric)}
+          walletBiometricEnabled={Boolean(dashboard.walletBiometricEnabled)}
+          walletBiometricCredentialId={dashboard.walletBiometricCredentialId}
+          walletBiometricDeviceLabel={dashboard.walletBiometricDeviceLabel}
+          onSubmitAction={async (payload) => {
+            if (onWalletPinAction) return onWalletPinAction(payload);
+            const ok = await onDashboardAction(payload);
+            return { ok };
+          }}
+          onUnlocked={() => onWalletUnlocked?.()}
+          onBack={() => onNavigate('feed')}
+        />
+      );
+    }
+
     const walletTxs = dashboard.transactions.filter((t) => t.walletType === 'wallet');
+    const walletBiometricActive = Boolean(dashboard.hasWalletBiometric && dashboard.walletBiometricEnabled);
     return (
       <div className="max-w-4xl mx-auto space-y-4">
         {renderSectionBackBar(
@@ -1093,15 +1174,240 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         )}
         {renderFeedbackBanner()}
 
-        <div className="bg-gradient-to-br from-emerald-600 to-teal-700 text-white rounded-2xl p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        {/* Wallet Security & Lock Strip */}
+        <div className="rounded-2xl bg-white dark:bg-[#0A1124] border border-slate-200 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#2563EB]/12 dark:bg-[#2563EB]/20 text-[#2563EB] dark:text-sky-300 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                Wallet Security: {walletLockEnabled ? 'PIN Lock Active' : 'Paused'}
+                {walletBiometricActive ? ' · Biometric Unlock On' : ''}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {walletBiometricActive
+                  ? `Unlock with ${dashboard.walletBiometricDeviceLabel || 'Fingerprint / Face ID'} or your Wallet PIN.`
+                  : walletLockEnabled
+                  ? 'PIN required whenever opening Wallet or Choy Wallet.'
+                  : 'Re-enable PIN Lock anytime to protect wallet access.'}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setShowWalletLockPanel((prev) => !prev);
+                setWalletLockMsg(null);
+              }}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-[#2563EB] text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 transition whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
+              <span>{showWalletLockPanel ? 'Close Security' : 'PIN & Biometrics'}</span>
+            </button>
+            {walletLockEnabled && (
+              <button
+                type="button"
+                onClick={() => onLockWallet?.()}
+                className="px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Lock Now</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Inline Wallet PIN Lock Settings Drawer */}
+        {showWalletLockPanel && (
+          <div className="rounded-2xl bg-white dark:bg-[#0A1124] border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                  Wallet Open PIN Lock Settings
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Update your 4–6 digit Wallet Lock PIN or manage lock-on-open protection.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={walletLockBusy}
+                onClick={async () => {
+                  setWalletLockMsg(null);
+                  const nextEnabled = !walletLockEnabled;
+                  if (!nextEnabled && dashboard.hasWalletPin && !disableLockPin.trim()) {
+                    setWalletLockMsg({
+                      type: 'err',
+                      text: 'Enter your current Wallet PIN below before pausing Wallet PIN Lock.',
+                    });
+                    return;
+                  }
+                  setWalletLockBusy(true);
+                  try {
+                    const res = onWalletPinAction
+                      ? await onWalletPinAction({
+                          action: 'toggle_wallet_pin_lock',
+                          enabled: nextEnabled,
+                          walletPin: disableLockPin.trim(),
+                        })
+                      : { ok: await onDashboardAction({ action: 'toggle_wallet_pin_lock', enabled: nextEnabled, walletPin: disableLockPin.trim() }) };
+                    if (res.ok) {
+                      setDisableLockPin('');
+                      setWalletLockMsg({
+                        type: 'ok',
+                        text: nextEnabled ? 'Wallet PIN Lock enabled.' : 'Wallet PIN Lock paused.',
+                      });
+                    } else {
+                      setWalletLockMsg({ type: 'err', text: res.error || 'Could not update Wallet PIN Lock.' });
+                    }
+                  } finally {
+                    setWalletLockBusy(false);
+                  }
+                }}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+                  walletLockEnabled
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-300'
+                    : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white'
+                }`}
+              >
+                {walletLockEnabled ? 'Pause PIN Lock' : 'Enable PIN Lock'}
+              </button>
+            </div>
+
+            {walletLockEnabled && dashboard.hasWalletPin && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={disableLockPin}
+                  onChange={(e) => setDisableLockPin(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="Current PIN (only needed to pause lock)"
+                  className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                {dashboard.hasWalletPin ? 'Change Wallet Lock PIN' : 'Set Wallet Lock PIN'}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {dashboard.hasWalletPin && (
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={currWalletLockPin}
+                    onChange={(e) => setCurrWalletLockPin(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="Current Wallet PIN"
+                    className="min-h-[38px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+                  />
+                )}
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={nextWalletLockPin}
+                  onChange={(e) => setNextWalletLockPin(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="New 4–6 digit PIN"
+                  className="min-h-[38px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={confirmWalletLockPin}
+                  onChange={(e) => setConfirmWalletLockPin(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="Confirm new PIN"
+                  className="min-h-[38px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={
+                  walletLockBusy ||
+                  nextWalletLockPin.length < 4 ||
+                  nextWalletLockPin !== confirmWalletLockPin ||
+                  (Boolean(dashboard.hasWalletPin) && currWalletLockPin.length < 4)
+                }
+                onClick={async () => {
+                  setWalletLockMsg(null);
+                  setWalletLockBusy(true);
+                  try {
+                    const payload = {
+                      action: 'set_wallet_pin',
+                      walletPin: nextWalletLockPin,
+                      currentWalletPin: currWalletLockPin,
+                    };
+                    const res = onWalletPinAction
+                      ? await onWalletPinAction(payload)
+                      : { ok: await onDashboardAction(payload) };
+                    if (res.ok) {
+                      setCurrWalletLockPin('');
+                      setNextWalletLockPin('');
+                      setConfirmWalletLockPin('');
+                      setWalletLockMsg({ type: 'ok', text: 'Wallet Lock PIN updated successfully.' });
+                    } else {
+                      setWalletLockMsg({ type: 'err', text: res.error || 'Failed to update Wallet PIN.' });
+                    }
+                  } finally {
+                    setWalletLockBusy(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold transition disabled:opacity-50"
+              >
+                {walletLockBusy ? 'Saving...' : 'Save Wallet PIN'}
+              </button>
+              {nextWalletLockPin && confirmWalletLockPin && nextWalletLockPin !== confirmWalletLockPin && (
+                <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-300">
+                  New PINs do not match.
+                </div>
+              )}
+            </div>
+
+            {walletLockMsg && (
+              <div
+                className={`rounded-xl px-3 py-2 text-xs font-semibold ${
+                  walletLockMsg.type === 'ok'
+                    ? 'bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-sky-200'
+                    : 'bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200'
+                }`}
+              >
+                {walletLockMsg.text}
+              </div>
+            )}
+
+            <WalletBiometricSettingsCard
+              compact
+              hasWalletPin={Boolean(dashboard.hasWalletPin)}
+              walletPinLockEnabled={walletLockEnabled}
+              hasWalletBiometric={Boolean(dashboard.hasWalletBiometric)}
+              walletBiometricEnabled={Boolean(dashboard.walletBiometricEnabled)}
+              walletBiometricDeviceLabel={dashboard.walletBiometricDeviceLabel}
+              walletBiometricEnrolledAt={dashboard.walletBiometricEnrolledAt}
+              userId={currentUser.id}
+              userName={currentUser.name}
+              onWalletSecurityAction={async (payload) => {
+                if (onWalletPinAction) return onWalletPinAction(payload);
+                const ok = await onDashboardAction(payload);
+                return { ok };
+              }}
+            />
+          </div>
+        )}
+
+        <div className="bg-gradient-to-br from-[#0F2454] via-[#1D4ED8] to-[#0EA5E9] text-white rounded-2xl p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-100">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-sky-100">
               Available Wallet Balance
             </div>
             <div className="text-3xl font-black font-mono tabular-nums mt-1">
               ₱{dashboard.walletBalance.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
-            <div className="text-xs text-emerald-100/90 mt-1">
+            <div className="text-xs text-sky-100/90 mt-1">
               Account: {currentUser.name} · {currentUser.phone}
             </div>
           </div>
@@ -1515,8 +1821,31 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
 
   // 5. CHOY WALLET (CHOY COINS & TOP-UP)
   if (section === 'choy_wallet') {
+    const walletLockEnabled = dashboard.walletPinLockEnabled !== false;
+    if (walletLockEnabled && !isWalletUnlocked) {
+      return (
+        <WalletPinLockGate
+          walletLabel="Choy Wallet"
+          userName={currentUser.name}
+          hasWalletPin={Boolean(dashboard.hasWalletPin)}
+          hasWalletBiometric={Boolean(dashboard.hasWalletBiometric)}
+          walletBiometricEnabled={Boolean(dashboard.walletBiometricEnabled)}
+          walletBiometricCredentialId={dashboard.walletBiometricCredentialId}
+          walletBiometricDeviceLabel={dashboard.walletBiometricDeviceLabel}
+          onSubmitAction={async (payload) => {
+            if (onWalletPinAction) return onWalletPinAction(payload);
+            const ok = await onDashboardAction(payload);
+            return { ok };
+          }}
+          onUnlocked={() => onWalletUnlocked?.()}
+          onBack={() => onNavigate('feed')}
+        />
+      );
+    }
+
     const choyTxs = dashboard.transactions.filter((t) => t.walletType === 'choy_wallet');
     const walletCfg = programsCfg.choyWallet;
+    const choyBiometricActive = Boolean(dashboard.hasWalletBiometric && dashboard.walletBiometricEnabled);
     return (
       <div className="max-w-4xl mx-auto space-y-4">
         {renderSectionBackBar(
@@ -1525,6 +1854,25 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
           <Coins className="w-5 h-5" />
         )}
         {renderFeedbackBanner()}
+
+        {walletLockEnabled && (
+          <div className="rounded-2xl bg-white dark:bg-[#0A1124] border border-slate-200 dark:border-slate-800 px-4 py-2.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <ShieldCheck className="w-4 h-4 text-[#2563EB] dark:text-sky-400 shrink-0" />
+              <span>
+                Protected by Wallet PIN Lock{choyBiometricActive ? ' · Biometric Unlock On' : ''}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onLockWallet?.()}
+              className="px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>Lock Wallet</span>
+            </button>
+          </div>
+        )}
 
         <div className="bg-gradient-to-br from-amber-400 via-amber-500 to-orange-500 text-slate-950 rounded-2xl p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>

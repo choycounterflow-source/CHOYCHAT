@@ -26,7 +26,9 @@ import {
   Receipt,
   RefreshCw,
   Save,
+  Send,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   TrendingDown,
   Upload,
@@ -44,11 +46,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { AnimatePresence, motion } from 'motion/react';
 import { jsPDF } from 'jspdf';
 import {
   cacheUserActiveLoanDueItems,
   computeLoanDueItem,
   describeDueCountdown,
+  ensureLoanWebPushSubscription,
   fireTestLoanBrowserNotification,
   getBrowserNotificationPermission,
   loadLoanReminderPrefs,
@@ -349,6 +353,9 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
   const [reminderPrefs, setReminderPrefs] = useState<LoanDueReminderPrefs>(() =>
     loadLoanReminderPrefs(currentUser.id)
   );
+  const [pushSubscriptionCount, setPushSubscriptionCount] = useState<number>(0);
+  const [savingReminderPrefs, setSavingReminderPrefs] = useState<boolean>(false);
+  const [sendingTestPush, setSendingTestPush] = useState<boolean>(false);
   const [payAmount, setPayAmount] = useState<string>('');
   const [payMethod, setPayMethod] = useState<string>('GCash');
   const [payRef, setPayRef] = useState<string>('');
@@ -395,6 +402,32 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
       if (Array.isArray(data.myPayments)) setMyPayments(data.myPayments);
       if (Array.isArray(data.applications)) setAllApplications(data.applications);
       if (Array.isArray(data.payments)) setAllPayments(data.payments);
+      if (typeof data.pushSubscriptionCount === 'number') {
+        setPushSubscriptionCount(data.pushSubscriptionCount);
+      }
+      if (data.reminderPrefs && typeof data.reminderPrefs === 'object') {
+        const localCurrent = loadLoanReminderPrefs(currentUser.id);
+        const serverPrefs = data.reminderPrefs as Partial<LoanDueReminderPrefs>;
+        const merged: LoanDueReminderPrefs = {
+          enabled: Boolean(serverPrefs.enabled),
+          pushEnabled: serverPrefs.pushEnabled !== false,
+          leadDays:
+            Number.isFinite(Number(serverPrefs.leadDays)) &&
+            Number(serverPrefs.leadDays) >= 1 &&
+            Number(serverPrefs.leadDays) <= 14
+              ? Math.round(Number(serverPrefs.leadDays))
+              : localCurrent.leadDays,
+          repeatIntervalHours:
+            serverPrefs.repeatIntervalHours === 6 ||
+            serverPrefs.repeatIntervalHours === 12 ||
+            serverPrefs.repeatIntervalHours === 24
+              ? serverPrefs.repeatIntervalHours
+              : localCurrent.repeatIntervalHours,
+          lastNotifiedByLoan: localCurrent.lastNotifiedByLoan,
+        };
+        setReminderPrefs(merged);
+        saveLoanReminderPrefs(currentUser.id, merged);
+      }
       if (nextCfg.bankOptions.length > 0 && !nextCfg.bankOptions.includes(receivingBankName)) {
         setReceivingBankName(nextCfg.bankOptions[0]);
       }
@@ -406,7 +439,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [isAdmin, activeMode, authHeaders, receivingBankName, accountType]);
+  }, [isAdmin, activeMode, authHeaders, currentUser.id, receivingBankName, accountType]);
 
   useEffect(() => {
     void loadLoanData();
@@ -600,66 +633,152 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
     };
   }, [loading, reminderPrefs.enabled, reminderPrefs.repeatIntervalHours, notifPermission, currentUser.id, activeLoanDueItems, onViewChange]);
 
+  const syncReminderPrefsToServer = useCallback(
+    async (next: LoanDueReminderPrefs) => {
+      try {
+        const res = await fetch('/api/choy/loan/reminder-settings', {
+          method: 'PUT',
+          credentials: 'include',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            enabled: next.enabled,
+            pushEnabled: next.pushEnabled,
+            leadDays: next.leadDays,
+            repeatIntervalHours: next.repeatIntervalHours,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          if (typeof data.pushSubscriptionCount === 'number') {
+            setPushSubscriptionCount(data.pushSubscriptionCount);
+          }
+          return {
+            ok: true,
+            pushSubscriptionCount: Number(data.pushSubscriptionCount || 0),
+            sentNowCount: Number(data.sentNowCount || 0),
+          };
+        }
+        return { ok: false, pushSubscriptionCount: 0, sentNowCount: 0 };
+      } catch {
+        return { ok: false, pushSubscriptionCount: 0, sentNowCount: 0 };
+      }
+    },
+    [authHeaders]
+  );
+
   const handleToggleLoanReminders = async () => {
+    if (savingReminderPrefs) return;
     setNotice(null);
+
     if (reminderPrefs.enabled) {
-      const next: LoanDueReminderPrefs = { ...reminderPrefs, enabled: false };
+      setSavingReminderPrefs(true);
+      try {
+        const next: LoanDueReminderPrefs = { ...reminderPrefs, enabled: false };
+        setReminderPrefs(next);
+        saveLoanReminderPrefs(currentUser.id, next);
+        await syncReminderPrefsToServer(next);
+        setNotice({ type: 'success', text: 'Automated loan due push reminders paused.' });
+      } finally {
+        setSavingReminderPrefs(false);
+      }
+      return;
+    }
+
+    setSavingReminderPrefs(true);
+    try {
+      const perm = await requestBrowserNotificationPermission();
+      setNotifPermission(perm);
+
+      if (perm === 'unsupported') {
+        setNotice({
+          type: 'error',
+          text: 'This browser does not support push notifications. In-app due date banners remain active here.',
+        });
+        return;
+      }
+      if (perm !== 'granted') {
+        setNotice({
+          type: 'error',
+          text: 'Notifications are blocked in your browser settings. Allow notifications for this site to enable automated due reminders.',
+        });
+        return;
+      }
+
+      const subResult = await ensureLoanWebPushSubscription(authToken);
+      const next: LoanDueReminderPrefs = {
+        ...reminderPrefs,
+        enabled: true,
+        pushEnabled: true,
+        leadDays: reminderPrefs.leadDays || 3,
+      };
       setReminderPrefs(next);
       saveLoanReminderPrefs(currentUser.id, next);
-      setNotice({ type: 'success', text: 'Recurring 3-day loan due browser alerts paused.' });
-      return;
-    }
 
-    const perm = await requestBrowserNotificationPermission();
-    setNotifPermission(perm);
+      const serverSync = await syncReminderPrefsToServer(next);
+      const activePushDevices = serverSync.pushSubscriptionCount || (subResult.subscribed ? 1 : 0);
+      if (activePushDevices > 0) {
+        setPushSubscriptionCount(activePushDevices);
+      }
 
-    if (perm === 'unsupported') {
-      setNotice({
-        type: 'error',
-        text: 'This browser does not support desktop notifications. In-app 3-day due banners will still appear here.',
-      });
-      return;
-    }
-    if (perm !== 'granted') {
-      setNotice({
-        type: 'error',
-        text: 'Browser notifications were blocked. Enable notifications for this site in your browser settings to receive 3-day alerts.',
-      });
-      return;
-    }
+      // Run an immediate local check if server did not already dispatch a background push
+      let localNotifiedCount = 0;
+      if (serverSync.sentNowCount === 0) {
+        const { notifiedLoanIds, updatedPrefs } = runRecurringLoanDueCheck(
+          currentUser.id,
+          activeLoanDueItems,
+          next,
+          (loanId) => {
+            setHistoryFilterLoanId(loanId);
+            switchMode('history');
+          }
+        );
+        localNotifiedCount = notifiedLoanIds.length;
+        if (notifiedLoanIds.length > 0) {
+          setReminderPrefs(updatedPrefs);
+        }
+      }
 
+      const totalSent = serverSync.sentNowCount + localNotifiedCount;
+      const dayText = `${next.leadDays} day${next.leadDays === 1 ? '' : 's'}`;
+      if (activePushDevices > 0) {
+        setNotice({
+          type: 'success',
+          text:
+            totalSent > 0
+              ? `Automated push reminders enabled (${dayText} before due) and ${totalSent} urgent alert(s) dispatched!`
+              : `Automated push reminders enabled! You will receive background push alerts ${dayText} before any upcoming due date.`,
+        });
+      } else {
+        setNotice({
+          type: 'success',
+          text:
+            totalSent > 0
+              ? `Browser due reminders enabled (${dayText} before due) and ${totalSent} urgent alert(s) sent!`
+              : `Loan due reminders enabled (${dayText} before due). Background push will activate automatically when opened as an installed app.`,
+        });
+      }
+    } finally {
+      setSavingReminderPrefs(false);
+    }
+  };
+
+  const handleChangeReminderLeadDays = async (days: number) => {
+    const safeDays = Math.min(14, Math.max(1, Math.round(days || 3)));
     const next: LoanDueReminderPrefs = {
       ...reminderPrefs,
-      enabled: true,
-      leadDays: 3,
+      leadDays: safeDays,
     };
     setReminderPrefs(next);
     saveLoanReminderPrefs(currentUser.id, next);
-
-    // Run an immediate check in case a loan is already within 3 days of its due date
-    const { notifiedLoanIds, updatedPrefs } = runRecurringLoanDueCheck(
-      currentUser.id,
-      activeLoanDueItems,
-      next,
-      (loanId) => {
-        setHistoryFilterLoanId(loanId);
-        switchMode('history');
-      }
-    );
-    if (notifiedLoanIds.length > 0) {
-      setReminderPrefs(updatedPrefs);
+    setSavingReminderPrefs(true);
+    try {
+      await syncReminderPrefsToServer(next);
+    } finally {
+      setSavingReminderPrefs(false);
     }
-
-    setNotice({
-      type: 'success',
-      text:
-        notifiedLoanIds.length > 0
-          ? `3-day loan due alerts enabled and ${notifiedLoanIds.length} urgent reminder(s) sent!`
-          : '3-day recurring loan due alerts enabled! You will be alerted automatically 3 days before any repayment is due.',
-    });
   };
 
-  const handleChangeReminderCadence = (hours: number) => {
+  const handleChangeReminderCadence = async (hours: number) => {
     const safeHours = hours === 6 || hours === 12 || hours === 24 ? hours : 24;
     const next: LoanDueReminderPrefs = {
       ...reminderPrefs,
@@ -667,38 +786,83 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
     };
     setReminderPrefs(next);
     saveLoanReminderPrefs(currentUser.id, next);
+    setSavingReminderPrefs(true);
+    try {
+      await syncReminderPrefsToServer(next);
+    } finally {
+      setSavingReminderPrefs(false);
+    }
   };
 
   const handleSendTestLoanAlert = async () => {
+    if (sendingTestPush) return;
     setNotice(null);
-    let perm = getBrowserNotificationPermission();
-    if (perm === 'default') {
-      perm = await requestBrowserNotificationPermission();
-    }
-    setNotifPermission(perm);
-    if (perm !== 'granted') {
-      setNotice({
-        type: 'error',
-        text:
-          perm === 'unsupported'
-            ? 'Your browser does not support the Notification API.'
-            : 'Allow browser notifications first to send a test alert.',
+    setSendingTestPush(true);
+    try {
+      let perm = getBrowserNotificationPermission();
+      if (perm === 'default') {
+        perm = await requestBrowserNotificationPermission();
+      }
+      setNotifPermission(perm);
+      if (perm !== 'granted') {
+        setNotice({
+          type: 'error',
+          text:
+            perm === 'unsupported'
+              ? 'Your browser does not support notifications.'
+              : 'Allow browser notifications first to send a test push.',
+        });
+        return;
+      }
+
+      // Ensure push subscription is registered, then dispatch real server Web Push
+      await ensureLoanWebPushSubscription(authToken);
+      const res = await fetch('/api/choy/loan/reminder-test-push', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHeaders(),
       });
-      return;
-    }
-    const ok = fireTestLoanBrowserNotification(activeLoanDueItems[0], () => {
-      switchMode('history');
-    });
-    if (ok) {
-      setNotice({
-        type: 'success',
-        text: 'Test browser notification sent! Recurring alerts will follow this format 3 days before due date.',
-      });
-    } else {
-      setNotice({
-        type: 'error',
-        text: 'Could not display browser notification. Check your device Do Not Disturb or site settings.',
-      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 429) {
+        setNotice({ type: 'error', text: data.error || 'Please wait a few seconds before testing again.' });
+        return;
+      }
+      if (res.ok && typeof data.subscriptionCount === 'number') {
+        setPushSubscriptionCount(data.subscriptionCount);
+      }
+      if (res.ok && Number(data.deliveredCount || 0) > 0) {
+        setNotice({
+          type: 'success',
+          text: `Test push notification delivered to ${data.deliveredCount} subscribed device${
+            Number(data.deliveredCount) === 1 ? '' : 's'
+          }!`,
+        });
+        return;
+      }
+
+      // Graceful local browser notification fallback when SW PushManager is unavailable in preview
+      const ok = fireTestLoanBrowserNotification(
+        activeLoanDueItems[0],
+        () => {
+          switchMode('history');
+        },
+        reminderPrefs.leadDays
+      );
+      if (ok) {
+        setNotice({
+          type: 'success',
+          text: `Test browser notification sent! Alerts will fire ${reminderPrefs.leadDays} day${
+            reminderPrefs.leadDays === 1 ? '' : 's'
+          } before your due date.`,
+        });
+      } else {
+        setNotice({
+          type: 'error',
+          text: 'Could not display notification. Check your device Do Not Disturb or site permissions.',
+        });
+      }
+    } finally {
+      setSendingTestPush(false);
     }
   };
 
@@ -1139,7 +1303,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
       doc.text('Official Loan Payment History & Balance Receipt', marginX, 22);
       doc.setFontSize(8);
       doc.text(
-        `Standard Terms: ${config.interestRatePer5DaysPercent || 2}% interest every 5 days (30-60 days; ${config.extendedRatePer5DaysPercent || 3}%/5 days past 30 days)`,
+        `Repayment Statement · ${myApplications.length} Loan Record${myApplications.length === 1 ? '' : 's'}`,
         marginX,
         28
       );
@@ -1368,7 +1532,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
           doc.setFontSize(6.4);
           doc.setTextColor(100, 116, 139);
           doc.text(
-            `${loan.interestRatePer5DaysPercent}% / 5d (${loan.termDays}d)`,
+            `${loan.termDays} days`,
             marginX + 101,
             y + 8.6,
             { align: 'right' }
@@ -1859,205 +2023,254 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
         </div>
       )}
 
-      {/* Recurring 3-Day Loan Repayment Due Notification Center */}
-      {!loading && activeMode !== 'admin' && (
-        <div className={`rounded-2xl border ${theme.cardBorder} ${theme.cardBg} p-4 sm:p-5 shadow-sm space-y-3.5`}>
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <div
-                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                  reminderPrefs.enabled && notifPermission === 'granted'
-                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                    : urgentDueLoans.length > 0
-                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                    : 'bg-slate-500/10 text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                {reminderPrefs.enabled && notifPermission === 'granted' ? (
-                  <BellRing className="w-5 h-5" />
-                ) : notifPermission === 'denied' ? (
-                  <BellOff className="w-5 h-5" />
-                ) : (
-                  <Bell className="w-5 h-5" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <h2 className={`text-sm sm:text-base font-black ${theme.textMain}`}>
-                  Repayment Due Reminders (3 Days Before Due)
-                </h2>
-                <div className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs mt-0.5 ${theme.textMuted}`}>
-                  <span>
-                    Browser Alerts:{' '}
-                    <strong
-                      className={
-                        reminderPrefs.enabled && notifPermission === 'granted'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : notifPermission === 'denied'
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : theme.textMain
-                      }
-                    >
-                      {notifPermission === 'unsupported'
-                        ? 'Unsupported Browser'
-                        : notifPermission === 'denied'
-                        ? 'Blocked in Browser'
-                        : reminderPrefs.enabled && notifPermission === 'granted'
-                        ? 'Active'
-                        : 'Off'}
-                    </strong>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    Repeat:{' '}
-                    <strong className={theme.textMain}>
-                      {reminderPrefs.repeatIntervalHours === 24
-                        ? 'Daily'
-                        : `Every ${reminderPrefs.repeatIntervalHours}h`}
-                    </strong>
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">
-                    Monitoring {activeLoanDueItems.length} active loan{activeLoanDueItems.length === 1 ? '' : 's'}
-                  </span>
+      {/* Automated Push Notification Loan Due Reminder Settings */}
+      {!loading && activeMode !== 'admin' && (() => {
+        const isRemindersActive = reminderPrefs.enabled && notifPermission === 'granted';
+        const isPushConnected = isRemindersActive && pushSubscriptionCount > 0;
+        return (
+          <div className={`rounded-2xl border ${theme.cardBorder} ${theme.cardBg} p-4 sm:p-5 shadow-sm space-y-3.5`}>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                    isRemindersActive
+                      ? 'bg-blue-600/15 text-blue-600 dark:bg-sky-500/20 dark:text-sky-400'
+                      : urgentDueLoans.length > 0
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      : 'bg-slate-500/10 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {isRemindersActive ? (
+                    <BellRing className="w-5 h-5" />
+                  ) : notifPermission === 'denied' ? (
+                    <BellOff className="w-5 h-5" />
+                  ) : (
+                    <Bell className="w-5 h-5" />
+                  )}
                 </div>
+                <div className="min-w-0">
+                  <h2 className={`text-sm sm:text-base font-black ${theme.textMain}`}>
+                    Automated Due Date Push Reminders
+                  </h2>
+                  <div className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs mt-0.5 ${theme.textMuted}`}>
+                    <span className="inline-flex items-center gap-1">
+                      <Smartphone className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                      Status:{' '}
+                      <strong
+                        className={
+                          isRemindersActive
+                            ? 'text-blue-600 dark:text-sky-400'
+                            : notifPermission === 'denied'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : theme.textMain
+                        }
+                      >
+                        {notifPermission === 'unsupported'
+                          ? 'Unsupported Browser'
+                          : notifPermission === 'denied'
+                          ? 'Blocked in Browser'
+                          : isPushConnected
+                          ? `Push Active (${pushSubscriptionCount} device${pushSubscriptionCount === 1 ? '' : 's'})`
+                          : isRemindersActive
+                          ? 'Browser Alerts Active'
+                          : 'Paused'}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">
+                      Notify{' '}
+                      <strong className={theme.textMain}>
+                        {reminderPrefs.leadDays}d before due
+                      </strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Repeat:{' '}
+                      <strong className={theme.textMain}>
+                        {reminderPrefs.repeatIntervalHours === 24
+                          ? 'Daily'
+                          : `Every ${reminderPrefs.repeatIntervalHours}h`}
+                      </strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="tabular-nums">
+                      Monitoring {activeLoanDueItems.length} active loan{activeLoanDueItems.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Settings Switch Toggle */}
+              <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0">
+                <span className={`text-xs font-bold ${theme.textMain}`}>
+                  {isRemindersActive ? 'Push Reminders On' : 'Push Reminders Off'}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isRemindersActive}
+                  aria-label="Toggle automated loan due date push notifications"
+                  disabled={notifPermission === 'unsupported' || savingReminderPrefs}
+                  onClick={() => void handleToggleLoanReminders()}
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500/40 disabled:opacity-50 ${
+                    isRemindersActive
+                      ? 'bg-blue-600 border-blue-500'
+                      : 'bg-slate-300 dark:bg-slate-700 border-slate-400/40 dark:border-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-flex h-5 w-5 items-center justify-center rounded-full bg-white shadow-sm transition-transform ${
+                      isRemindersActive ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  >
+                    {savingReminderPrefs && (
+                      <Loader2 className="w-3 h-3 animate-spin text-blue-600" />
+                    )}
+                  </span>
+                </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                aria-label="Reminder recurrence interval"
-                value={reminderPrefs.repeatIntervalHours}
-                onChange={(e) => handleChangeReminderCadence(Number(e.target.value))}
-                className={`px-3 py-2 rounded-xl border ${theme.cardBorder} bg-white/80 dark:bg-emerald-950/80 ${theme.textMain} text-xs font-bold whitespace-nowrap`}
-              >
-                <option value={24}>Repeat Daily (24h)</option>
-                <option value={12}>Repeat Every 12h</option>
-                <option value={6}>Repeat Every 6h</option>
-              </select>
+            {/* Reminder Schedule Configuration Bar */}
+            <div className={`flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t ${theme.cardBorder}`}>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                  <span className={theme.textMuted}>Notify:</span>
+                  <select
+                    aria-label="Notify days before loan due date"
+                    value={reminderPrefs.leadDays}
+                    disabled={savingReminderPrefs}
+                    onChange={(e) => void handleChangeReminderLeadDays(Number(e.target.value))}
+                    className={`px-2.5 py-1.5 rounded-xl border ${theme.cardBorder} bg-white/85 dark:bg-slate-900/80 ${theme.textMain} text-xs font-bold whitespace-nowrap`}
+                  >
+                    <option value={1}>1 day before due</option>
+                    <option value={3}>3 days before due</option>
+                    <option value={5}>5 days before due</option>
+                    <option value={7}>7 days before due</option>
+                  </select>
+                </label>
+
+                <label className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                  <span className={theme.textMuted}>Frequency:</span>
+                  <select
+                    aria-label="Reminder recurrence interval"
+                    value={reminderPrefs.repeatIntervalHours}
+                    disabled={savingReminderPrefs}
+                    onChange={(e) => void handleChangeReminderCadence(Number(e.target.value))}
+                    className={`px-2.5 py-1.5 rounded-xl border ${theme.cardBorder} bg-white/85 dark:bg-slate-900/80 ${theme.textMain} text-xs font-bold whitespace-nowrap`}
+                  >
+                    <option value={24}>Daily (24h)</option>
+                    <option value={12}>Every 12h</option>
+                    <option value={6}>Every 6h</option>
+                  </select>
+                </label>
+              </div>
 
               <button
                 type="button"
                 onClick={() => void handleSendTestLoanAlert()}
-                disabled={notifPermission === 'unsupported'}
-                className={`px-3 py-2 rounded-xl border ${theme.cardBorder} ${theme.textMain} hover:bg-emerald-500/10 disabled:opacity-50 text-xs font-bold whitespace-nowrap shrink-0 transition`}
+                disabled={notifPermission === 'unsupported' || sendingTestPush}
+                className={`px-3 py-1.5 rounded-xl border ${theme.cardBorder} ${theme.textMain} hover:bg-blue-600/10 hover:border-blue-500/40 disabled:opacity-50 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition`}
               >
-                Test Alert
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleToggleLoanReminders()}
-                disabled={notifPermission === 'unsupported'}
-                className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0 transition disabled:opacity-50 ${
-                  reminderPrefs.enabled && notifPermission === 'granted'
-                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                }`}
-              >
-                {reminderPrefs.enabled && notifPermission === 'granted' ? (
-                  <>
-                    <BellRing className="w-3.5 h-3.5" />
-                    Alerts Active
-                  </>
+                {sendingTestPush ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600 dark:text-sky-400" />
                 ) : (
-                  <>
-                    <Bell className="w-3.5 h-3.5" />
-                    Enable 3-Day Alerts
-                  </>
+                  <Send className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400" />
                 )}
+                Send Test Push
               </button>
             </div>
-          </div>
 
-          {/* Urgent Loans Within 3-Day Pre-Due Window or Overdue */}
-          {urgentDueLoans.length > 0 && (
-            <div className="space-y-2 pt-1">
-              {urgentDueLoans.map((item) => {
-                const loanObj = myApplications.find((a) => a.id === item.loanId);
-                const isOverdue = item.urgency === 'overdue';
-                const dueLabel = new Date(item.dueDateIso).toLocaleDateString('en-PH', {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                });
-                return (
-                  <div
-                    key={item.loanId}
-                    className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                      isOverdue
-                        ? 'bg-rose-500/10 border-rose-500/35'
-                        : 'bg-amber-500/10 border-amber-500/35'
-                    }`}
-                  >
-                    <div className="flex items-start gap-2.5 text-xs">
-                      <CalendarClock
-                        className={`w-4 h-4 shrink-0 mt-0.5 ${
-                          isOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'
-                        }`}
-                      />
-                      <div>
-                        <div className={`font-black ${theme.textMain}`}>
-                          Loan #{item.loanCode} ·{' '}
-                          <span className={isOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-amber-700 dark:text-amber-300'}>
-                            {describeDueCountdown(item.daysUntilDue)}
-                          </span>
-                        </div>
-                        <div className={`text-[11px] mt-0.5 tabular-nums ${theme.textMuted}`}>
-                          Remaining Balance: <strong className={theme.textMain}>{formatPhp(item.remainingBalance)}</strong> ·
-                          Interest Left: <strong className={theme.textMain}>{formatPhp(item.remainingInterest)}</strong> ·
-                          Due {dueLabel}
+            {/* Urgent Loans Within Configured Pre-Due Window or Overdue */}
+            {urgentDueLoans.length > 0 && (
+              <div className="space-y-2 pt-1">
+                {urgentDueLoans.map((item) => {
+                  const loanObj = myApplications.find((a) => a.id === item.loanId);
+                  const isOverdue = item.urgency === 'overdue';
+                  const dueLabel = new Date(item.dueDateIso).toLocaleDateString('en-PH', {
+                    month: 'short',
+                    day: 'numeric',
+                    year: 'numeric',
+                  });
+                  return (
+                    <div
+                      key={item.loanId}
+                      className={`rounded-xl border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        isOverdue
+                          ? 'bg-rose-500/10 border-rose-500/35'
+                          : 'bg-amber-500/10 border-amber-500/35'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2.5 text-xs">
+                        <CalendarClock
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${
+                            isOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        />
+                        <div>
+                          <div className={`font-black ${theme.textMain}`}>
+                            Loan #{item.loanCode} ·{' '}
+                            <span className={isOverdue ? 'text-rose-600 dark:text-rose-400' : 'text-amber-700 dark:text-amber-300'}>
+                              {describeDueCountdown(item.daysUntilDue)}
+                            </span>
+                          </div>
+                          <div className={`text-[11px] mt-0.5 tabular-nums ${theme.textMuted}`}>
+                            Remaining Balance: <strong className={theme.textMain}>{formatPhp(item.remainingBalance)}</strong> ·
+                            Interest Left: <strong className={theme.textMain}>{formatPhp(item.remainingInterest)}</strong> ·
+                            Due {dueLabel}
+                          </div>
                         </div>
                       </div>
+
+                      {loanObj && (
+                        <button
+                          type="button"
+                          onClick={() => openRecordPaymentModal(loanObj)}
+                          className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-center shadow-sm"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          Pay Now
+                        </button>
+                      )}
                     </div>
+                  );
+                })}
+              </div>
+            )}
 
-                    {loanObj && (
-                      <button
-                        type="button"
-                        onClick={() => openRecordPaymentModal(loanObj)}
-                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 self-start sm:self-center shadow-sm"
-                      >
-                        <CreditCard className="w-3.5 h-3.5" />
-                        Pay Now
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Scheduled Next Reminder Info when active loans are > 3 days away */}
-          {urgentDueLoans.length === 0 && nextUpcomingLoan && (
-            <div className={`text-xs flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 border-t border-emerald-500/15 ${theme.textMuted}`}>
-              <CalendarClock className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span>
-                Next automatic reminder starts{' '}
-                <strong className={theme.textMain}>
-                  {new Date(nextUpcomingLoan.reminderStartIso).toLocaleDateString('en-PH', {
+            {/* Scheduled Next Reminder Info when active loans are beyond lead window */}
+            {urgentDueLoans.length === 0 && nextUpcomingLoan && (
+              <div className={`text-xs flex flex-wrap items-center gap-x-2 gap-y-1 pt-2 border-t ${theme.cardBorder} ${theme.textMuted}`}>
+                <CalendarClock className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400 shrink-0" />
+                <span>
+                  Next automated push reminder starts{' '}
+                  <strong className={theme.textMain}>
+                    {new Date(nextUpcomingLoan.reminderStartIso).toLocaleDateString('en-PH', {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    })}
+                  </strong>{' '}
+                  ({reminderPrefs.leadDays} day{reminderPrefs.leadDays === 1 ? '' : 's'} before Loan #{nextUpcomingLoan.loanCode} due{' '}
+                  {new Date(nextUpcomingLoan.dueDateIso).toLocaleDateString('en-PH', {
                     month: 'short',
                     day: 'numeric',
                     year: 'numeric',
                   })}
-                </strong>{' '}
-                (3 days before Loan #{nextUpcomingLoan.loanCode} due{' '}
-                {new Date(nextUpcomingLoan.dueDateIso).toLocaleDateString('en-PH', {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                })}
-                {' · '}
-                <span className="tabular-nums font-bold">{formatPhp(nextUpcomingLoan.remainingBalance)}</span> remaining).
-              </span>
-            </div>
-          )}
+                  {' · '}
+                  <span className="tabular-nums font-bold">{formatPhp(nextUpcomingLoan.remainingBalance)}</span> remaining).
+                </span>
+              </div>
+            )}
 
-          {notifPermission === 'denied' && (
-            <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
-              Browser notifications are currently blocked for this site. Re-enable notifications in your browser address bar settings to receive OS alerts while in-app banners stay active.
-            </p>
-          )}
-        </div>
-      )}
+            {notifPermission === 'denied' && (
+              <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                Push notifications are currently blocked for this site. Re-enable notifications in your browser site settings to receive automated due date alerts while in-app banners stay active.
+              </p>
+            )}
+          </div>
+        );
+      })()}
 
       {notice && (
         <div
@@ -2206,185 +2419,268 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
               </div>
             </div>
 
-            {balanceChartMeta.points.length === 0 ? (
-              <div className={`rounded-xl border border-dashed ${theme.cardBorder} p-8 text-center space-y-2`}>
-                <TrendingDown className="w-8 h-8 text-emerald-500/50 mx-auto" />
-                <div className={`text-sm font-black ${theme.textMain}`}>No Loan Balance Timeline Yet</div>
-                <p className={`text-xs max-w-md mx-auto ${theme.textMuted}`}>
-                  Once you have an active loan and record repayments, this chart will track your declining loan balance against cumulative payments over time.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {/* Inline Legend */}
-                <div className={`flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs ${theme.textMuted}`}>
-                  <div className="inline-flex items-center gap-2">
-                    <span className="inline-block w-5 h-0.5 bg-rose-500 rounded-full" />
-                    <span className={`font-bold ${theme.textMain}`}>Remaining Balance</span>
+            <AnimatePresence mode="wait">
+              {loading && balanceChartMeta.points.length === 0 ? (
+                <motion.div
+                  key="paydown-loading"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.2 }}
+                  className={`rounded-xl border ${theme.cardBorder} p-6 h-[290px] flex flex-col justify-center items-center gap-3`}
+                >
+                  <div className="w-full max-w-md space-y-3">
+                    <motion.div
+                      animate={{ opacity: [0.35, 0.85, 0.35] }}
+                      transition={{ duration: 1.2, repeat: Infinity, ease: 'easeInOut' }}
+                      className="h-2.5 w-3/4 rounded-full bg-rose-500/25"
+                    />
+                    <motion.div
+                      animate={{ opacity: [0.35, 0.85, 0.35] }}
+                      transition={{ duration: 1.2, repeat: Infinity, delay: 0.15, ease: 'easeInOut' }}
+                      className="h-2.5 w-full rounded-full bg-blue-500/25"
+                    />
+                    <motion.div
+                      animate={{ opacity: [0.35, 0.85, 0.35] }}
+                      transition={{ duration: 1.2, repeat: Infinity, delay: 0.3, ease: 'easeInOut' }}
+                      className="h-2.5 w-5/6 rounded-full bg-amber-500/25"
+                    />
                   </div>
-                  <div className="inline-flex items-center gap-2">
-                    <span className="inline-block w-5 border-t-2 border-dashed border-emerald-500" />
-                    <span className={`font-bold ${theme.textMain}`}>Cumulative Paid</span>
-                  </div>
-                  {balanceChartMeta.hasProjection && (
+                  <span className={`text-xs font-semibold ${theme.textMuted}`}>
+                    Loading loan balance paydown timeline...
+                  </span>
+                </motion.div>
+              ) : balanceChartMeta.points.length === 0 ? (
+                <motion.div
+                  key="paydown-empty"
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.25 }}
+                  className={`rounded-xl border border-dashed ${theme.cardBorder} p-8 text-center space-y-2`}
+                >
+                  <TrendingDown className="w-8 h-8 text-emerald-500/50 mx-auto" />
+                  <div className={`text-sm font-black ${theme.textMain}`}>No Loan Balance Timeline Yet</div>
+                  <p className={`text-xs max-w-md mx-auto ${theme.textMuted}`}>
+                    Once you have an active loan and record repayments, this chart will track your declining loan balance against cumulative payments over time.
+                  </p>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key={`paydown-${historyFilterLoanId}-${includePendingInChart ? 'p' : 'v'}-${balanceChartMeta.points.length}`}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+                  className="space-y-3"
+                >
+                  {/* Inline Legend */}
+                  <div className={`flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs ${theme.textMuted}`}>
                     <div className="inline-flex items-center gap-2">
-                      <span className="inline-block w-5 border-t-2 border-dotted border-indigo-500" />
-                      <span className={`font-bold ${theme.textMain}`}>Projected Target</span>
+                      <span className="inline-block w-5 h-0.5 bg-rose-500 rounded-full" />
+                      <span className={`font-bold ${theme.textMain}`}>Remaining Balance</span>
                     </div>
-                  )}
-                  {includePendingInChart && balanceChartMeta.pendingPaymentsInScope > 0 && (
-                    <span className="text-[11px] text-amber-600 dark:text-amber-400 font-semibold">
-                      Includes unverified pending payments
-                    </span>
-                  )}
-                </div>
+                    <div className="inline-flex items-center gap-2">
+                      <span className="inline-block w-5 border-t-2 border-dashed border-emerald-500" />
+                      <span className={`font-bold ${theme.textMain}`}>Cumulative Paid</span>
+                    </div>
+                    {balanceChartMeta.hasProjection && (
+                      <div className="inline-flex items-center gap-2">
+                        <span className="inline-block w-5 border-t-2 border-dotted border-indigo-500" />
+                        <span className={`font-bold ${theme.textMain}`}>Projected Target</span>
+                      </div>
+                    )}
+                    {includePendingInChart && balanceChartMeta.pendingPaymentsInScope > 0 && (
+                      <span className="text-[11px] text-amber-600 dark:text-amber-400 font-semibold">
+                        Includes unverified pending payments
+                      </span>
+                    )}
+                  </div>
 
-                <div className={`w-full h-[270px] sm:h-[300px] ${theme.textMuted}`}>
-                  <ResponsiveContainer width="100%" height="100%" minWidth={0}>
-                    <LineChart
-                      data={balanceChartMeta.points}
-                      margin={{ top: 10, right: 16, left: 4, bottom: 8 }}
-                    >
-                      <CartesianGrid
-                        stroke="currentColor"
-                        strokeOpacity={0.14}
-                        strokeDasharray="3 3"
-                        vertical={false}
-                      />
-                      <XAxis
-                        dataKey="dateLabel"
-                        stroke="currentColor"
-                        strokeOpacity={0.35}
-                        tick={{ fill: 'currentColor', fontSize: 11 }}
-                        tickMargin={8}
-                        minTickGap={24}
-                      />
-                      <YAxis
-                        stroke="currentColor"
-                        strokeOpacity={0.35}
-                        tick={{ fill: 'currentColor', fontSize: 11 }}
-                        tickFormatter={formatCompactPhp}
-                        width={64}
-                        domain={[0, 'auto']}
-                      />
-                      <Tooltip
-                        cursor={{ stroke: '#10b981', strokeWidth: 1, strokeDasharray: '4 4' }}
-                        content={({ active, payload }) => {
-                          if (!active || !payload || payload.length === 0) return null;
-                          const pt = payload[0]?.payload as LoanBalanceChartPoint | undefined;
-                          if (!pt) return null;
-                          return (
-                            <div className="rounded-xl border border-slate-200 dark:border-emerald-700/60 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 p-3 shadow-xl text-xs min-w-[215px] space-y-2">
-                              <div>
-                                <div className="font-black text-slate-900 dark:text-white leading-snug">
-                                  {pt.eventLabel}
+                  <div className={`w-full h-[270px] sm:h-[300px] ${theme.textMuted}`}>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0}>
+                      <LineChart
+                        data={balanceChartMeta.points}
+                        margin={{ top: 10, right: 16, left: 4, bottom: 8 }}
+                      >
+                        <CartesianGrid
+                          stroke="currentColor"
+                          strokeOpacity={0.14}
+                          strokeDasharray="3 3"
+                          vertical={false}
+                        />
+                        <XAxis
+                          dataKey="dateLabel"
+                          stroke="currentColor"
+                          strokeOpacity={0.35}
+                          tick={{ fill: 'currentColor', fontSize: 11 }}
+                          tickMargin={8}
+                          minTickGap={24}
+                        />
+                        <YAxis
+                          stroke="currentColor"
+                          strokeOpacity={0.35}
+                          tick={{ fill: 'currentColor', fontSize: 11 }}
+                          tickFormatter={formatCompactPhp}
+                          width={64}
+                          domain={[0, 'auto']}
+                        />
+                        <Tooltip
+                          animationDuration={160}
+                          cursor={{ stroke: '#2563EB', strokeWidth: 1.5, strokeDasharray: '4 4' }}
+                          content={({ active, payload }) => {
+                            if (!active || !payload || payload.length === 0) return null;
+                            const pt = payload[0]?.payload as LoanBalanceChartPoint | undefined;
+                            if (!pt) return null;
+                            const totalSplit = Math.max(0, pt.principalPaid + pt.interestPaid);
+                            const principalPct =
+                              totalSplit > 0 ? Math.round((pt.principalPaid / totalSplit) * 100) : 0;
+                            const interestPct = totalSplit > 0 ? Math.max(0, 100 - principalPct) : 0;
+
+                            return (
+                              <motion.div
+                                initial={{ opacity: 0, y: 4, scale: 0.98 }}
+                                animate={{ opacity: 1, y: 0, scale: 1 }}
+                                transition={{ duration: 0.16, ease: 'easeOut' }}
+                                className="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md text-slate-900 dark:text-slate-100 p-3.5 shadow-2xl text-xs min-w-[245px] space-y-2.5"
+                              >
+                                <div>
+                                  <div className="font-black text-slate-900 dark:text-white leading-snug">
+                                    {pt.eventLabel}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                    {pt.fullTimestamp}
+                                  </div>
+                                  {pt.eventDetail && (
+                                    <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                                      {pt.eventDetail}
+                                    </div>
+                                  )}
                                 </div>
-                                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                                  {pt.fullTimestamp}
-                                </div>
-                                {pt.eventDetail && (
-                                  <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                                    {pt.eventDetail}
-                                  </div>
-                                )}
-                              </div>
 
-                              <div className="border-t border-slate-200 dark:border-slate-800 pt-2 space-y-1 tabular-nums">
-                                {pt.remainingBalance !== null && (
-                                  <div className="flex items-center justify-between gap-4">
-                                    <span className="text-slate-600 dark:text-slate-400">Remaining Balance</span>
-                                    <span className="font-black text-rose-600 dark:text-rose-400">
-                                      {formatPhp(pt.remainingBalance)}
-                                    </span>
-                                  </div>
-                                )}
-                                {pt.cumulativePaid !== null && (
-                                  <div className="flex items-center justify-between gap-4">
-                                    <span className="text-slate-600 dark:text-slate-400">Cumulative Paid</span>
-                                    <span className="font-black text-emerald-600 dark:text-emerald-400">
-                                      {formatPhp(pt.cumulativePaid)}
-                                    </span>
-                                  </div>
-                                )}
-                                {typeof pt.projectedBalance === 'number' && pt.eventType === 'projected' && (
-                                  <div className="flex items-center justify-between gap-4">
-                                    <span className="text-slate-600 dark:text-slate-400">Target Balance</span>
-                                    <span className="font-black text-indigo-600 dark:text-indigo-400">
-                                      {formatPhp(pt.projectedBalance)}
-                                    </span>
-                                  </div>
-                                )}
-                              </div>
-
-                              {pt.paymentAmount > 0 && (
                                 <div className="border-t border-slate-200 dark:border-slate-800 pt-2 space-y-1 tabular-nums">
-                                  <div className="flex items-center justify-between gap-4">
-                                    <span className="text-slate-600 dark:text-slate-400">
-                                      Payment ({pt.eventType === 'pending' ? 'Pending' : 'Verified'})
-                                    </span>
-                                    <span className="font-black text-sky-600 dark:text-sky-400">
-                                      -{formatPhp(pt.paymentAmount)}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center justify-between gap-4 text-[11px]">
-                                    <span className="text-slate-500 dark:text-slate-400">
-                                      Interest / Principal
-                                    </span>
-                                    <span className="font-semibold text-slate-700 dark:text-slate-300">
-                                      {formatPhp(pt.interestPaid)} / {formatPhp(pt.principalPaid)}
-                                    </span>
-                                  </div>
+                                  {pt.remainingBalance !== null && (
+                                    <div className="flex items-center justify-between gap-4">
+                                      <span className="text-slate-600 dark:text-slate-400">Remaining Balance</span>
+                                      <span className="font-black text-rose-600 dark:text-rose-400">
+                                        {formatPhp(pt.remainingBalance)}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {pt.cumulativePaid !== null && (
+                                    <div className="flex items-center justify-between gap-4">
+                                      <span className="text-slate-600 dark:text-slate-400">Cumulative Paid</span>
+                                      <span className="font-black text-emerald-600 dark:text-emerald-400">
+                                        {formatPhp(pt.cumulativePaid)}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {typeof pt.projectedBalance === 'number' && pt.eventType === 'projected' && (
+                                    <div className="flex items-center justify-between gap-4">
+                                      <span className="text-slate-600 dark:text-slate-400">Target Balance</span>
+                                      <span className="font-black text-indigo-600 dark:text-indigo-400">
+                                        {formatPhp(pt.projectedBalance)}
+                                      </span>
+                                    </div>
+                                  )}
                                 </div>
-                              )}
-                            </div>
-                          );
-                        }}
-                      />
-                      <Line
-                        type="linear"
-                        dataKey="remainingBalance"
-                        name="Remaining Balance"
-                        stroke="#f43f5e"
-                        strokeWidth={3}
-                        connectNulls={false}
-                        dot={{ r: 4, fill: '#f43f5e', strokeWidth: 2, stroke: '#ffffff' }}
-                        activeDot={{ r: 6, fill: '#f43f5e', strokeWidth: 2, stroke: '#ffffff' }}
-                        isAnimationActive={true}
-                        animationDuration={350}
-                      />
-                      <Line
-                        type="linear"
-                        dataKey="cumulativePaid"
-                        name="Cumulative Paid"
-                        stroke="#10b981"
-                        strokeWidth={2.5}
-                        strokeDasharray="6 4"
-                        connectNulls={false}
-                        dot={{ r: 3.5, fill: '#10b981', strokeWidth: 2, stroke: '#ffffff' }}
-                        activeDot={{ r: 5.5, fill: '#10b981', strokeWidth: 2, stroke: '#ffffff' }}
-                        isAnimationActive={true}
-                        animationDuration={350}
-                      />
-                      {balanceChartMeta.hasProjection && (
+
+                                {pt.paymentAmount > 0 && (
+                                  <div className="border-t border-slate-200 dark:border-slate-800 pt-2 space-y-2 tabular-nums">
+                                    <div className="flex items-center justify-between gap-4">
+                                      <span className="font-bold text-slate-700 dark:text-slate-200">
+                                        Installment ({pt.eventType === 'pending' ? 'Pending' : 'Verified'})
+                                      </span>
+                                      <span className="font-black text-slate-900 dark:text-white">
+                                        {formatPhp(pt.paymentAmount)}
+                                      </span>
+                                    </div>
+                                    <div className="w-full h-1.5 rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800 flex">
+                                      <div
+                                        className="h-full bg-blue-600"
+                                        style={{ width: `${principalPct}%` }}
+                                      />
+                                      <div
+                                        className="h-full bg-amber-500"
+                                        style={{ width: `${interestPct}%` }}
+                                      />
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      <div className="rounded-lg bg-blue-50/80 dark:bg-blue-950/50 border border-blue-200/70 dark:border-blue-800/60 px-2 py-1.5">
+                                        <div className="text-[10px] font-bold text-blue-700 dark:text-sky-300">
+                                          Principal ({principalPct}%)
+                                        </div>
+                                        <div className="font-black text-blue-700 dark:text-sky-300">
+                                          {formatPhp(pt.principalPaid)}
+                                        </div>
+                                      </div>
+                                      <div className="rounded-lg bg-amber-50/80 dark:bg-amber-950/50 border border-amber-200/70 dark:border-amber-800/60 px-2 py-1.5">
+                                        <div className="text-[10px] font-bold text-amber-700 dark:text-amber-300">
+                                          Interest ({interestPct}%)
+                                        </div>
+                                        <div className="font-black text-amber-700 dark:text-amber-300">
+                                          {formatPhp(pt.interestPaid)}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </motion.div>
+                            );
+                          }}
+                        />
                         <Line
                           type="linear"
-                          dataKey="projectedBalance"
-                          name="Projected Target"
-                          stroke="#6366f1"
-                          strokeWidth={2}
-                          strokeDasharray="3 4"
-                          connectNulls={true}
-                          dot={{ r: 3.5, fill: '#6366f1', strokeWidth: 2, stroke: '#ffffff' }}
-                          activeDot={{ r: 5.5, fill: '#6366f1', strokeWidth: 2, stroke: '#ffffff' }}
+                          dataKey="remainingBalance"
+                          name="Remaining Balance"
+                          stroke="#f43f5e"
+                          strokeWidth={3}
+                          connectNulls={false}
+                          dot={{ r: 4, fill: '#f43f5e', strokeWidth: 2, stroke: '#ffffff' }}
+                          activeDot={{ r: 7, fill: '#f43f5e', strokeWidth: 2.5, stroke: '#ffffff' }}
                           isAnimationActive={true}
-                          animationDuration={350}
+                          animationBegin={40}
+                          animationDuration={700}
+                          animationEasing="ease-out"
                         />
-                      )}
-                    </LineChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            )}
+                        <Line
+                          type="linear"
+                          dataKey="cumulativePaid"
+                          name="Cumulative Paid"
+                          stroke="#10b981"
+                          strokeWidth={2.5}
+                          strokeDasharray="6 4"
+                          connectNulls={false}
+                          dot={{ r: 3.5, fill: '#10b981', strokeWidth: 2, stroke: '#ffffff' }}
+                          activeDot={{ r: 6.5, fill: '#10b981', strokeWidth: 2.5, stroke: '#ffffff' }}
+                          isAnimationActive={true}
+                          animationBegin={140}
+                          animationDuration={700}
+                          animationEasing="ease-out"
+                        />
+                        {balanceChartMeta.hasProjection && (
+                          <Line
+                            type="linear"
+                            dataKey="projectedBalance"
+                            name="Projected Target"
+                            stroke="#6366f1"
+                            strokeWidth={2}
+                            strokeDasharray="3 4"
+                            connectNulls={true}
+                            dot={{ r: 3.5, fill: '#6366f1', strokeWidth: 2, stroke: '#ffffff' }}
+                            activeDot={{ r: 6.5, fill: '#6366f1', strokeWidth: 2.5, stroke: '#ffffff' }}
+                            isAnimationActive={true}
+                            animationBegin={220}
+                            animationDuration={700}
+                            animationEasing="ease-out"
+                          />
+                        )}
+                      </LineChart>
+                    </ResponsiveContainer>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* Active & Past Loans Balance + Interest Tracker */}
@@ -2396,7 +2692,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                   Active Loans &amp; Remaining Balance Tracker
                 </h2>
                 <p className={`text-xs ${theme.textMuted}`}>
-                  Track remaining principal, {config.interestRatePer5DaysPercent}% per 5-day interest progress, and submit loan repayments.
+                  Track your remaining loan balance and submit loan repayments.
                 </p>
               </div>
               <button
@@ -2451,7 +2747,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                             {renderStatusPill(loan.status)}
                           </div>
                           <div className={`text-xs mt-0.5 ${theme.textMuted}`}>
-                            {loan.interestRatePer5DaysPercent}% per 5 days ({loan.termDays} days) · Due{' '}
+                            {loan.termDays} days term · Due{' '}
                             {dueDate.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })} ·{' '}
                             {loan.receivingBankName} ({loan.receivingBankAccount})
                           </div>
@@ -2529,14 +2825,14 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                           </div>
                         </div>
                         <div className={`rounded-xl p-3 border ${theme.cardBorder} bg-white/60 dark:bg-emerald-950/50`}>
-                          <div className={`text-[10px] font-bold uppercase ${theme.textMuted}`}>Per 5-Day Interest</div>
+                          <div className={`text-[10px] font-bold uppercase ${theme.textMuted}`}>Total Payable</div>
                           <div className={`text-base font-black tabular-nums mt-0.5 ${theme.textMain}`}>
-                            {formatPhp(loan.interestPer5DaysPhp)}
+                            {formatPhp(loan.totalPayablePhp)}
                           </div>
                           <div className={`text-[10px] ${theme.textMuted}`}>
                             {stats.pendingPaidTotal > 0
                               ? `Pending: ${formatPhp(stats.pendingPaidTotal)}`
-                              : `${loan.fiveDayPeriods} × 5-day cycles`}
+                              : `Term: ${loan.termDays} days`}
                           </div>
                         </div>
                       </div>
@@ -2556,6 +2852,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
             onSelectLoanId={(loanId) => setHistoryFilterLoanId(loanId)}
             includePending={includePendingInChart}
             onToggleIncludePending={() => setIncludePendingInChart((v) => !v)}
+            isLoading={loading}
             theme={theme}
           />
 
@@ -3092,22 +3389,6 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
               </span>
             </div>
 
-            {/* Clear Interest & Repayment Rule Notice */}
-            <div className="rounded-xl border border-blue-500/30 bg-blue-50/70 dark:bg-[#0D1A38] p-4 space-y-2">
-              <div className="flex items-start gap-2.5">
-                <Percent className="w-4 h-4 text-blue-600 dark:text-sky-400 shrink-0 mt-0.5" />
-                <div className="space-y-1 text-xs sm:text-sm leading-relaxed">
-                  <p className={`font-extrabold ${theme.textMain}`}>
-                    {calc.rate}% / interest — You can pay in 30 days to 60 days.
-                  </p>
-                  <p className={theme.textMuted}>
-                    Every 5 days is <strong className={theme.textMain}>{calc.rate}% interest</strong>. If the 30 days is exceeded (kung molapas og 30 days), the {calc.rate}% becomes{' '}
-                    <strong className="text-amber-600 dark:text-amber-400">{calc.extendedRate}% per 5 days</strong>.
-                  </p>
-                </div>
-              </div>
-            </div>
-
             <div className="flex flex-wrap gap-2">
               {(config.presetAmounts || DEFAULT_LOAN_CFG.presetAmounts).map((amt) => (
                 <button
@@ -3378,7 +3659,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                   >
                     {[30, 35, 40, 45, 50, 55, 60].map((days) => (
                       <option key={days} value={days}>
-                        {days} Days {days <= 30 ? `(${calc.rate}% / 5 days)` : `(${calc.rate}% first 30d, ${calc.extendedRate}% / 5d past 30d)`}
+                        {days} Days
                       </option>
                     ))}
                   </select>
@@ -3482,7 +3763,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
               <div className={`text-xs ${theme.textMuted}`}>
                 Selected Amount: <strong className={theme.textMain}>₱{calc.safeAmt.toLocaleString()}</strong> ·{' '}
                 <strong className="text-blue-700 dark:text-sky-400">
-                  {calc.termDays} Days Term ({calc.rate}% / 5 days · {calc.extendedRate}% / 5 days past 30 days)
+                  {calc.termDays} Days Term
                 </strong>
               </div>
               <button
@@ -3538,7 +3819,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                           {renderStatusPill(app.status)}
                         </div>
                         <div className={theme.textMuted}>
-                          Payable in {app.termDays} days: {formatPhp(app.totalPayablePhp)} ({app.interestRatePer5DaysPercent}% / 5 days) ·{' '}
+                          Payable in {app.termDays} days: {formatPhp(app.totalPayablePhp)} ·{' '}
                           {stats ? `Remaining: ${formatPhp(stats.remainingBalance)}` : app.receivingBankName}
                         </div>
                         {app.adminNote && (

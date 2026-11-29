@@ -12,6 +12,7 @@ export interface LoanDueAlertItem {
 
 export interface LoanDueReminderPrefs {
   enabled: boolean;
+  pushEnabled: boolean;
   leadDays: number;
   repeatIntervalHours: number;
   lastNotifiedByLoan: Record<string, number>;
@@ -23,6 +24,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const DEFAULT_LOAN_REMINDER_PREFS: LoanDueReminderPrefs = {
   enabled: false,
+  pushEnabled: true,
   leadDays: 3,
   repeatIntervalHours: 24,
   lastNotifiedByLoan: {},
@@ -58,6 +60,7 @@ export function loadLoanReminderPrefs(userId: string): LoanDueReminderPrefs {
     const leadDays = Number(parsed.leadDays);
     return {
       enabled: Boolean(parsed.enabled),
+      pushEnabled: parsed.pushEnabled !== false,
       leadDays: Number.isFinite(leadDays) && leadDays >= 1 && leadDays <= 14 ? Math.round(leadDays) : 3,
       repeatIntervalHours:
         repeatHours === 6 || repeatHours === 12 || repeatHours === 24 ? repeatHours : 24,
@@ -68,6 +71,92 @@ export function loadLoanReminderPrefs(userId: string): LoanDueReminderPrefs {
     };
   } catch {
     return { ...DEFAULT_LOAN_REMINDER_PREFS, lastNotifiedByLoan: {} };
+  }
+}
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const buffer = new ArrayBuffer(rawData.length);
+  const outputArray = new Uint8Array(buffer);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+export async function ensureLoanWebPushSubscription(authToken?: string | null): Promise<{
+  subscribed: boolean;
+  supported: boolean;
+  reason?: string;
+}> {
+  if (
+    typeof window === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return { subscribed: false, supported: false, reason: 'PushManager not supported in this browser.' };
+  }
+
+  try {
+    const readyRegistration = await Promise.race<ServiceWorkerRegistration | null>([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (!readyRegistration || !readyRegistration.pushManager) {
+      return {
+        subscribed: false,
+        supported: false,
+        reason: 'Service Worker push manager is not active in this context.',
+      };
+    }
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+    const keyRes = await fetch('/api/choy/push/vapid-public-key', {
+      credentials: 'include',
+      headers,
+    });
+    if (!keyRes.ok) {
+      return { subscribed: false, supported: true, reason: 'Could not retrieve push server key.' };
+    }
+    const keyData = (await keyRes.json().catch(() => ({}))) as { publicKey?: string };
+    if (!keyData.publicKey) {
+      return { subscribed: false, supported: true, reason: 'Push server key unavailable.' };
+    }
+
+    let subscription = await readyRegistration.pushManager.getSubscription();
+    if (!subscription) {
+      subscription = await readyRegistration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+      });
+    }
+
+    const subJson = subscription.toJSON();
+    if (!subJson.endpoint || !subJson.keys?.p256dh || !subJson.keys?.auth) {
+      return { subscribed: false, supported: true, reason: 'Incomplete device push subscription.' };
+    }
+
+    const saveRes = await fetch('/api/choy/push/subscribe', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({ subscription: subJson }),
+    });
+    if (!saveRes.ok) {
+      return { subscribed: false, supported: true, reason: 'Failed to register push device on server.' };
+    }
+
+    return { subscribed: true, supported: true };
+  } catch (err) {
+    return {
+      subscribed: false,
+      supported: true,
+      reason: err instanceof Error ? err.message : 'Unable to register device for push alerts.',
+    };
   }
 }
 
@@ -196,22 +285,26 @@ export function fireLoanDueBrowserNotification(
 
 export function fireTestLoanBrowserNotification(
   nextLoan?: LoanDueAlertItem,
-  onClick?: (loanId?: string) => void
+  onClick?: (loanId?: string) => void,
+  leadDays = 3
 ): boolean {
   if (getBrowserNotificationPermission() !== 'granted') return false;
 
+  const safeLead = Math.min(14, Math.max(1, Math.round(leadDays || 3)));
+  const dayLabel = `${safeLead} day${safeLead === 1 ? '' : 's'}`;
+
   const title = nextLoan
     ? `Choy Loan Reminder Test · #${nextLoan.loanCode}`
-    : 'Choy Loan 3-Day Due Alerts Active';
+    : `Choy Loan ${safeLead}-Day Due Alerts Active`;
   const body = nextLoan
-    ? `Alerts are enabled! You will be notified 3 days before Loan #${nextLoan.loanCode} (${formatPhpSimple(
+    ? `Alerts are enabled! You will be notified ${dayLabel} before Loan #${nextLoan.loanCode} (${formatPhpSimple(
         nextLoan.remainingBalance
       )}) is due on ${new Date(nextLoan.dueDateIso).toLocaleDateString('en-PH', {
         month: 'short',
         day: 'numeric',
         year: 'numeric',
       })}.`
-    : 'Browser notifications are active. Choy Loan will automatically remind you 3 days before any active loan repayment is due.';
+    : `Notifications are active. Choy Loan will automatically remind you ${dayLabel} before any active loan repayment is due.`;
 
   try {
     const notif = new Notification(title, {

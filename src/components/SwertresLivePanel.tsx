@@ -27,31 +27,12 @@ interface SwertresTicket {
 
 export const SwertresLivePanel: React.FC<SwertresLivePanelProps> = ({ currentUser, theme }) => {
   const [selectedDraw, setSelectedDraw] = useState<'2:00 PM' | '5:00 PM' | '9:00 PM'>('5:00 PM');
-  const [digit1, setDigit1] = useState<string>('7');
-  const [digit2, setDigit2] = useState<string>('4');
-  const [digit3, setDigit3] = useState<string>('2');
+  const [digit1, setDigit1] = useState<string>('0');
+  const [digit2, setDigit2] = useState<string>('0');
+  const [digit3, setDigit3] = useState<string>('0');
   const [betAmount, setBetAmount] = useState<number>(10);
   const [userCoins, setUserCoins] = useState<number>(1000);
-  const [tickets, setTickets] = useState<SwertresTicket[]>([
-    {
-      id: 'swt-101',
-      drawTime: '2:00 PM',
-      digits: '3-8-9',
-      betAmount: 5,
-      potentialWin: 2000,
-      status: 'Lost',
-      createdAt: 'Today, 1:30 PM',
-    },
-    {
-      id: 'swt-102',
-      drawTime: '5:00 PM',
-      digits: '7-4-2',
-      betAmount: 10,
-      potentialWin: 4000,
-      status: 'Pending',
-      createdAt: 'Today, 2:10 PM',
-    },
-  ]);
+  const [tickets, setTickets] = useState<SwertresTicket[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
 
   const randomPick = () => {
