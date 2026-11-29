@@ -4,6 +4,7 @@ import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tool
 import { TongitsGamePanel } from './TongitsGamePanel';
 import { SwertresBallRow, getSwertresDrawWindow, type SwertresDrawWindowInfo } from './SwertresBallRow';
 import { PhilippinesLottoBoard, type PcsoLiveSnapshot } from './PhilippinesLottoBoard';
+import { RoletaGameModal } from './RoletaGameModal';
 import type { UserDashboardData } from './UserDashboardPanels';
 
 interface GamesPanelProps {
@@ -216,7 +217,8 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   onNavigatePaymentTerminal,
   onPostSwertresBanner,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'arcade' | 'swertres' | 'nba' | 'tongits'>('arcade');
+  const [activeSubTab, setActiveSubTab] = useState<'arcade' | 'swertres' | 'nba' | 'tongits' | 'roleta'>('arcade');
+  const [age18Confirmed, setAge18Confirmed] = useState(false);
 
   // Tic Tac Toe State
   const [board, setBoard] = useState<Array<string | null>>(Array(9).fill(null));
@@ -675,9 +677,13 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   // Swertres Real Bet Logic
   const handlePlaceSwertres = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!age18Confirmed) {
+      setNotice('18+ Age Reminder: Please check the 18+ confirmation box before playing or placing a bet.');
+      return;
+    }
     if (betAmount <= 0) return;
     if (score < betAmount) {
-      alert('Insufficient Choy Coins balance!');
+      setNotice('Insufficient Choy Coins balance!');
       return;
     }
     const combination = `${digit1}-${digit2}-${digit3}`;
@@ -722,6 +728,10 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   // NBA Team Betting & Topup Logic (Every ₱100 bet earns Admin ₱2 Kalas/Tong)
   const handleTeamTopup = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!age18Confirmed) {
+      setNotice('18+ Age Reminder: Please check the 18+ confirmation box before playing or placing a bet.');
+      return;
+    }
     if (!Number.isFinite(topupAmount) || topupAmount <= 0) {
       setNotice('Please type a valid bet amount.');
       return;
@@ -837,6 +847,30 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
         </div>
       )}
 
+      {/* 18+ Age Reminder Checkbox Banner (Required before playing any game or placing bets) */}
+      <div
+        className={`rounded-2xl border-2 p-4 transition ${
+          age18Confirmed
+            ? 'border-emerald-400/60 bg-emerald-500/10'
+            : 'border-amber-400/80 bg-amber-50/90 dark:bg-amber-950/35'
+        }`}
+      >
+        <label className="flex items-start gap-3 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={age18Confirmed}
+            onChange={(e) => setAge18Confirmed(e.target.checked)}
+            className="mt-0.5 w-4 h-4 rounded accent-amber-600 shrink-0 cursor-pointer"
+          />
+          <span className="text-xs leading-relaxed text-amber-950 dark:text-amber-100">
+            <strong className="font-black uppercase tracking-wide text-amber-800 dark:text-amber-300 inline-flex items-center gap-1">
+              <ShieldAlert className="w-3.5 h-3.5" /> 18+ Age Reminder:
+            </strong>{' '}
+            I confirm that I am at least <strong>18 years old</strong>. If you are below 18 years of age, you are reminded not to play or participate in these games.
+          </span>
+        </label>
+      </div>
+
       {/* Sub-Tab Navigation Bar */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         <button
@@ -894,7 +928,47 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
           <Layers className="w-4 h-4" />
           Tong-its (Coming Soon)
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('roleta')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+            activeSubTab === 'roleta'
+              ? 'bg-pink-600 text-white shadow-sm'
+              : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
+          }`}
+        >
+          <Sparkles className="w-4 h-4 text-amber-300" />
+          Choy Roleta Jackpot Spin
+        </button>
       </div>
+
+      {activeSubTab === 'roleta' && (
+        age18Confirmed ? (
+          <RoletaGameModal
+            userName={currentUser.name}
+            isAdmin={currentUser.role === 'admin'}
+            onPostToNewsfeed={onPostSwertresBanner}
+          />
+        ) : (
+          <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
+            <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+            <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
+            <p className={`text-xs ${theme.textMuted} max-w-md mx-auto`}>
+              If you are below 18 years of age, you are reminded not to play Choy Roleta. Check the box below to confirm you are 18+ and unlock the game:
+            </p>
+            <label className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl border-2 border-amber-400/80 bg-amber-50/90 dark:bg-amber-950/40 text-xs font-bold text-amber-950 dark:text-amber-100 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={age18Confirmed}
+                onChange={(e) => setAge18Confirmed(e.target.checked)}
+                className="w-4 h-4 rounded accent-amber-600 cursor-pointer"
+              />
+              <span>I confirm I am 18 years old or above</span>
+            </label>
+          </div>
+        )
+      )}
 
       {/* 1. ARCADE TAB */}
       {activeSubTab === 'arcade' && (
@@ -912,8 +986,10 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                   <button
                     key={game.id}
                     type="button"
+                    disabled={!age18Confirmed}
+                    title={!age18Confirmed ? 'Please check the 18+ Age Reminder box above before playing' : undefined}
                     onClick={() => setArcadeGame(game.id as any)}
-                    className={`p-6 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} hover:border-purple-500/50 shadow-sm text-left flex items-start gap-4 transition group`}
+                    className={`p-6 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} hover:border-purple-500/50 shadow-sm text-left flex items-start gap-4 transition group disabled:opacity-45 disabled:cursor-not-allowed`}
                   >
                     <div className={`w-12 h-12 rounded-xl bg-gradient-to-tr ${game.color} text-white flex items-center justify-center shrink-0 shadow-md group-hover:scale-105 transition`}>
                       <Icon className="w-6 h-6" />
@@ -1310,9 +1386,10 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-sm shadow-md transition"
+                    disabled={!age18Confirmed}
+                    className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-sm shadow-md transition disabled:opacity-45 disabled:cursor-not-allowed"
                   >
-                    Place Bet (₱{betAmount})
+                    {age18Confirmed ? `Place Bet (₱${betAmount})` : 'Check 18+ Reminder Above'}
                   </button>
                 </div>
               </form>
@@ -1709,10 +1786,11 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                     <div className="pt-1">
                       <button
                         type="submit"
-                        className="w-full py-3 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white font-extrabold text-sm shadow-md transition flex items-center justify-center gap-2"
+                        disabled={!age18Confirmed}
+                        className="w-full py-3 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white font-extrabold text-sm shadow-md transition flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <Coins className="w-4 h-4" />
-                        Place ₱{topupAmount.toLocaleString()} Bet on {selectedTeam.name}
+                        {age18Confirmed ? `Place ₱${topupAmount.toLocaleString()} Bet on ${selectedTeam.name}` : 'Check 18+ Reminder Above'}
                       </button>
                     </div>
                   </form>
@@ -1902,18 +1980,37 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
 
       {/* 4. TONG-ITS TAB (COMING SOON · INTERACTIVE TABLE) */}
       {activeSubTab === 'tongits' && (
-        <TongitsGamePanel
-          currentUser={currentUser}
-          playerCoins={score}
-          onCoinsChange={(delta, reason) => {
-            setScore((prev) => Math.max(0, Math.round((prev + delta) * 100) / 100));
-            setNotice(reason);
-            setTimeout(() => setNotice(null), 4000);
-          }}
-          onRecordAdminTong={(amount, source) => recordAdminTong(amount, `Tong-its: ${source}`)}
-          onOpenTopUp={onNavigatePaymentTerminal}
-          onExit={() => setActiveSubTab('arcade')}
-        />
+        age18Confirmed ? (
+          <TongitsGamePanel
+            currentUser={currentUser}
+            playerCoins={score}
+            onCoinsChange={(delta, reason) => {
+              setScore((prev) => Math.max(0, Math.round((prev + delta) * 100) / 100));
+              setNotice(reason);
+              setTimeout(() => setNotice(null), 4000);
+            }}
+            onRecordAdminTong={(amount, source) => recordAdminTong(amount, `Tong-its: ${source}`)}
+            onOpenTopUp={onNavigatePaymentTerminal}
+            onExit={() => setActiveSubTab('arcade')}
+          />
+        ) : (
+          <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
+            <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+            <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
+            <p className={`text-xs ${theme.textMuted} max-w-md mx-auto`}>
+              If you are below 18 years of age, you are reminded not to play Tong-its. Check the box below to confirm you are 18+ and unlock the table:
+            </p>
+            <label className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl border-2 border-amber-400/80 bg-amber-50/90 dark:bg-amber-950/40 text-xs font-bold text-amber-950 dark:text-amber-100 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={age18Confirmed}
+                onChange={(e) => setAge18Confirmed(e.target.checked)}
+                className="w-4 h-4 rounded accent-amber-600 cursor-pointer"
+              />
+              <span>I confirm I am 18 years old or above</span>
+            </label>
+          </div>
+        )
       )}
     </div>
   );

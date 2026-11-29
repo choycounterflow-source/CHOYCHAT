@@ -504,7 +504,95 @@ export interface StoredUserDashboard {
   kycReviewedAt?: string;
   kycRejectionReason?: string;
   loanReminderPrefs?: StoredLoanReminderPrefs;
+  dailyCheckinDay?: number;
+  lastCheckinDate?: string;
+  profileRewardClaimed?: boolean;
+  claimedLevelPasses?: number[];
+  claimedSymbols?: string[];
+  mysteryBonusClaimed?: boolean;
+  firstFoodOrderClaimed?: boolean;
+  firstInvestClaimed?: boolean;
+  firstLoanClaimed?: boolean;
+  firstAddMusicClaimed?: boolean;
   transactions: WalletTxItem[];
+  updatedAt: string;
+}
+
+export interface StoredAppStarRating {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: 'admin' | 'member';
+  rating: 1 | 2 | 3 | 4 | 5;
+  comment: string;
+  sessionMinutes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredProfileNote {
+  userId: string;
+  userName: string;
+  text: string;
+  emoji?: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface StoredDiaryNoteItem {
+  id: string;
+  title: string;
+  content: string;
+  isSecret: boolean;
+  createdAt: string;
+}
+
+export interface StoredDiaryKeyValueItem {
+  id: string;
+  keyName: string;
+  keyValue: string;
+  category: string;
+  createdAt?: string;
+}
+
+export interface StoredDiaryOfficeDocs {
+  wordTitle: string;
+  wordText: string;
+  sheetTitle: string;
+  sheetData: string[][];
+  excelTitle: string;
+  excelData: string[][];
+  pptTitle: string;
+  pptSlide: {
+    title: string;
+    bullet1: string;
+    bullet2: string;
+    bullet3: string;
+  };
+}
+
+export interface StoredDiaryFileItem {
+  id: string;
+  userId: string;
+  fileName: string;
+  category: 'word' | 'sheet' | 'excel' | 'ppt' | 'note' | 'upload';
+  mimeType: string;
+  sizeBytes: number;
+  storageProvider: 'r2' | 'local';
+  storageKey: string;
+  r2Bucket?: string;
+  createdAt: string;
+}
+
+export interface StoredUserDiary {
+  userId: string;
+  pinHash?: string;
+  notes: StoredDiaryNoteItem[];
+  keyValuePairs: StoredDiaryKeyValueItem[];
+  officeDocs: StoredDiaryOfficeDocs;
+  files: StoredDiaryFileItem[];
+  lastR2SyncedAt?: string;
+  r2Bucket?: string;
   updatedAt: string;
 }
 
@@ -963,7 +1051,7 @@ export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
     ],
   },
   choyWallet: {
-    conversionRate: 2,
+    conversionRate: 10,
     minConvertPhp: 10,
     maxConvertPhp: 50000,
     allowConvert: true,
@@ -1578,6 +1666,9 @@ export class ChoyStore {
   private memAnnouncements: StoredAnnouncement[] = [];
   private memChatGroups: StoredChatGroup[] = [];
   private memUserDashboards: StoredUserDashboard[] = [];
+  private memUserDiaries: Record<string, StoredUserDiary> = {};
+  private memAppRatings: StoredAppStarRating[] = [];
+  private memProfileNotes: Record<string, StoredProfileNote> = {};
   private memMarketplaceItems: StoredMarketplaceItem[] = [
     {
       id: 'item_food_1',
@@ -1775,6 +1866,15 @@ export class ChoyStore {
       if (Array.isArray(data.announcements)) this.memAnnouncements = data.announcements as StoredAnnouncement[];
       if (Array.isArray(data.chatGroups)) this.memChatGroups = data.chatGroups as StoredChatGroup[];
       if (Array.isArray(data.userDashboards)) this.memUserDashboards = data.userDashboards as StoredUserDashboard[];
+      if (data.userDiaries && typeof data.userDiaries === 'object' && !Array.isArray(data.userDiaries)) {
+        this.memUserDiaries = data.userDiaries as Record<string, StoredUserDiary>;
+      }
+      if (Array.isArray(data.appRatings)) {
+        this.memAppRatings = data.appRatings as StoredAppStarRating[];
+      }
+      if (data.profileNotes && typeof data.profileNotes === 'object' && !Array.isArray(data.profileNotes)) {
+        this.memProfileNotes = data.profileNotes as Record<string, StoredProfileNote>;
+      }
       if (Array.isArray(data.marketplaceItems)) this.memMarketplaceItems = data.marketplaceItems as StoredMarketplaceItem[];
       if (Array.isArray(data.marketplaceOrders)) this.memMarketplaceOrders = data.marketplaceOrders as StoredMarketplaceOrder[];
       if (Array.isArray(data.musicLibrary)) this.memMusicLibrary = data.musicLibrary as StoredMusicTrack[];
@@ -1874,6 +1974,9 @@ export class ChoyStore {
           announcements: this.memAnnouncements,
           chatGroups: this.memChatGroups,
           userDashboards: this.memUserDashboards,
+          userDiaries: this.memUserDiaries,
+          appRatings: this.memAppRatings,
+          profileNotes: this.memProfileNotes,
           marketplaceItems: this.memMarketplaceItems,
           marketplaceOrders: this.memMarketplaceOrders,
           musicLibrary: this.memMusicLibrary,
@@ -5428,6 +5531,16 @@ export class ChoyStore {
         };
       })(),
       transactions,
+      dailyCheckinDay: Number.isInteger(raw?.dailyCheckinDay) ? Math.max(1, Math.min(7, Number(raw?.dailyCheckinDay))) : 1,
+      lastCheckinDate: typeof raw?.lastCheckinDate === 'string' ? raw.lastCheckinDate : undefined,
+      profileRewardClaimed: Boolean(raw?.profileRewardClaimed),
+      claimedLevelPasses: Array.isArray(raw?.claimedLevelPasses) ? raw.claimedLevelPasses.filter(n => typeof n === 'number') : [],
+      claimedSymbols: Array.isArray(raw?.claimedSymbols) ? raw.claimedSymbols.filter(s => typeof s === 'string') : [],
+      mysteryBonusClaimed: Boolean(raw?.mysteryBonusClaimed),
+      firstFoodOrderClaimed: Boolean(raw?.firstFoodOrderClaimed),
+      firstInvestClaimed: Boolean(raw?.firstInvestClaimed),
+      firstLoanClaimed: Boolean(raw?.firstLoanClaimed),
+      firstAddMusicClaimed: Boolean(raw?.firstAddMusicClaimed),
       updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : now,
     };
   }
@@ -6577,6 +6690,282 @@ export class ChoyStore {
       purgedExpiredSessions: 0,
       cleanedAt,
     };
+  }
+
+  public normalizeUserDiary(userId: string, raw?: Partial<StoredUserDiary> | null): StoredUserDiary {
+    const now = new Date().toISOString();
+    const defaultSheet = [
+      ['Item', 'Quantity', 'Price', 'Total'],
+      ['Product A', '2', '500', '1000'],
+      ['Product B', '1', '1200', '1200'],
+      ['Total Sum', '3', '1700', '2200'],
+    ];
+    const defaultExcel = [
+      ['Account / Category', 'Debit (PHP)', 'Credit (PHP)', 'Balance'],
+      ['Savings Reserve', '0', '5000', '5000'],
+      ['Operating Expense', '1250', '0', '3750'],
+      ['Net Cashflow', '1250', '5000', '3750'],
+    ];
+    const normalizeGrid = (grid: unknown, fallback: string[][]): string[][] => {
+      if (!Array.isArray(grid) || grid.length === 0) return fallback.map((r) => [...r]);
+      return grid.slice(0, 100).map((row) =>
+        Array.isArray(row) ? row.slice(0, 30).map((cell) => String(cell ?? '').slice(0, 500)) : ['']
+      );
+    };
+
+    const rawOffice = raw?.officeDocs;
+    const rawPpt = rawOffice?.pptSlide;
+    const officeDocs: StoredDiaryOfficeDocs = {
+      wordTitle:
+        typeof rawOffice?.wordTitle === 'string' && rawOffice.wordTitle.trim()
+          ? rawOffice.wordTitle.trim().slice(0, 120)
+          : 'My Document',
+      wordText:
+        typeof rawOffice?.wordText === 'string'
+          ? rawOffice.wordText.slice(0, 100000)
+          : '# My Document Title\n\nType your notes, memos, or outlines here...',
+      sheetTitle:
+        typeof rawOffice?.sheetTitle === 'string' && rawOffice.sheetTitle.trim()
+          ? rawOffice.sheetTitle.trim().slice(0, 120)
+          : 'Budget Sheet',
+      sheetData: normalizeGrid(rawOffice?.sheetData, defaultSheet),
+      excelTitle:
+        typeof rawOffice?.excelTitle === 'string' && rawOffice.excelTitle.trim()
+          ? rawOffice.excelTitle.trim().slice(0, 120)
+          : 'Financial Table',
+      excelData: normalizeGrid(rawOffice?.excelData, defaultExcel),
+      pptTitle:
+        typeof rawOffice?.pptTitle === 'string' && rawOffice.pptTitle.trim()
+          ? rawOffice.pptTitle.trim().slice(0, 120)
+          : 'Presentation Deck',
+      pptSlide: {
+        title:
+          typeof rawPpt?.title === 'string'
+            ? rawPpt.title.slice(0, 200)
+            : 'Slide 1: Executive Summary',
+        bullet1:
+          typeof rawPpt?.bullet1 === 'string'
+            ? rawPpt.bullet1.slice(0, 400)
+            : 'Achieving operational excellence',
+        bullet2:
+          typeof rawPpt?.bullet2 === 'string'
+            ? rawPpt.bullet2.slice(0, 400)
+            : 'Real-time financial tracking',
+        bullet3:
+          typeof rawPpt?.bullet3 === 'string'
+            ? rawPpt.bullet3.slice(0, 400)
+            : 'Seamless community collaboration',
+      },
+    };
+
+    const notes: StoredDiaryNoteItem[] = Array.isArray(raw?.notes)
+      ? raw.notes
+          .filter((n) => n && typeof n === 'object' && typeof n.title === 'string')
+          .slice(0, 500)
+          .map((n) => ({
+            id: typeof n.id === 'string' && n.id.trim() ? n.id.trim().slice(0, 80) : `note_${Date.now()}`,
+            title: String(n.title).trim().slice(0, 200),
+            content: String(n.content ?? '').slice(0, 50000),
+            isSecret: Boolean(n.isSecret),
+            createdAt: typeof n.createdAt === 'string' ? n.createdAt : now,
+          }))
+      : [
+          {
+            id: '1',
+            title: 'My Personal Goals',
+            content: 'Build success in Choy Chat and achieve financial freedom.',
+            isSecret: false,
+            createdAt: now,
+          },
+        ];
+
+    const keyValuePairs: StoredDiaryKeyValueItem[] = Array.isArray(raw?.keyValuePairs)
+      ? raw.keyValuePairs
+          .filter((kv) => kv && typeof kv === 'object' && typeof kv.keyName === 'string')
+          .slice(0, 500)
+          .map((kv) => ({
+            id: typeof kv.id === 'string' && kv.id.trim() ? kv.id.trim().slice(0, 80) : `kv_${Date.now()}`,
+            keyName: String(kv.keyName).trim().slice(0, 160),
+            keyValue: String(kv.keyValue ?? '').slice(0, 2000),
+            category: String(kv.category || 'Accounts').trim().slice(0, 60) || 'Accounts',
+            createdAt: typeof kv.createdAt === 'string' ? kv.createdAt : undefined,
+          }))
+      : [];
+
+    const allowedCats = new Set(['word', 'sheet', 'excel', 'ppt', 'note', 'upload']);
+    const files: StoredDiaryFileItem[] = Array.isArray(raw?.files)
+      ? raw.files
+          .filter((f) => f && typeof f === 'object' && typeof f.id === 'string' && typeof f.storageKey === 'string')
+          .slice(0, 300)
+          .map((f) => ({
+            id: String(f.id).trim().slice(0, 80),
+            userId,
+            fileName: String(f.fileName || 'diary-file').trim().slice(0, 180),
+            category: allowedCats.has(String(f.category)) ? (f.category as StoredDiaryFileItem['category']) : 'upload',
+            mimeType: String(f.mimeType || 'application/octet-stream').slice(0, 140),
+            sizeBytes: Number.isFinite(Number(f.sizeBytes)) ? Math.max(0, Number(f.sizeBytes)) : 0,
+            storageProvider: f.storageProvider === 'r2' ? 'r2' : 'local',
+            storageKey: String(f.storageKey).trim().slice(0, 260),
+            r2Bucket: typeof f.r2Bucket === 'string' ? f.r2Bucket.trim().slice(0, 80) : undefined,
+            createdAt: typeof f.createdAt === 'string' ? f.createdAt : now,
+          }))
+      : [];
+
+    return {
+      userId,
+      pinHash: typeof raw?.pinHash === 'string' && raw.pinHash.trim() ? raw.pinHash.trim() : undefined,
+      notes,
+      keyValuePairs,
+      officeDocs,
+      files,
+      lastR2SyncedAt: typeof raw?.lastR2SyncedAt === 'string' ? raw.lastR2SyncedAt : undefined,
+      r2Bucket: typeof raw?.r2Bucket === 'string' ? raw.r2Bucket.trim().slice(0, 80) : undefined,
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : now,
+    };
+  }
+
+  public async getUserDiary(userId: string): Promise<StoredUserDiary> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', [`user_diary:${userId}`]);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeUserDiary(userId, res.rows[0].data as Partial<StoredUserDiary>);
+      }
+      return this.normalizeUserDiary(userId, null);
+    }
+    const existing = this.memUserDiaries[userId];
+    return this.normalizeUserDiary(userId, existing || null);
+  }
+
+  public async saveUserDiary(diary: StoredUserDiary): Promise<StoredUserDiary> {
+    await this.ready();
+    const normalized = this.normalizeUserDiary(diary.userId, {
+      ...diary,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        [`user_diary:${normalized.userId}`, JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memUserDiaries[normalized.userId] = normalized;
+    await this.persistMemory();
+    return normalized;
+  }
+
+  public async listAppRatings(): Promise<StoredAppStarRating[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['app_star_ratings']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredAppStarRating[]) : [];
+      return [...list].sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+    }
+    return [...this.memAppRatings].sort((a, b) =>
+      String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+    );
+  }
+
+  public async saveAppRating(entry: StoredAppStarRating): Promise<StoredAppStarRating[]> {
+    await this.ready();
+    const existing = await this.listAppRatings();
+    const filtered = existing.filter((r) => r.userId !== entry.userId);
+    const next = [entry, ...filtered].slice(0, 2000);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['app_star_ratings', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memAppRatings = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  public async listActiveProfileNotes(): Promise<Record<string, StoredProfileNote>> {
+    await this.ready();
+    const nowMs = Date.now();
+    let rawMap: Record<string, StoredProfileNote> = {};
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['user_profile_notes']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object' && !Array.isArray(res.rows[0].data)) {
+        rawMap = res.rows[0].data as Record<string, StoredProfileNote>;
+      }
+    } else {
+      rawMap = this.memProfileNotes;
+    }
+
+    const active: Record<string, StoredProfileNote> = {};
+    let pruned = false;
+    for (const [uid, note] of Object.entries(rawMap)) {
+      if (!note || typeof note !== 'object' || !note.text) continue;
+      const expMs = Date.parse(note.expiresAt || '');
+      if (Number.isFinite(expMs) && expMs > nowMs) {
+        active[uid] = note;
+      } else {
+        pruned = true;
+      }
+    }
+
+    if (pruned) {
+      if (this.usePostgres && this.pool) {
+        await this.pool.query(
+          `INSERT INTO app_settings (id, data, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+          ['user_profile_notes', JSON.stringify(active)]
+        );
+      } else {
+        this.memProfileNotes = active;
+        await this.persistMemory();
+      }
+    }
+    return active;
+  }
+
+  public async setUserProfileNote(note: StoredProfileNote): Promise<Record<string, StoredProfileNote>> {
+    const active = await this.listActiveProfileNotes();
+    const next: Record<string, StoredProfileNote> = {
+      ...active,
+      [note.userId]: note,
+    };
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['user_profile_notes', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memProfileNotes = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  public async clearUserProfileNote(userId: string): Promise<Record<string, StoredProfileNote>> {
+    const active = await this.listActiveProfileNotes();
+    if (!active[userId]) return active;
+    const next = { ...active };
+    delete next[userId];
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['user_profile_notes', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memProfileNotes = next;
+    await this.persistMemory();
+    return next;
   }
 }
 

@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sliders,
+  Star,
   Trash2,
   TrendingUp,
   Users,
@@ -65,6 +66,22 @@ interface CommandDashboardResponse {
     activityLogs: ActivityLogItem[];
     errorLogs: ErrorLogItem[];
     unresolvedErrorCount: number;
+    ratingAnalytics?: {
+      totalRatings: number;
+      averageRating: number;
+      breakdown: Record<1 | 2 | 3 | 4 | 5, number>;
+      recentRatings: Array<{
+        id: string;
+        userId: string;
+        userName: string;
+        userRole: string;
+        rating: number;
+        comment: string;
+        sessionMinutes: number;
+        createdAt: string;
+        updatedAt: string;
+      }>;
+    };
   };
   system: {
     database: {
@@ -615,6 +632,94 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* 5-Star App Rating Analytics */}
+            {data.analytics.ratingAnalytics && (
+              <div className="rounded-xl bg-slate-900 border border-amber-500/30 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                      <Star className="w-5 h-5 fill-amber-400" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-white">User 5-Star App Rating Analytics</h4>
+                      <p className="text-[11px] text-slate-400">
+                        Automatic 30-minute logged-in rating prompts &amp; member feedback
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <div className="text-right">
+                      <div className="text-xl font-black text-amber-400 font-mono tabular-nums">
+                        {data.analytics.ratingAnalytics.averageRating.toFixed(2)} / 5.00 ★
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">
+                        {data.analytics.ratingAnalytics.totalRatings.toLocaleString()} rated user{data.analytics.ratingAnalytics.totalRatings === 1 ? '' : 's'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* Star Breakdown Bars */}
+                  <div className="space-y-2">
+                    {([5, 4, 3, 2, 1] as const).map((star) => {
+                      const count = data.analytics.ratingAnalytics?.breakdown?.[star] || 0;
+                      const total = data.analytics.ratingAnalytics?.totalRatings || 0;
+                      const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+                      return (
+                        <div key={star} className="flex items-center gap-2.5 text-xs">
+                          <span className="w-12 font-mono font-bold text-amber-300 shrink-0">{star} ★</span>
+                          <div className="flex-1 h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-amber-500 to-yellow-400 rounded-full transition-all"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="w-16 text-right font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
+                            {count} ({pct}%)
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Recent Ratings List */}
+                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-800/80 pr-1">
+                    {data.analytics.ratingAnalytics.recentRatings.length === 0 ? (
+                      <p className="py-6 text-center text-xs text-slate-400">
+                        No 5-star ratings submitted yet. Users are prompted automatically after 30 minutes of app usage.
+                      </p>
+                    ) : (
+                      data.analytics.ratingAnalytics.recentRatings.map((item) => (
+                        <div key={item.id} className="py-2 flex items-start justify-between gap-2 text-xs">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-white">{item.userName}</span>
+                              <span className="text-amber-400 font-mono text-[11px]">
+                                {'★'.repeat(Math.max(1, Math.min(5, item.rating)))}
+                                {'☆'.repeat(5 - Math.max(1, Math.min(5, item.rating)))}
+                              </span>
+                              {item.sessionMinutes > 0 && (
+                                <span className="text-[10px] text-slate-500 font-mono">
+                                  ({item.sessionMinutes}m session)
+                                </span>
+                              )}
+                            </div>
+                            {item.comment && (
+                              <p className="text-slate-300 text-[11px] break-words">"{item.comment}"</p>
+                            )}
+                          </div>
+                          <time className="text-[10px] text-slate-500 font-mono shrink-0">
+                            {new Date(item.updatedAt || item.createdAt).toLocaleDateString()}
+                          </time>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* System Activity Log & Error Log (2-column balanced split) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">

@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { SemaphoreOtpBox } from './SemaphoreOtpBox';
 import { SubscriptionCrownBadge, isSubscriptionActive } from './SubscriptionCrownBadge';
+import { DailyCheckinAndBadgesCard } from './DailyCheckinAndBadgesCard';
 import {
   Award,
   BadgeCheck,
@@ -154,6 +155,16 @@ export interface UserDashboardData {
   kycReviewedBy?: string;
   kycReviewedAt?: string;
   kycRejectionReason?: string;
+  dailyCheckinDay?: number;
+  lastCheckinDate?: string;
+  profileRewardClaimed?: boolean;
+  claimedLevelPasses?: number[];
+  claimedSymbols?: string[];
+  mysteryBonusClaimed?: boolean;
+  firstFoodOrderClaimed?: boolean;
+  firstInvestClaimed?: boolean;
+  firstLoanClaimed?: boolean;
+  firstAddMusicClaimed?: boolean;
   transactions: UserWalletTx[];
   updatedAt: string;
 }
@@ -1854,6 +1865,12 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         )}
         {renderFeedbackBanner()}
 
+        <DailyCheckinAndBadgesCard
+          dashboard={dashboard}
+          onDashboardAction={onDashboardAction}
+          actionError={actionError}
+        />
+
         {walletLockEnabled && (
           <div className="rounded-2xl bg-white dark:bg-[#0A1124] border border-slate-200 dark:border-slate-800 px-4 py-2.5 flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -2007,12 +2024,13 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             <button
               type="button"
               disabled={isBusy || (!walletCfg.allowConvert && currentUser.role !== 'admin')}
-              onClick={() =>
-                void onDashboardAction({
+              onClick={async () => {
+                const ok = await onDashboardAction({
                   action: 'choy_wallet_convert',
                   amount: Number(convertAmount),
-                })
-              }
+                });
+                if (ok) setConvertAmount('');
+              }}
               className="w-full py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <RefreshCw className="w-3.5 h-3.5" />
@@ -2275,7 +2293,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   if (section === 'subscription') {
     const proCfg = programsCfg.choyPro;
     const plans: Array<{
-      id: UserDashboardData['subscriptionPlan'];
+      id: string;
       title: string;
       priceLabel: string;
       choyLabel: string;
@@ -2289,25 +2307,25 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         desc: 'Standard Newsfeed, Direct Messages, Groupchat & Marketplace access.',
       },
       {
-        id: 'choy_pro_monthly',
-        title: 'Choy Pro Monthly',
-        priceLabel: `₱${proCfg.monthlyPhp.toLocaleString()} / mo`,
-        choyLabel: `${proCfg.monthlyChoy.toLocaleString()} CHOY`,
-        desc: 'Pro Crown badge, Priority AI, HD Video Calls & Choy Promo eligibility.',
+        id: 'starter',
+        title: 'Starter Plan',
+        priceLabel: '₱99 / mo',
+        choyLabel: '990 CHOY',
+        desc: 'Can get all games and entertainment crown access.',
       },
       {
-        id: 'choy_pro_annual',
-        title: 'Choy Pro Annual',
-        priceLabel: `₱${proCfg.annualPhp.toLocaleString()} / yr`,
-        choyLabel: `${proCfg.annualChoy.toLocaleString()} CHOY`,
-        desc: 'Best value 12-month Choy Pro pass with annual member perks.',
+        id: 'choy_pro_monthly',
+        title: 'Pro Plan',
+        priceLabel: '₱199 / mo',
+        choyLabel: '1,990 CHOY',
+        desc: 'Games, User Diary, Invest, Pro Crown badge & priority features.',
       },
       {
         id: 'vip_supporter',
-        title: 'VIP Supporter',
-        priceLabel: `₱${proCfg.vipPhp.toLocaleString()} / mo`,
-        choyLabel: `${proCfg.vipChoy.toLocaleString()} CHOY`,
-        desc: 'VIP priority support, all Pro perks & featured community badge.',
+        title: 'Enterprise Plan',
+        priceLabel: '₱299 / mo',
+        choyLabel: '2,990 CHOY',
+        desc: 'All features unlocked (All games, diary, invest, enterprise crown & priority support).',
       },
     ];
 

@@ -126,7 +126,7 @@ export const DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG: ChoyProgramsConfig = {
     ],
   },
   choyWallet: {
-    conversionRate: 2,
+    conversionRate: 10,
     minConvertPhp: 10,
     maxConvertPhp: 50000,
     allowConvert: true,

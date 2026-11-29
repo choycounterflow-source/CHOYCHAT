@@ -46,6 +46,10 @@ import {
   type StoredUserInvestment,
   type StoredPrivateKycAsset,
   type StoredBlogPost,
+  type StoredUserDiary,
+  type StoredDiaryFileItem,
+  type StoredAppStarRating,
+  type StoredProfileNote,
 } from './src/server/choyStore.ts';
 import {
   getSupabaseStorageStatus,
@@ -58,15 +62,23 @@ import {
   type PrivateKycSubfolder,
 } from './src/server/supabaseStorage.ts';
 import {
+  deleteDiaryFileFromR2,
+  fetchDiaryFileFromR2,
   fetchR2MediaStream,
+  getR2DiaryBucket,
   getR2StorageStatus,
   getR2VaultBackupStatus,
   inferMediaContentTypeFromPath,
+  isR2DiaryConfigured,
   isR2VaultConfigured,
+  loadEncryptedDiaryFromR2,
   loadEncryptedVaultFromR2,
+  resolveDiaryFileSpec,
   rewriteBrokenR2MediaUrl,
   runR2Diagnostic,
+  saveEncryptedDiaryToR2,
   saveEncryptedVaultToR2,
+  uploadDiaryFileToR2,
   uploadToR2Storage,
 } from './src/server/r2Storage.ts';
 
@@ -2732,7 +2744,7 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
     const user = req.choyUser!;
     touchUserPresence(user.name);
     const isAdmin = user.role === 'admin';
-    const [posts, allMessages, allUsers, knowledge, leaderboard, emojiLinks, newsfeedConfig, allAnnouncements, rawChatGroups, userDashboard, userDashboardMeta, choyProgramsConfig, musicTracks, longVideos] = await Promise.all([
+    const [posts, allMessages, allUsers, knowledge, leaderboard, emojiLinks, newsfeedConfig, allAnnouncements, rawChatGroups, userDashboard, userDashboardMeta, choyProgramsConfig, musicTracks, longVideos, rawProfileNotes] = await Promise.all([
       store.listPosts(),
       store.listMessages(),
       store.listUsers(isAdmin),
@@ -2747,6 +2759,7 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
       store.getChoyProgramsConfig(),
       store.listMusicTracks(),
       store.listLongVideos(),
+      store.listActiveProfileNotes(),
     ]);
     const activeEmojiLink = emojiLinks.find((l) => l.pinnedToAppIcon) || emojiLinks[0] || null;
 
@@ -2846,6 +2859,9 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
       userDashboardMeta,
       musicTracks,
       longVideos,
+      profileNotes: Object.fromEntries(
+        Object.entries(rawProfileNotes).filter(([uid]) => isAdmin || visibleUserIds.has(uid) || uid === user.id)
+      ),
       ...(isAdmin ? { ledger, settings } : {}),
     });
   } catch (err: unknown) {
@@ -4530,9 +4546,766 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
+    if (action === 'claim_daily_checkin') {
+      const addCoins = Number(req.body?.coins) || 10;
+      const nextDay = Number(req.body?.checkinDay) || 1;
+      const checkinDate = String(req.body?.checkinDate || new Date().toISOString().slice(0, 10));
+      if (dash.lastCheckinDate === checkinDate) {
+        return res.status(400).json({ error: 'Already claimed today!' });
+      }
+      const newSymbols = Array.isArray(req.body?.claimedSymbols) ? req.body.claimedSymbols.filter((s: unknown) => typeof s === 'string') : [];
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.dailyCheckinDay = nextDay;
+      dash.lastCheckinDate = checkinDate;
+      dash.claimedSymbols = newSymbols;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: `Daily Login Streak Check-in (+${addCoins} Choy Coins)`,
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'claim_mystery_bonus') {
+      if (dash.mysteryBonusClaimed) {
+        return res.status(400).json({ error: 'Mystery bonus already claimed.' });
+      }
+      const symbols = Array.isArray(dash.claimedSymbols) ? dash.claimedSymbols : [];
+      if (symbols.length < 7) {
+        return res.status(400).json({ error: 'You must collect all 7 daily mystery symbols first.' });
+      }
+      const addCoins = 500;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.mysteryBonusClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: '7-Day Mystery Code Puzzle Bonus (+500 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'claim_profile_reward') {
+      if (dash.profileRewardClaimed) {
+        return res.status(400).json({ error: 'Profile reward already claimed.' });
+      }
+      const isFilled = Boolean(dash.kycCompleteName && dash.kycAddress && dash.kycValidIdType);
+      if (!isFilled) {
+        return res.status(400).json({ error: 'Please complete your profile info first.' });
+      }
+      const addCoins = 75;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.profileRewardClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'Profile Information Completion Reward (+75 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'claim_level_pass') {
+      const levelNum = Number(req.body?.level) || 1;
+      const addCoins = Number(req.body?.coins) || 50;
+      const claimedList = Array.isArray(dash.claimedLevelPasses) ? dash.claimedLevelPasses : [];
+      if (claimedList.includes(levelNum)) {
+        return res.status(400).json({ error: 'Level pass reward already claimed.' });
+      }
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.claimedLevelPasses = [...claimedList, levelNum];
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: `Level ${levelNum} Pass Reward (+${addCoins} Choy Coins)`,
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'first_food_order') {
+      if (dash.firstFoodOrderClaimed) {
+        return res.status(400).json({ error: 'First food order bonus already claimed.' });
+      }
+      const orders = await store.listMarketplaceOrders();
+      const hasOrder = orders.some((o) => o.userId === user.id && o.status !== 'cancelled');
+      if (!hasOrder) {
+        return res.status(400).json({ error: 'Place your first food order in Marketplace first to claim +250 Choy Coins.' });
+      }
+      const addCoins = 250;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.firstFoodOrderClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'First Food Order Milestone Bonus (+250 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'first_invest') {
+      if (dash.firstInvestClaimed) {
+        return res.status(400).json({ error: 'First investment bonus already claimed.' });
+      }
+      const investments = await store.listUserInvestments();
+      const hasInvest = investments.some((inv) => inv.userId === user.id);
+      if (!hasInvest) {
+        return res.status(400).json({ error: 'Make your first investment in Invest Hub first to claim +350 Choy Coins.' });
+      }
+      const addCoins = 350;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.firstInvestClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'First Investment Milestone Bonus (+350 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'first_loan') {
+      if (dash.firstLoanClaimed) {
+        return res.status(400).json({ error: 'First loan bonus already claimed.' });
+      }
+      const loans = await store.listLoanApplications();
+      const hasLoan = loans.some((l) => l.userId === user.id);
+      if (!hasLoan) {
+        return res.status(400).json({ error: 'Submit your first community loan application first to claim +200 Choy Coins.' });
+      }
+      const addCoins = 200;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.firstLoanClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'First Community Loan Milestone Bonus (+200 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'first_add_music') {
+      if (dash.firstAddMusicClaimed) {
+        return res.status(400).json({ error: 'First add music reward already claimed.' });
+      }
+      const tracks = await store.listMusicTracks();
+      const hasTrack = tracks.some((t) => t.uploadedById === user.id);
+      if (!hasTrack) {
+        return res.status(400).json({ error: 'Add or upload your first MP3 music track first to claim +20 Choy Coins.' });
+      }
+      const addCoins = 20;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.firstAddMusicClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'First Add Music Milestone Bonus (+20 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
     return res.status(400).json({ error: 'Unknown dashboard action.' });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update user dashboard' });
+  }
+});
+
+// ---- 5-STAR APP RATING (30-MIN AUTO PROMPT & ADMIN ANALYTICS) ----
+app.get('/api/choy/app-rating/my', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const allRatings = await store.listAppRatings();
+    const myRating = allRatings.find((r) => r.userId === user.id) || null;
+    return res.json({ ok: true, myRating });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to check rating status' });
+  }
+});
+
+app.post('/api/choy/app-rating', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin rating request blocked' });
+    }
+    const user = req.choyUser!;
+    const rawRating = Math.round(Number(req.body?.rating));
+    if (!Number.isInteger(rawRating) || rawRating < 1 || rawRating > 5) {
+      return res.status(400).json({ error: 'Please select a star rating between 1 and 5.' });
+    }
+    const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0, 400) : '';
+    const sessionMinutes = Math.max(0, Math.min(1440, Math.round(Number(req.body?.sessionMinutes) || 0)));
+    const allRatings = await store.listAppRatings();
+    const prev = allRatings.find((r) => r.userId === user.id);
+    const now = new Date().toISOString();
+    const entry: StoredAppStarRating = {
+      id: prev?.id || `rate_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      rating: rawRating as 1 | 2 | 3 | 4 | 5,
+      comment,
+      sessionMinutes,
+      createdAt: prev?.createdAt || now,
+      updatedAt: now,
+    };
+    await store.saveAppRating(entry);
+    await store.appendActivityLog({
+      category: 'system',
+      actor: user.name,
+      message: `Submitted ${rawRating}-star app rating${comment ? `: "${comment.slice(0, 80)}"` : ''}`,
+    });
+    return res.json({ ok: true, myRating: entry });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save app rating' });
+  }
+});
+
+// ---- 24-HOUR EXPIRING PROFILE ICON NOTES (SAME AS MY DAY) ----
+app.post('/api/choy/profile-note', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 100) : '';
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 12) : '';
+    if (!text) {
+      return res.status(400).json({ error: 'Please write a short note for your profile icon.' });
+    }
+    const createdAt = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const note: StoredProfileNote = {
+      userId: user.id,
+      userName: user.name,
+      text,
+      emoji: emoji || '💬',
+      createdAt,
+      expiresAt,
+    };
+    const profileNotes = await store.setUserProfileNote(note);
+    broadcastSync('users');
+    return res.json({ ok: true, note, profileNotes });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save profile note' });
+  }
+});
+
+app.delete('/api/choy/profile-note', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const profileNotes = await store.clearUserProfileNote(user.id);
+    broadcastSync('users');
+    return res.json({ ok: true, profileNotes });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to clear profile note' });
+  }
+});
+
+// ---- USER DIARY & OFFICE SUITE (BACKEND + CLOUDFLARE R2 CLOUD SYNC) ----
+const DIARY_LOCAL_DIR = path.resolve(LOCAL_MEDIA_ROOT, 'diary_files');
+const DIARY_UNLOCK_SECRET = crypto.randomBytes(32);
+
+function createDiaryUnlockToken(userId: string, pinHash: string): string {
+  const exp = Date.now() + 2 * 60 * 60 * 1000;
+  const ver = pinHash.slice(0, 12);
+  const payload = `${userId}.${ver}.${exp}`;
+  const sig = crypto.createHmac('sha256', DIARY_UNLOCK_SECRET).update(payload, 'utf8').digest('hex');
+  return Buffer.from(`${payload}.${sig}`, 'utf8').toString('base64url');
+}
+
+function verifyDiaryUnlockToken(token: string | undefined, userId: string, pinHash?: string): boolean {
+  if (!pinHash) return true;
+  if (!token || typeof token !== 'string') return false;
+  try {
+    const decoded = Buffer.from(token.trim(), 'base64url').toString('utf8');
+    const parts = decoded.split('.');
+    if (parts.length !== 4) return false;
+    const [tokUid, tokVer, tokExpStr, tokSig] = parts;
+    if (tokUid !== userId || tokVer !== pinHash.slice(0, 12)) return false;
+    const exp = Number(tokExpStr);
+    if (!Number.isFinite(exp) || Date.now() > exp) return false;
+    const payload = `${tokUid}.${tokVer}.${tokExpStr}`;
+    const expectedSig = crypto.createHmac('sha256', DIARY_UNLOCK_SECRET).update(payload, 'utf8').digest('hex');
+    return timingSafeStringEqual(tokSig, expectedSig);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeDiaryForClient(diary: StoredUserDiary) {
+  const { pinHash, ...rest } = diary;
+  return {
+    ...rest,
+    hasPin: Boolean(pinHash),
+    r2Configured: isR2DiaryConfigured(),
+    bucketName: getR2DiaryBucket(),
+  };
+}
+
+function resolveConfinedLocalDiaryFilePath(userId: string, fileName: string): string | null {
+  const safeUserDir = userId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140);
+  if (!safeUserDir || !safeName || safeName.includes('..')) return null;
+  const userBase = path.resolve(DIARY_LOCAL_DIR, safeUserDir);
+  if (!userBase.startsWith(DIARY_LOCAL_DIR + path.sep)) return null;
+  const resolved = path.resolve(userBase, safeName);
+  if (!resolved.startsWith(userBase + path.sep)) return null;
+  return resolved;
+}
+
+async function persistDiaryWithOptionalR2Sync(diary: StoredUserDiary): Promise<{
+  diary: StoredUserDiary;
+  r2Error?: string;
+}> {
+  let working = store.normalizeUserDiary(diary.userId, diary);
+  let r2Error: string | undefined;
+  if (isR2DiaryConfigured()) {
+    try {
+      const r2Res = await saveEncryptedDiaryToR2(working.userId, working);
+      working = {
+        ...working,
+        lastR2SyncedAt: r2Res.savedAt,
+        r2Bucket: r2Res.bucket,
+      };
+    } catch (err: unknown) {
+      r2Error = err instanceof Error ? err.message : 'Cloudflare R2 sync failed';
+    }
+  }
+  const saved = await store.saveUserDiary(working);
+  return { diary: saved, r2Error };
+}
+
+async function hydrateDiaryFromR2IfNeeded(userId: string): Promise<StoredUserDiary> {
+  let localDiary = await store.getUserDiary(userId);
+  if (isR2DiaryConfigured()) {
+    try {
+      const r2Loaded = await loadEncryptedDiaryFromR2<StoredUserDiary>(userId);
+      if (r2Loaded && r2Loaded.snapshot) {
+        const remote = store.normalizeUserDiary(userId, r2Loaded.snapshot);
+        const localTs = Date.parse(localDiary.updatedAt || '') || 0;
+        const remoteTs = Date.parse(remote.updatedAt || '') || 0;
+        const isLocalFreshEmpty =
+          !localDiary.pinHash &&
+          localDiary.files.length === 0 &&
+          localDiary.keyValuePairs.length === 0 &&
+          localDiary.notes.length <= 1;
+        if (isLocalFreshEmpty || remoteTs > localTs) {
+          localDiary = await store.saveUserDiary({
+            ...remote,
+            lastR2SyncedAt: r2Loaded.savedAt,
+            r2Bucket: r2Loaded.bucket,
+          });
+        }
+      }
+    } catch {
+      // Keep local/DB copy if R2 read temporarily fails
+    }
+  }
+  return localDiary;
+}
+
+app.get('/api/choy/diary', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const diary = await hydrateDiaryFromR2IfNeeded(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    const unlocked = verifyDiaryUnlockToken(diaryToken, user.id, diary.pinHash);
+    if (!unlocked) {
+      return res.json({
+        ok: true,
+        locked: true,
+        hasPin: true,
+        r2Configured: isR2DiaryConfigured(),
+        bucketName: getR2DiaryBucket(),
+        lastR2SyncedAt: diary.lastR2SyncedAt || null,
+      });
+    }
+    return res.json({
+      ok: true,
+      locked: false,
+      diary: sanitizeDiaryForClient(diary),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load diary' });
+  }
+});
+
+app.post('/api/choy/diary/verify-pin', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const diary = await hydrateDiaryFromR2IfNeeded(user.id);
+    if (!diary.pinHash) {
+      return res.json({ ok: true, unlocked: true, diary: sanitizeDiaryForClient(diary) });
+    }
+    const rateKey = `diary_pin:${user.id}`;
+    const lockCheck = checkWalletPinRateLimit(rateKey);
+    if (!lockCheck.allowed) {
+      return res.status(429).json({
+        error: `Too many incorrect Diary PIN attempts. Try again in ${lockCheck.retryAfterSec}s.`,
+      });
+    }
+    const candidate = String(req.body?.pin || '').trim();
+    if (!candidate || !verifyPin(candidate, diary.pinHash)) {
+      const failState = recordWalletPinFailure(rateKey);
+      return res.status(403).json({
+        error:
+          failState.retryAfterSec > 0
+            ? `Too many incorrect PIN attempts. Locked for ${failState.retryAfterSec}s.`
+            : `Incorrect Diary PIN. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+      });
+    }
+    clearWalletPinFailures(rateKey);
+    const diaryToken = createDiaryUnlockToken(user.id, diary.pinHash);
+    return res.json({
+      ok: true,
+      unlocked: true,
+      diaryToken,
+      diary: sanitizeDiaryForClient(diary),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'PIN verification failed' });
+  }
+});
+
+app.post('/api/choy/diary/pin', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const diary = await store.getUserDiary(user.id);
+    const newPin = String(req.body?.newPin || '').trim();
+    const removePin = Boolean(req.body?.removePin);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    const currentPin = String(req.body?.currentPin || '').trim();
+
+    if (diary.pinHash) {
+      const hasToken = verifyDiaryUnlockToken(diaryToken, user.id, diary.pinHash);
+      const hasValidCurrentPin = Boolean(currentPin && verifyPin(currentPin, diary.pinHash));
+      if (!hasToken && !hasValidCurrentPin) {
+        return res.status(403).json({ error: 'Unlock your diary or provide your current PIN first.' });
+      }
+    }
+
+    let nextPinHash: string | undefined;
+    if (!removePin) {
+      if (newPin.length < 4 || newPin.length > 12) {
+        return res.status(400).json({ error: 'Diary PIN must be 4 to 12 characters.' });
+      }
+      nextPinHash = hashPin(newPin);
+    }
+
+    const updated = { ...diary, pinHash: nextPinHash };
+    const { diary: saved, r2Error } = await persistDiaryWithOptionalR2Sync(updated);
+    const nextToken = saved.pinHash ? createDiaryUnlockToken(user.id, saved.pinHash) : undefined;
+    return res.json({
+      ok: true,
+      diaryToken: nextToken,
+      diary: sanitizeDiaryForClient(saved),
+      r2Warning: r2Error,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update Diary PIN' });
+  }
+});
+
+app.post('/api/choy/diary/save', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const current = await store.getUserDiary(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    if (!verifyDiaryUnlockToken(diaryToken, user.id, current.pinHash)) {
+      return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+    }
+
+    const nextDiary = store.normalizeUserDiary(user.id, {
+      ...current,
+      notes: req.body?.notes !== undefined ? req.body.notes : current.notes,
+      keyValuePairs: req.body?.keyValuePairs !== undefined ? req.body.keyValuePairs : current.keyValuePairs,
+      officeDocs: req.body?.officeDocs !== undefined ? req.body.officeDocs : current.officeDocs,
+      pinHash: current.pinHash,
+      files: current.files,
+    });
+
+    const { diary: saved, r2Error } = await persistDiaryWithOptionalR2Sync(nextDiary);
+    return res.json({
+      ok: true,
+      diary: sanitizeDiaryForClient(saved),
+      r2Synced: !r2Error && isR2DiaryConfigured(),
+      r2Warning: r2Error,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save diary' });
+  }
+});
+
+app.post('/api/choy/diary/sync-r2', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const current = await store.getUserDiary(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    if (!verifyDiaryUnlockToken(diaryToken, user.id, current.pinHash)) {
+      return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+    }
+    if (!isR2DiaryConfigured()) {
+      return res.status(400).json({ error: 'Cloudflare R2 credentials are not configured on the server yet.' });
+    }
+    const r2Res = await saveEncryptedDiaryToR2(user.id, current);
+    const saved = await store.saveUserDiary({
+      ...current,
+      lastR2SyncedAt: r2Res.savedAt,
+      r2Bucket: r2Res.bucket,
+    });
+    return res.json({
+      ok: true,
+      syncedAt: r2Res.savedAt,
+      bucket: r2Res.bucket,
+      sizeBytes: r2Res.sizeBytes,
+      diary: sanitizeDiaryForClient(saved),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to sync diary to R2' });
+  }
+});
+
+app.post(
+  '/api/choy/diary/files',
+  requireAuth,
+  express.raw({ type: () => true, limit: '26mb' }),
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!isAdminMutationCsrfSafe(req)) {
+        return res.status(403).json({ error: 'Cross-origin upload blocked' });
+      }
+      const user = req.choyUser!;
+      const current = await store.getUserDiary(user.id);
+      const diaryToken = String(req.headers['x-diary-token'] || '');
+      if (!verifyDiaryUnlockToken(diaryToken, user.id, current.pinHash)) {
+        return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+      }
+
+      const contentTypeHeader = String(req.headers['content-type'] || '');
+      let fileBuffer: Buffer;
+      let originalFileName: string;
+      let fileMimeType: string;
+      let category: StoredDiaryFileItem['category'] = 'upload';
+
+      if (contentTypeHeader.includes('application/json') && Buffer.isBuffer(req.body)) {
+        const parsed = JSON.parse(req.body.toString('utf8')) as {
+          fileName?: string;
+          content?: string;
+          mimeType?: string;
+          category?: StoredDiaryFileItem['category'];
+        };
+        const rawText = typeof parsed.content === 'string' ? parsed.content : '';
+        if (!rawText) {
+          return res.status(400).json({ error: 'Document content cannot be empty.' });
+        }
+        originalFileName = sanitizeDownloadFileName(parsed.fileName, 'diary-document.txt');
+        fileMimeType = String(parsed.mimeType || 'text/plain; charset=utf-8');
+        if (parsed.category && ['word', 'sheet', 'excel', 'ppt', 'note', 'upload'].includes(parsed.category)) {
+          category = parsed.category;
+        }
+        fileBuffer = Buffer.from(rawText, 'utf8');
+      } else {
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+          return res.status(400).json({ error: 'No diary file data received.' });
+        }
+        fileBuffer = req.body;
+        const rawHeaderName = req.headers['x-diary-filename']
+          ? decodeURIComponent(String(req.headers['x-diary-filename']))
+          : 'diary-file';
+        originalFileName = sanitizeDownloadFileName(rawHeaderName, 'diary-file');
+        fileMimeType = contentTypeHeader || 'application/octet-stream';
+        const rawCat = String(req.headers['x-diary-category'] || 'upload');
+        if (['word', 'sheet', 'excel', 'ppt', 'note', 'upload'].includes(rawCat)) {
+          category = rawCat as StoredDiaryFileItem['category'];
+        }
+      }
+
+      const spec = resolveDiaryFileSpec(fileMimeType, originalFileName);
+      if (!spec) {
+        return res.status(400).json({
+          error:
+            'Unsupported diary file format. Allowed: TXT, MD, CSV, JSON, HTML, PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, RTF, ZIP, images, audio, and MP4/WebM.',
+        });
+      }
+      if (!originalFileName.includes('.')) {
+        originalFileName = `${originalFileName}${spec.ext}`;
+      }
+
+      let newFileEntry: StoredDiaryFileItem;
+      if (isR2DiaryConfigured()) {
+        const uploaded = await uploadDiaryFileToR2(user.id, fileBuffer, fileMimeType, originalFileName);
+        newFileEntry = {
+          id: uploaded.fileId,
+          userId: user.id,
+          fileName: originalFileName,
+          category,
+          mimeType: uploaded.mimeType,
+          sizeBytes: uploaded.sizeBytes,
+          storageProvider: 'r2',
+          storageKey: uploaded.objectKey,
+          r2Bucket: uploaded.bucket,
+          createdAt: new Date().toISOString(),
+        };
+      } else {
+        const fileId = `df_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+        const localName = `${fileId}${spec.ext}`;
+        const localPath = resolveConfinedLocalDiaryFilePath(user.id, localName);
+        if (!localPath) {
+          return res.status(400).json({ error: 'Invalid diary storage path.' });
+        }
+        await fs.promises.mkdir(path.dirname(localPath), { recursive: true });
+        await fs.promises.writeFile(localPath, fileBuffer);
+        newFileEntry = {
+          id: fileId,
+          userId: user.id,
+          fileName: originalFileName,
+          category,
+          mimeType: spec.mime,
+          sizeBytes: fileBuffer.length,
+          storageProvider: 'local',
+          storageKey: localName,
+          createdAt: new Date().toISOString(),
+        };
+      }
+
+      const updated = {
+        ...current,
+        files: [newFileEntry, ...current.files].slice(0, 300),
+      };
+      const { diary: saved, r2Error } = await persistDiaryWithOptionalR2Sync(updated);
+      return res.status(201).json({
+        ok: true,
+        file: newFileEntry,
+        diary: sanitizeDiaryForClient(saved),
+        r2Warning: r2Error,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to save diary file';
+      return res.status(500).json({ error: msg });
+    }
+  }
+);
+
+app.get('/api/choy/diary/files/:fileId', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const fileId = String(req.params.fileId || '').trim();
+    const diary = await hydrateDiaryFromR2IfNeeded(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || req.query.dt || '');
+    if (!verifyDiaryUnlockToken(diaryToken, user.id, diary.pinHash)) {
+      return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+    }
+
+    const fileEntry = diary.files.find((f) => f.id === fileId && f.userId === user.id);
+    if (!fileEntry) {
+      return res.status(404).json({ error: 'Diary file not found.' });
+    }
+
+    const downloadName = sanitizeDownloadFileName(fileEntry.fileName, 'diary-file');
+    res.setHeader('Content-Type', fileEntry.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    if (fileEntry.storageProvider === 'r2') {
+      const upstream = await fetchDiaryFileFromR2(fileEntry.storageKey);
+      if (!upstream || !upstream.ok || !upstream.body) {
+        return res.status(404).json({ error: 'Diary file could not be fetched from Cloudflare R2.' });
+      }
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as Parameters<typeof Readable.fromWeb>[0]);
+      nodeStream.pipe(res);
+      return;
+    }
+
+    const localPath = resolveConfinedLocalDiaryFilePath(user.id, fileEntry.storageKey);
+    if (!localPath || !fs.existsSync(localPath)) {
+      return res.status(404).json({ error: 'Local diary file not found.' });
+    }
+    return res.sendFile(localPath);
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to download diary file' });
+  }
+});
+
+app.delete('/api/choy/diary/files/:fileId', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin delete blocked' });
+    }
+    const user = req.choyUser!;
+    const fileId = String(req.params.fileId || '').trim();
+    const current = await store.getUserDiary(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    if (!verifyDiaryUnlockToken(diaryToken, user.id, current.pinHash)) {
+      return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+    }
+
+    const target = current.files.find((f) => f.id === fileId && f.userId === user.id);
+    if (!target) {
+      return res.status(404).json({ error: 'Diary file not found.' });
+    }
+
+    if (target.storageProvider === 'r2') {
+      await deleteDiaryFileFromR2(target.storageKey).catch(() => false);
+    } else {
+      const localPath = resolveConfinedLocalDiaryFilePath(user.id, target.storageKey);
+      if (localPath && fs.existsSync(localPath)) {
+        await fs.promises.unlink(localPath).catch(() => undefined);
+      }
+    }
+
+    const updated = {
+      ...current,
+      files: current.files.filter((f) => f.id !== fileId),
+    };
+    const { diary: saved, r2Error } = await persistDiaryWithOptionalR2Sync(updated);
+    return res.json({
+      ok: true,
+      diary: sanitizeDiaryForClient(saved),
+      r2Warning: r2Error,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete diary file' });
   }
 });
 
@@ -8140,6 +8913,7 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
       visitorStats,
       blogPosts,
       contactMessages,
+      appRatings,
     ] = await Promise.all([
       store.listUsers(true),
       store.listAllUserDashboards(),
@@ -8153,6 +8927,7 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
       store.getVisitorStats(),
       store.listBlogPosts(),
       store.listContactMessages(),
+      store.listAppRatings(),
     ]);
     const dbLatencyMs = Math.max(1, Date.now() - dbPingStart);
 
@@ -8241,6 +9016,23 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
         activityLogs: activityLogs.slice(0, 40),
         errorLogs: errorLogs.slice(0, 40),
         unresolvedErrorCount: errorLogs.filter((e) => !e.resolved).length,
+        ratingAnalytics: (() => {
+          const breakdown: Record<1 | 2 | 3 | 4 | 5, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+          let sum = 0;
+          for (const r of appRatings) {
+            const star = Math.max(1, Math.min(5, Math.round(Number(r.rating) || 5))) as 1 | 2 | 3 | 4 | 5;
+            breakdown[star] += 1;
+            sum += star;
+          }
+          const totalRatings = appRatings.length;
+          const averageRating = totalRatings > 0 ? Math.round((sum / totalRatings) * 100) / 100 : 0;
+          return {
+            totalRatings,
+            averageRating,
+            breakdown,
+            recentRatings: appRatings.slice(0, 30),
+          };
+        })(),
       },
       system: {
         database: {

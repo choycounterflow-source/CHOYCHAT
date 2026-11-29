@@ -105,7 +105,9 @@ import {
   Banknote,
   Bookmark,
   BookmarkCheck,
-  Lock
+  Lock,
+  Star,
+  StickyNote
 } from 'lucide-react';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -218,6 +220,14 @@ import {
   syncSnapshotToFirestore,
   type CloudBackupSnapshot,
 } from './services/firebaseCloudSync';
+import { AppStarRatingModal } from './components/AppStarRatingModal';
+import {
+  ProfileNotesStrip,
+  ProfileNoteComposerModal,
+  isProfileNoteActive,
+  formatNoteTimeLeft,
+  type ProfileNoteRecord,
+} from './components/ProfileNoteComponents';
 
 type SelectableNewsfeed = 'feed_a' | 'feed_b' | 'feed_c' | 'feed_bc';
 type PostNewsfeed = SelectableNewsfeed | 'both';
@@ -1615,6 +1625,13 @@ export default function App() {
   const [forwardingTarget, setForwardingTarget] = useState<string | null>(null);
   const [forwardedTargets, setForwardedTargets] = useState<string[]>([]);
   const profileAvatarInputRef = useRef<HTMLInputElement | null>(null);
+  const [profileNotes, setProfileNotes] = useState<Record<string, ProfileNoteRecord>>({});
+  const [showProfileNoteModal, setShowProfileNoteModal] = useState(false);
+  const [showStarRatingModal, setShowStarRatingModal] = useState(false);
+  const [myAppRating, setMyAppRating] = useState<{ rating: number; comment: string } | null>(null);
+  const [ratingDismissedForSession, setRatingDismissedForSession] = useState(false);
+  const [sessionMinutesElapsed, setSessionMinutesElapsed] = useState(0);
+  const loginSessionStartRef = useRef<number>(Date.now());
   const soundCtxRef = useRef<AudioContext | null>(null);
   const syncSeqRef = useRef(0);
   const syncInFlightRef = useRef(false);
@@ -2153,6 +2170,8 @@ export default function App() {
       forwardingMessage ||
       isAppIconShareModalOpen ||
       isPrivacyModalOpen ||
+      showProfileNoteModal ||
+      showStarRatingModal ||
       isChoyAIPopupOpen ||
       isMenuDrawerOpen ||
       isSearchOpen
@@ -2239,6 +2258,8 @@ export default function App() {
     if (selectedProfileUser) return 'Close Profile';
     if (forwardingMessage) return 'Close Forward';
     if (isAppIconShareModalOpen || isPrivacyModalOpen) return 'Close';
+    if (showProfileNoteModal) return 'Close Note';
+    if (showStarRatingModal) return 'Close Rating';
     if (isChoyAIPopupOpen) return 'Close Choy AI';
     if (isMenuDrawerOpen) return 'Close Menu';
     if (isSearchOpen) return 'Close Search';
@@ -2291,6 +2312,15 @@ export default function App() {
     }
     if (isPrivacyModalOpen) {
       setIsPrivacyModalOpen(false);
+      return;
+    }
+    if (showProfileNoteModal) {
+      setShowProfileNoteModal(false);
+      return;
+    }
+    if (showStarRatingModal) {
+      setRatingDismissedForSession(true);
+      setShowStarRatingModal(false);
       return;
     }
     if (isChoyAIPopupOpen) {
@@ -2347,6 +2377,8 @@ export default function App() {
     forwardingMessage,
     isAppIconShareModalOpen,
     isPrivacyModalOpen,
+    showProfileNoteModal,
+    showStarRatingModal,
     isChoyAIPopupOpen,
     isMenuDrawerOpen,
     isSearchOpen,
@@ -2722,6 +2754,9 @@ export default function App() {
       }
       if (Array.isArray(data.longVideos)) {
         setMediaLongVideos(data.longVideos as LongVideoItem[]);
+      }
+      if (data.profileNotes && typeof data.profileNotes === 'object') {
+        setProfileNotes(data.profileNotes as Record<string, ProfileNoteRecord>);
       }
       if (data.settings) {
         setUnitPrices({
@@ -5688,6 +5723,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    const logoutUid = currentUser?.id;
     fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
     setAuthToken(null);
     setCurrentUser(null);
@@ -5699,8 +5735,17 @@ export default function App() {
     setLedgerRows([]);
     setLeaderboard([]);
     setBlockedUsers([]);
+    setProfileNotes({});
+    setMyAppRating(null);
+    setRatingDismissedForSession(false);
+    setSessionMinutesElapsed(0);
+    setShowStarRatingModal(false);
+    setShowProfileNoteModal(false);
     try {
       window.localStorage.removeItem(NAV_PERSIST_KEY);
+      if (logoutUid) {
+        window.sessionStorage.removeItem(`choychat_login_ts_${logoutUid}`);
+      }
     } catch {
       // ignore
     }
@@ -6169,6 +6214,14 @@ export default function App() {
         else if (act === 'update_subscription') setUserDashboardNotice('Subscription plan updated!');
         else if (act === 'accept_rules') setUserDashboardNotice('Community Rules accepted!');
         else if (act === 'sign_acknowledgment') setUserDashboardNotice('Acknowledgment signed & saved!');
+        else if (act === 'claim_daily_checkin') setUserDashboardNotice('Daily check-in claimed & symbol revealed!');
+        else if (act === 'claim_mystery_bonus') setUserDashboardNotice('7-Day Mystery Code Bonus (+500 CHOY) claimed!');
+        else if (act === 'claim_profile_reward') setUserDashboardNotice('Profile reward (+75 CHOY) claimed!');
+        else if (act === 'claim_level_pass') setUserDashboardNotice('Level Pass reward claimed!');
+        else if (act === 'first_food_order') setUserDashboardNotice('First Food Order (+250 CHOY) claimed!');
+        else if (act === 'first_invest') setUserDashboardNotice('First Investment (+350 CHOY) claimed!');
+        else if (act === 'first_loan') setUserDashboardNotice('First Loan (+200 CHOY) claimed!');
+        else if (act === 'first_add_music') setUserDashboardNotice('First Add Music (+20 CHOY) claimed!');
         setTimeout(() => setUserDashboardNotice(''), 3500);
         return true;
       } catch (err) {
@@ -6180,6 +6233,104 @@ export default function App() {
     },
     [currentUser, isUserDashboardBusy, apiFetch]
   );
+
+  // 30-Minute Usage Auto 5-Star Rating Prompt + My Rating Loader
+  useEffect(() => {
+    if (!currentUser?.id || !authToken) return;
+    let cancelled = false;
+    const key = `choychat_login_ts_${currentUser.id}`;
+    let startTs = Date.now();
+    try {
+      const savedTs = Number(window.sessionStorage.getItem(key) || 0);
+      if (Number.isFinite(savedTs) && savedTs > 0 && savedTs <= Date.now()) {
+        startTs = savedTs;
+      } else {
+        window.sessionStorage.setItem(key, String(startTs));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    loginSessionStartRef.current = startTs;
+    setSessionMinutesElapsed(Math.floor((Date.now() - startTs) / 60000));
+
+    void apiFetch('/api/choy/app-rating/my')
+      .then((res: { myRating?: { rating?: number; comment?: string } | null }) => {
+        if (cancelled) return;
+        if (res?.myRating && typeof res.myRating.rating === 'number') {
+          setMyAppRating({
+            rating: res.myRating.rating,
+            comment: String(res.myRating.comment || ''),
+          });
+        } else {
+          setMyAppRating(null);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, authToken, apiFetch]);
+
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const checkThirtyMinutes = () => {
+      const elapsedMs = Date.now() - loginSessionStartRef.current;
+      const mins = Math.max(0, Math.floor(elapsedMs / 60000));
+      setSessionMinutesElapsed(mins);
+      if (
+        !myAppRating &&
+        !ratingDismissedForSession &&
+        elapsedMs >= 30 * 60 * 1000
+      ) {
+        setShowStarRatingModal(true);
+      }
+    };
+    checkThirtyMinutes();
+    const timerId = window.setInterval(checkThirtyMinutes, 30000);
+    return () => window.clearInterval(timerId);
+  }, [currentUser?.id, myAppRating, ratingDismissedForSession]);
+
+  const handleSubmitAppRating = useCallback(
+    async (rating: number, comment: string) => {
+      const mins = Math.max(0, Math.floor((Date.now() - loginSessionStartRef.current) / 60000));
+      const res = (await apiFetch('/api/choy/app-rating', {
+        method: 'POST',
+        body: JSON.stringify({ rating, comment, sessionMinutes: mins }),
+      })) as { myRating?: { rating: number; comment: string } };
+      setMyAppRating({
+        rating: res?.myRating?.rating || rating,
+        comment: res?.myRating?.comment ?? comment,
+      });
+      setRatingDismissedForSession(true);
+      showNotice(`Thank you for your ${rating}-star rating!`);
+    },
+    [apiFetch]
+  );
+
+  const handleSaveProfileNote = useCallback(
+    async (text: string, emoji: string) => {
+      const res = (await apiFetch('/api/choy/profile-note', {
+        method: 'POST',
+        body: JSON.stringify({ text, emoji }),
+      })) as { profileNotes?: Record<string, ProfileNoteRecord> };
+      if (res?.profileNotes) {
+        setProfileNotes(res.profileNotes);
+      }
+      showNotice('Profile icon note posted! Expires automatically in 24 hours.');
+    },
+    [apiFetch]
+  );
+
+  const handleClearProfileNote = useCallback(async () => {
+    const res = (await apiFetch('/api/choy/profile-note', {
+      method: 'DELETE',
+    })) as { profileNotes?: Record<string, ProfileNoteRecord> };
+    if (res?.profileNotes) {
+      setProfileNotes(res.profileNotes);
+    }
+    showNotice('Profile icon note cleared.');
+  }, [apiFetch]);
 
   const handleWalletPinAction = useCallback(
     async (payload: Record<string, unknown>): Promise<WalletActionResponse> => {
@@ -8848,17 +8999,27 @@ export default function App() {
             className="w-full rounded-2xl bg-gradient-to-br from-white to-[#EEF3FB] hover:from-white hover:to-[#E2ECFA] dark:from-[#16244A] dark:to-[#0D1631] dark:hover:from-[#1B2D5C] dark:hover:to-[#111E42] border border-slate-200/95 dark:border-[#2A4075] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_8px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_12px_rgba(2,6,23,0.45)] p-3.5 text-left transition space-y-3"
           >
             <div className="flex items-center gap-3">
-              {isCustomAvatar(getUserAvatar(currentUser)) ? (
-                <img
-                  src={getUserAvatar(currentUser)}
-                  alt={currentUser.name}
-                  className="w-11 h-11 rounded-full object-cover bg-slate-900 shrink-0 border-2 border-blue-500/50 dark:border-sky-400/55 shadow-md"
-                />
-              ) : (
-                <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] text-white font-extrabold text-base flex items-center justify-center shrink-0 border border-blue-300/70 dark:border-sky-300/60 shadow-md">
-                  {(currentUser.name || 'U').trim().charAt(0).toUpperCase()}
-                </div>
-              )}
+              <div className="relative shrink-0">
+                {isCustomAvatar(getUserAvatar(currentUser)) ? (
+                  <img
+                    src={getUserAvatar(currentUser)}
+                    alt={currentUser.name}
+                    className="w-11 h-11 rounded-full object-cover bg-slate-900 border-2 border-blue-500/50 dark:border-sky-400/55 shadow-md"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] text-white font-extrabold text-base flex items-center justify-center border border-blue-300/70 dark:border-sky-300/60 shadow-md">
+                    {(currentUser.name || 'U').trim().charAt(0).toUpperCase()}
+                  </div>
+                )}
+                {isProfileNoteActive(profileNotes[currentUser.id]) && (
+                  <span
+                    title={`${profileNotes[currentUser.id].emoji || '💬'} ${profileNotes[currentUser.id].text} (${formatNoteTimeLeft(profileNotes[currentUser.id].expiresAt)})`}
+                    className="absolute -top-2 -right-2 px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black shadow border border-white dark:border-slate-900"
+                  >
+                    {profileNotes[currentUser.id].emoji || '💬'}
+                  </span>
+                )}
+              </div>
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-[15px] font-bold text-slate-950 dark:text-white truncate leading-tight">
@@ -8871,6 +9032,11 @@ export default function App() {
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[#1D4ED8] dark:text-sky-300 mt-0.5">
                   {isAdmin ? 'ADMIN' : 'CUSTOMER'}
                 </div>
+                {isProfileNoteActive(profileNotes[currentUser.id]) && (
+                  <div className="mt-1 px-2 py-0.5 rounded-lg bg-amber-100/90 dark:bg-amber-500/20 border border-amber-300/70 dark:border-amber-500/40 text-[10px] font-bold text-amber-900 dark:text-amber-200 truncate">
+                    {profileNotes[currentUser.id].emoji || '💬'} {profileNotes[currentUser.id].text}
+                  </div>
+                )}
               </div>
             </div>
             <div className="space-y-1.5 text-[12.5px] text-slate-700 dark:text-slate-200">
@@ -9362,6 +9528,14 @@ export default function App() {
                           <Crown className="w-3 h-3 text-slate-950 fill-amber-900/20" />
                         </span>
                       )}
+                      {isProfileNoteActive(profileNotes[currentUser.id]) && (
+                        <span
+                          title={`${profileNotes[currentUser.id].emoji || '💬'} ${profileNotes[currentUser.id].text}`}
+                          className="absolute -bottom-1 -left-1.5 px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black border border-white dark:border-slate-900 shadow"
+                        >
+                          {profileNotes[currentUser.id].emoji || '💬'}
+                        </span>
+                      )}
                     </button>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -9412,6 +9586,29 @@ export default function App() {
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 {/* MAIN NEWSFEED STREAM (8 cols on desktop — wide canvas!) */}
                 <div className="lg:col-span-8 space-y-4 min-w-0">
+              {/* 24-Hour Profile Icon Notes (My Day Style) */}
+              <ProfileNotesStrip
+                currentUser={{
+                  id: currentUser.id,
+                  name: currentUser.name,
+                  avatar: currentUser.avatar,
+                }}
+                people={feedPeopleList.map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  avatar: p.avatar,
+                }))}
+                profileNotes={profileNotes}
+                getAvatar={(u) => getUserAvatar(u)}
+                onOpenMyNoteEditor={() => setShowProfileNoteModal(true)}
+                onOpenProfile={(u) => openUserProfile(u)}
+                onOpenChat={(name) => {
+                  setActiveChat(name);
+                  setActiveTab('messages');
+                  setActiveChatMobileView(true);
+                }}
+              />
+
               {/* Real Live Philippines PCSO Lotto Results (3D Swertres, 2D EZ2, Major Lotto + Last 5 Days with Dates) */}
               <PhilippinesLottoBoard
                 pcso={pcsoLiveSnapshot}
@@ -9776,7 +9973,16 @@ export default function App() {
                     role: currentUser.role,
                   }}
                   authToken={authToken || undefined}
-                  onTracksChanged={(next) => setMediaMusicTracks(next)}
+                  onTracksChanged={(next) => {
+                    setMediaMusicTracks(next);
+                    if (
+                      currentUser &&
+                      !userDashboardData.firstAddMusicClaimed &&
+                      next.some((t) => t.uploadedById === currentUser.id)
+                    ) {
+                      void handleUserDashboardAction({ action: 'first_add_music' });
+                    }
+                  }}
                 />
               ) : feedCategoryFilter === 'people' ? (
                 <div className="space-y-3">
@@ -9858,6 +10064,13 @@ export default function App() {
                                   {isOnlineNow ? 'Online now' : 'Member'} · {personPostCount}{' '}
                                   {personPostCount === 1 ? 'post' : 'posts'}
                                 </div>
+                                {isProfileNoteActive(profileNotes[person.id]) && (
+                                  <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-500/20 border border-amber-300/70 dark:border-amber-500/40 text-[10px] font-bold text-amber-900 dark:text-amber-200 max-w-full truncate">
+                                    <span>{profileNotes[person.id].emoji || '💬'}</span>
+                                    <span className="truncate">{profileNotes[person.id].text}</span>
+                                    <span className="opacity-70 shrink-0">· {formatNoteTimeLeft(profileNotes[person.id].expiresAt)}</span>
+                                  </div>
+                                )}
                               </div>
                             </button>
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -10863,7 +11076,7 @@ export default function App() {
 
           {/* USER DIARY PANEL */}
           {!activeTabBlockedComingSoon && activeTab === 'diary' && (
-            <UserDiaryPanel userName={currentUser.name} authToken={authToken} />
+            <UserDiaryPanel userId={currentUser.id} userName={currentUser.name} authToken={authToken} />
           )}
 
           {!activeTabBlockedComingSoon &&
@@ -11061,6 +11274,21 @@ export default function App() {
                             <Camera className="w-4 h-4" />
                           )}
                         </button>
+                        {isProfileNoteActive(profileNotes[currentUser.id]) && (
+                          <button
+                            type="button"
+                            onClick={() => setShowProfileNoteModal(true)}
+                            title="Edit your 24h profile icon note"
+                            className="absolute -top-3 left-2 right-2 px-3 py-1.5 rounded-2xl bg-amber-100 dark:bg-slate-800 border-2 border-amber-400 text-slate-900 dark:text-amber-100 text-[11px] font-bold shadow-lg flex items-center justify-between gap-1.5 hover:scale-[1.02] transition"
+                          >
+                            <span className="truncate">
+                              {profileNotes[currentUser.id].emoji || '💬'} {profileNotes[currentUser.id].text}
+                            </span>
+                            <span className="text-[9px] text-amber-700 dark:text-amber-400 shrink-0">
+                              {formatNoteTimeLeft(profileNotes[currentUser.id].expiresAt)}
+                            </span>
+                          </button>
+                        )}
                       </div>
 
                       <div className="min-w-0 flex-1 text-center sm:text-left space-y-2.5 pt-1">
@@ -11138,6 +11366,22 @@ export default function App() {
                               Reset Photo
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setShowProfileNoteModal(true)}
+                            className="px-3.5 py-2 rounded-xl border border-amber-400/70 bg-amber-100/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 hover:bg-amber-200 dark:hover:bg-amber-500/30 text-xs font-bold inline-flex items-center gap-1.5 transition"
+                          >
+                            <StickyNote className="w-3.5 h-3.5" />
+                            <span>{isProfileNoteActive(profileNotes[currentUser.id]) ? 'Edit 24h Note' : 'Add 24h Note'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowStarRatingModal(true)}
+                            className="px-3.5 py-2 rounded-xl border border-amber-400/70 bg-amber-500 text-slate-950 hover:bg-amber-400 text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition"
+                          >
+                            <Star className="w-3.5 h-3.5 fill-slate-950" />
+                            <span>{myAppRating ? `Rated ${myAppRating.rating}★` : 'Rate App (5★)'}</span>
+                          </button>
                         </div>
 
                         {isEditingName && (
@@ -15025,6 +15269,16 @@ export default function App() {
                           <Clock className="w-3.5 h-3.5 shrink-0" />
                           <span>Last Active: {viewed.loginDate || 'Active recently'}</span>
                         </div>
+                        {viewed.id && isProfileNoteActive(profileNotes[viewed.id]) && (
+                          <div className="mt-1.5 p-2.5 rounded-xl bg-amber-100/90 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-xs font-bold text-amber-950 dark:text-amber-100 flex items-center justify-between gap-2">
+                            <span>
+                              {profileNotes[viewed.id].emoji || '💬'} {profileNotes[viewed.id].text}
+                            </span>
+                            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+                              {formatNoteTimeLeft(profileNotes[viewed.id].expiresAt)}
+                            </span>
+                          </div>
+                        )}
                         {viewed.isSelf && (
                           <div className="pt-1.5 space-y-2">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -15856,6 +16110,29 @@ export default function App() {
                         className="px-3 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-slate-800 dark:text-white hover:bg-blue-50 dark:hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
                       >
                         <Share2 className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-300" /> {shareCopied ? 'Copied!' : 'Share App'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuDrawerOpen(false);
+                          setShowProfileNoteModal(true);
+                        }}
+                        className="px-3 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300/70 dark:border-amber-500/35 text-amber-900 dark:text-amber-200 hover:bg-amber-100 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                      >
+                        <StickyNote className="w-3.5 h-3.5" /> 24h Icon Note
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuDrawerOpen(false);
+                          setShowStarRatingModal(true);
+                        }}
+                        className="px-3 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-xs transition"
+                      >
+                        <Star className="w-3.5 h-3.5 fill-slate-950" /> {myAppRating ? `${myAppRating.rating}★ Rated` : 'Rate App (5★)'}
                       </button>
                     </div>
 
@@ -17071,6 +17348,31 @@ export default function App() {
         onMarkAllRead={handleMarkAllNotificationsRead}
         onClearAll={handleClearAllNotifications}
       />
+
+      {currentUser && (
+        <ProfileNoteComposerModal
+          open={showProfileNoteModal}
+          currentNote={profileNotes[currentUser.id]}
+          onClose={() => setShowProfileNoteModal(false)}
+          onSave={handleSaveProfileNote}
+          onClear={handleClearProfileNote}
+        />
+      )}
+
+      {currentUser && (
+        <AppStarRatingModal
+          open={showStarRatingModal}
+          userName={currentUser.name}
+          sessionMinutes={sessionMinutesElapsed}
+          initialRating={myAppRating?.rating || 5}
+          initialComment={myAppRating?.comment || ''}
+          onClose={() => {
+            setRatingDismissedForSession(true);
+            setShowStarRatingModal(false);
+          }}
+          onSubmit={handleSubmitAppRating}
+        />
+      )}
 
       <OfflineIndicator />
     </div>

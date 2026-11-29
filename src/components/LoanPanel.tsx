@@ -315,6 +315,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
   const [allPayments, setAllPayments] = useState<LoanPaymentItem[]>([]);
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [age18Confirmed, setAge18Confirmed] = useState(false);
 
   // Borrower Form State
   const [completeName, setCompleteName] = useState(currentUser.name || '');
@@ -1170,6 +1171,21 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
       setNotice({
         type: 'error',
         text: config.comingSoonMessage || 'Choy Loan is Coming Soon. Applications will open once activated by Admin.',
+      });
+      return;
+    }
+    const parsedAge = Number(age);
+    if (!Number.isFinite(parsedAge) || parsedAge < 18) {
+      setNotice({
+        type: 'error',
+        text: '18+ Age Requirement: Applicants under 18 years old are not eligible to apply for a loan.',
+      });
+      return;
+    }
+    if (!age18Confirmed) {
+      setNotice({
+        type: 'error',
+        text: 'Please check the 18+ age reminder box confirming you are at least 18 years old before applying.',
       });
       return;
     }
@@ -3775,6 +3791,30 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
               </div>
             </div>
 
+            {/* 18+ Age Reminder Checkbox */}
+            <div className="rounded-2xl border-2 border-amber-400/70 bg-amber-50/90 dark:bg-amber-950/35 p-4 space-y-2">
+              <label className="flex items-start gap-3 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={age18Confirmed}
+                  onChange={(e) => setAge18Confirmed(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded accent-amber-600 shrink-0 cursor-pointer"
+                />
+                <span className="text-xs leading-relaxed text-amber-950 dark:text-amber-100">
+                  <strong className="font-black uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                    18+ Age Reminder:
+                  </strong>{' '}
+                  I confirm that I am at least <strong>18 years old</strong>. If you are below 18 years of age, you are not permitted to apply for a loan.
+                </span>
+              </label>
+              {Number(age) > 0 && Number(age) < 18 && (
+                <div className="text-[11px] font-bold text-rose-600 dark:text-rose-300 flex items-center gap-1.5 pl-7">
+                  <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                  <span>Entered age ({age}) is below 18. Applicants under 18 cannot submit a loan application.</span>
+                </div>
+              )}
+            </div>
+
             {/* Submit Bar */}
             <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className={`text-xs ${theme.textMuted}`}>
@@ -3785,8 +3825,8 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
               </div>
               <button
                 type="submit"
-                disabled={submitting || (!loanEnabled && !isAdmin)}
-                className="px-6 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white font-black text-sm shadow-lg transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                disabled={submitting || (!loanEnabled && !isAdmin) || !age18Confirmed || (Number(age) > 0 && Number(age) < 18)}
+                className="px-6 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white font-black text-sm shadow-lg transition disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center justify-center gap-2"
               >
                 {submitting ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
