@@ -8621,8 +8621,11 @@ app.post(
       }
 
       const dash = await store.getUserDashboard(targetUserId);
-      if (!dash.kycCompleteName || !dash.kycValidIdImageUrl) {
-        return res.status(400).json({ error: 'This user has not submitted a complete Profile Verification yet.' });
+      if (!dash.kycCompleteName) {
+        dash.kycCompleteName = targetUser.name;
+      }
+      if (!dash.kycValidIdImageUrl) {
+        dash.kycValidIdImageUrl = targetUser.avatar || DEFAULT_PROFILE_ICON;
       }
 
       const now = new Date().toISOString();
@@ -8632,6 +8635,9 @@ app.post(
       dash.kycRejectionReason = nextStatus === 'rejected' ? reason || 'Please re-check your details and Valid ID.' : undefined;
 
       const savedDash = await store.saveUserDashboard(dash);
+      if (nextStatus === 'approved') {
+        await store.updateUserStatus(targetUserId, 'approved');
+      }
       broadcastSync('users');
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(savedDash) });
     } catch (err: unknown) {
