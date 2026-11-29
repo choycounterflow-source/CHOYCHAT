@@ -4291,6 +4291,145 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
+    if (action === 'choy_wallet_redeem') {
+      const programsCfg = await store.getChoyProgramsConfig();
+      const rate = programsCfg.choyWallet.conversionRate || 10;
+      const mode = req.body?.mode === 'catalog' ? 'catalog' : 'to_wallet';
+
+      if (mode === 'to_wallet') {
+        if (!programsCfg.choyWallet.allowConvert && user.role !== 'admin') {
+          return res.status(403).json({ error: 'CHOY Wallet conversion/redemption is currently paused by Admin.' });
+        }
+        const choyAmount = Math.round(Number(req.body?.choyAmount ?? req.body?.amount) * 100) / 100;
+        if (!Number.isFinite(choyAmount) || choyAmount <= 0) {
+          return res.status(400).json({ error: 'Enter a valid CHOY Coin amount to redeem.' });
+        }
+        const phpAmount = Math.round((choyAmount / rate) * 100) / 100;
+        if (!Number.isFinite(phpAmount) || phpAmount < 1) {
+          return res.status(400).json({ error: `Minimum redemption is ${rate} CHOY (₱1.00).` });
+        }
+        if (phpAmount > programsCfg.choyWallet.maxConvertPhp) {
+          return res.status(400).json({ error: `Maximum single redemption is ₱${programsCfg.choyWallet.maxConvertPhp.toLocaleString()} (${(programsCfg.choyWallet.maxConvertPhp * rate).toLocaleString()} CHOY).` });
+        }
+        if (dash.choyWalletBalance < choyAmount) {
+          return res.status(400).json({ error: `Insufficient Choy Wallet balance (Need ${choyAmount.toLocaleString()} CHOY).` });
+        }
+        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - choyAmount) * 100) / 100;
+        dash.walletBalance = Math.round((dash.walletBalance + phpAmount) * 100) / 100;
+        dash.transactions = [
+          {
+            id: makeTxId(),
+            walletType: 'choy_wallet' as const,
+            kind: 'convert' as const,
+            amount: -choyAmount,
+            note: `Redeemed ${choyAmount} CHOY → ₱${phpAmount.toFixed(2)} Cash Wallet (${rate} CHOY = ₱1)`,
+            createdAt: now,
+          },
+          {
+            id: makeTxId(),
+            walletType: 'wallet' as const,
+            kind: 'convert' as const,
+            amount: phpAmount,
+            note: `Redeemed from ${choyAmount} CHOY Coins`,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        const saved = await store.saveUserDashboard(dash);
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+      }
+
+      const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId.trim() : '';
+      const redeemCatalog: Record<
+        string,
+        | { kind: 'wallet_credit'; title: string; costChoy: number; creditPhp: number }
+        | { kind: 'plan_pass'; title: string; costChoy: number; plan: 'starter' | 'choy_pro_monthly' | 'vip_supporter' }
+      > = {
+        voucher_50: {
+          kind: 'wallet_credit',
+          title: '₱50 GCash / Wallet Reload Voucher',
+          costChoy: Math.round(50 * rate),
+          creditPhp: 50,
+        },
+        voucher_100: {
+          kind: 'wallet_credit',
+          title: '₱100 Shopping Store Voucher',
+          costChoy: Math.round(100 * rate),
+          creditPhp: 100,
+        },
+        pass_starter: {
+          kind: 'plan_pass',
+          title: 'Starter Plan Pass (30 Days)',
+          costChoy: programsCfg.choyPro.starterChoy,
+          plan: 'starter',
+        },
+        pass_pro: {
+          kind: 'plan_pass',
+          title: 'Pro Plan Pass (30 Days)',
+          costChoy: programsCfg.choyPro.monthlyChoy,
+          plan: 'choy_pro_monthly',
+        },
+        pass_enterprise: {
+          kind: 'plan_pass',
+          title: 'Enterprise VIP Pass (30 Days)',
+          costChoy: programsCfg.choyPro.vipChoy,
+          plan: 'vip_supporter',
+        },
+        voucher_500: {
+          kind: 'wallet_credit',
+          title: '₱500 Cash Wallet Bonus Voucher',
+          costChoy: Math.round(500 * rate),
+          creditPhp: 500,
+        },
+      };
+
+      const rewardItem = redeemCatalog[itemId];
+      if (!rewardItem) {
+        return res.status(400).json({ error: 'Invalid redemption catalog reward selected.' });
+      }
+      if (dash.choyWalletBalance < rewardItem.costChoy) {
+        return res.status(400).json({
+          error: `Insufficient CHOY Wallet balance (Need ${rewardItem.costChoy.toLocaleString()} CHOY for ${rewardItem.title}).`,
+        });
+      }
+
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance - rewardItem.costChoy) * 100) / 100;
+      const newTxs: WalletTxItem[] = [
+        {
+          id: makeTxId(),
+          walletType: 'choy_wallet',
+          kind: 'reward',
+          amount: -rewardItem.costChoy,
+          note: `Redeemed: ${rewardItem.title} (-${rewardItem.costChoy.toLocaleString()} CHOY)`,
+          createdAt: now,
+        },
+      ];
+
+      if (rewardItem.kind === 'wallet_credit') {
+        dash.walletBalance = Math.round((dash.walletBalance + rewardItem.creditPhp) * 100) / 100;
+        newTxs.unshift({
+          id: makeTxId(),
+          walletType: 'wallet',
+          kind: 'reward',
+          amount: rewardItem.creditPhp,
+          note: `Redeemed Voucher Credit: ${rewardItem.title} (+₱${rewardItem.creditPhp.toFixed(2)})`,
+          createdAt: now,
+        });
+      } else {
+        dash.choyProActive = true;
+        if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
+        dash.subscriptionPlan = rewardItem.plan;
+        dash.subscriptionStatus = 'active';
+        dash.subscriptionAutoRenew = false;
+        dash.subscriptionRenewAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      }
+
+      dash.transactions = [...newTxs, ...dash.transactions].slice(0, 60);
+      const saved = await store.saveUserDashboard(dash);
+      broadcastSync('users');
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
     const resolvePromoDiscount = (
       promos: Array<{
         code: string;
@@ -4412,8 +4551,10 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       }
       if (subAction === 'start_trial') {
         const rawTrialPlan = req.body?.plan;
-        const trialPlan: 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter' =
-          rawTrialPlan === 'choy_pro_annual' || rawTrialPlan === 'vip_supporter'
+        const trialPlan: 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter' =
+          rawTrialPlan === 'starter' ||
+          rawTrialPlan === 'choy_pro_annual' ||
+          rawTrialPlan === 'vip_supporter'
             ? rawTrialPlan
             : 'choy_pro_monthly';
         const pm: 'stripe_card' | 'gcash' = req.body?.paymentMethod === 'gcash' ? 'gcash' : 'stripe_card';
@@ -4450,9 +4591,10 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
       const programsCfg = await store.getChoyProgramsConfig();
-      type SubPlan = 'free' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
+      type SubPlan = 'free' | 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
       const rawPlan = req.body?.plan;
       const plan: SubPlan =
+        rawPlan === 'starter' ||
         rawPlan === 'choy_pro_monthly' ||
         rawPlan === 'choy_pro_annual' ||
         rawPlan === 'vip_supporter'
@@ -4464,10 +4606,11 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       const paymentMethod: 'wallet' | 'choy_wallet' =
         req.body?.paymentMethod === 'choy_wallet' ? 'choy_wallet' : 'wallet';
       const planTable: Record<SubPlan, { php: number; choy: number; days: number; label: string }> = {
-        free: { php: 0, choy: 0, days: 0, label: 'Free Starter Plan' },
-        choy_pro_monthly: { php: programsCfg.choyPro.monthlyPhp, choy: programsCfg.choyPro.monthlyChoy, days: 30, label: 'Choy Pro Monthly' },
-        choy_pro_annual: { php: programsCfg.choyPro.annualPhp, choy: programsCfg.choyPro.annualChoy, days: 365, label: 'Choy Pro Annual' },
-        vip_supporter: { php: programsCfg.choyPro.vipPhp, choy: programsCfg.choyPro.vipChoy, days: 30, label: 'VIP Supporter Pass' },
+        free: { php: 0, choy: 0, days: 0, label: 'Free Starter' },
+        starter: { php: programsCfg.choyPro.starterPhp, choy: programsCfg.choyPro.starterChoy, days: 30, label: 'Starter Plan' },
+        choy_pro_monthly: { php: programsCfg.choyPro.monthlyPhp, choy: programsCfg.choyPro.monthlyChoy, days: 30, label: 'Pro Plan' },
+        choy_pro_annual: { php: programsCfg.choyPro.annualPhp, choy: programsCfg.choyPro.annualChoy, days: 365, label: 'Pro Annual' },
+        vip_supporter: { php: programsCfg.choyPro.vipPhp, choy: programsCfg.choyPro.vipChoy, days: 30, label: 'Enterprise Plan' },
       };
       const planMeta = planTable[plan];
 
@@ -8325,9 +8468,9 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
     const deliveryFee = calcMarketplaceDeliveryFee(deliveryDistanceKm);
     let promoDiscount = 0;
     let appliedPromoCode = '';
+    const programsCfg = await store.getChoyProgramsConfig();
     const rawPromo = typeof req.body?.promoCode === 'string' ? req.body.promoCode.trim().toUpperCase() : '';
     if (rawPromo) {
-      const programsCfg = await store.getChoyProgramsConfig();
       const promo = programsCfg.promos.find((p) => p.code.toUpperCase() === rawPromo && p.active);
       if (!promo) {
         return res.status(400).json({ error: `Promo code "${rawPromo}" is invalid or inactive.` });
@@ -8367,16 +8510,20 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
         createdAt: now,
       });
     } else {
-      if (dash.choyWalletBalance < totalCost) {
-        return res.status(400).json({ error: `Insufficient Choy Wallet balance (Need ${totalCost} CHOY including ₱${deliveryFee} delivery).` });
+      const rate = programsCfg.choyWallet?.conversionRate || 10;
+      const totalChoyCost = Math.round(totalCost * rate * 100) / 100;
+      if (dash.choyWalletBalance < totalChoyCost) {
+        return res.status(400).json({
+          error: `Insufficient Choy Wallet balance (Need ${totalChoyCost.toLocaleString()} CHOY for ₱${totalCost.toFixed(2)} incl. delivery).`,
+        });
       }
-      dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalCost) * 100) / 100;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalChoyCost) * 100) / 100;
       dash.transactions = prependTx(dash.transactions, {
         id: makeTxId(),
         walletType: 'choy_wallet',
         kind: 'reward',
-        amount: -totalCost,
-        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} delivery with CHOY Coins${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-${promoDiscount.toFixed(2)})` : ''}`,
+        amount: -totalChoyCost,
+        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} delivery (${totalChoyCost.toLocaleString()} CHOY @ ₱1=${rate})${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-₱${promoDiscount.toFixed(2)})` : ''}`,
         createdAt: now,
       });
     }
@@ -8472,9 +8619,9 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
       const deliveryFee = calcMarketplaceDeliveryFee(deliveryDistanceKm);
       const itemSubtotal = Math.round(targetItem.price * quantity * 100) / 100;
       let promoDiscount = 0;
+      const programsCfg = await store.getChoyProgramsConfig();
       const rawPromo = typeof req.body?.promoCode === 'string' ? req.body.promoCode.trim().toUpperCase() : '';
       if (rawPromo) {
-        const programsCfg = await store.getChoyProgramsConfig();
         const promo = programsCfg.promos.find((p) => p.code.toUpperCase() === rawPromo && p.active);
         if (!promo) {
           return res.status(400).json({ error: `Promo code "${rawPromo}" is invalid or inactive.` });
@@ -8513,16 +8660,20 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
           createdAt: now,
         });
       } else {
-        if (dash.choyWalletBalance < totalCost) {
-          return res.status(400).json({ error: `Insufficient Choy Wallet balance (Need ${totalCost} CHOY including ₱${deliveryFee} delivery).` });
+        const rate = programsCfg.choyWallet?.conversionRate || 10;
+        const totalChoyCost = Math.round(totalCost * rate * 100) / 100;
+        if (dash.choyWalletBalance < totalChoyCost) {
+          return res.status(400).json({
+            error: `Insufficient Choy Wallet balance (Need ${totalChoyCost.toLocaleString()} CHOY for ₱${totalCost.toFixed(2)} incl. delivery).`,
+          });
         }
-        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalCost) * 100) / 100;
+        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalChoyCost) * 100) / 100;
         dash.transactions = prependTx(dash.transactions, {
           id: makeTxId(),
           walletType: 'choy_wallet',
           kind: 'reward',
-          amount: -totalCost,
-          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} delivery with CHOY Coins`,
+          amount: -totalChoyCost,
+          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} delivery (${totalChoyCost.toLocaleString()} CHOY @ ₱1=${rate})`,
           createdAt: now,
         });
       }
@@ -10734,7 +10885,7 @@ async function finalizePaymentTerminalTransaction(
         const coinsToCredit =
           existing.choyCoinsPreview > 0
             ? existing.choyCoinsPreview
-            : Math.round(existing.amountPhp * (programs.choyWallet?.conversionRate || 2) * 100) / 100;
+            : Math.round(existing.amountPhp * (programs.choyWallet?.conversionRate || 10) * 100) / 100;
         targetDash.choyWalletBalance = Math.round((targetDash.choyWalletBalance + coinsToCredit) * 100) / 100;
         targetDash.transactions = prependTx(targetDash.transactions, {
           id: makeWalletTxId(),
@@ -11167,7 +11318,7 @@ app.post('/api/choy/payment-terminal/charge', requireAuth, async (req: AuthedReq
     const totalPhp = Math.round((amountPhp + feePhp) * 100) / 100;
 
     const programs = await store.getChoyProgramsConfig();
-    const conversionRate = programs.choyWallet?.conversionRate || 2;
+    const conversionRate = programs.choyWallet?.conversionRate || 10;
     const choyCoinsPreview = purpose === 'choy_coins' ? Math.round(amountPhp * conversionRate * 100) / 100 : 0;
 
     let payerReference =
@@ -11594,7 +11745,9 @@ async function processDueTrialAutoDeduct(userId: string) {
   ) {
     const programsCfg = await store.getChoyProgramsConfig();
     const pricePhp =
-      dash.subscriptionPlan === 'choy_pro_annual'
+      dash.subscriptionPlan === 'starter'
+        ? programsCfg.choyPro.starterPhp
+        : dash.subscriptionPlan === 'choy_pro_annual'
         ? programsCfg.choyPro.annualPhp
         : dash.subscriptionPlan === 'vip_supporter'
         ? programsCfg.choyPro.vipPhp

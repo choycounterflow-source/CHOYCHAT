@@ -85,6 +85,8 @@ export const DEFAULT_FEATURE_TOGGLES: ChoyFeatureToggles = {
 export interface ChoyProgramsConfig {
   choyPro: {
     enabled: boolean;
+    starterPhp?: number;
+    starterChoy?: number;
     monthlyPhp: number;
     monthlyChoy: number;
     annualPhp: number;
@@ -110,12 +112,14 @@ export interface ChoyProgramsConfig {
 export const DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG: ChoyProgramsConfig = {
   choyPro: {
     enabled: true,
+    starterPhp: 99,
+    starterChoy: 990,
     monthlyPhp: 199,
-    monthlyChoy: 250,
+    monthlyChoy: 1990,
     annualPhp: 1499,
-    annualChoy: 1800,
-    vipPhp: 499,
-    vipChoy: 600,
+    annualChoy: 14990,
+    vipPhp: 299,
+    vipChoy: 2990,
     tagline: 'Unlock Pro member badge, priority features & exclusive Choy perks',
     perks: [
       'Verified Choy Pro Crown Badge beside your Created Name (Public Show)',
@@ -323,8 +327,19 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
   }, [initialTab]);
 
   useEffect(() => {
-    setDraft(config);
-    setPerksText(config.choyPro.perks.join('\n'));
+    setDraft({
+      ...DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG,
+      ...config,
+      choyPro: {
+        ...DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.choyPro,
+        ...(config?.choyPro || {}),
+      },
+      choyWallet: {
+        ...DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.choyWallet,
+        ...(config?.choyWallet || {}),
+      },
+    });
+    setPerksText((config?.choyPro?.perks || DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.choyPro.perks).join('\n'));
   }, [config]);
 
   const getAuthHeaders = (): Record<string, string> => {
@@ -899,10 +914,76 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Monthly Plan */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-3 py-2">
+            <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+              Current Coin Rate: <strong>₱1.00 = {draft.choyWallet.conversionRate} CHOY</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const r = draft.choyWallet.conversionRate || 10;
+                setDraft((prev) => ({
+                  ...prev,
+                  choyPro: {
+                    ...prev.choyPro,
+                    starterChoy: Math.round((prev.choyPro.starterPhp ?? 99) * r),
+                    monthlyChoy: Math.round(prev.choyPro.monthlyPhp * r),
+                    vipChoy: Math.round(prev.choyPro.vipPhp * r),
+                    annualChoy: Math.round(prev.choyPro.annualPhp * r),
+                  },
+                }));
+              }}
+              className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition"
+            >
+              Sync CHOY Prices to Rate (₱1 = {draft.choyWallet.conversionRate} CHOY)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {/* Starter Plan */}
+            <div className="p-4 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-2.5">
+              <div className="text-xs font-black text-sky-900 dark:text-sky-200 uppercase">Starter Plan</div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={draft.choyPro.starterPhp ?? 99}
+                  onChange={(e) => {
+                    const php = Number(e.target.value) || 0;
+                    const rate = draft.choyWallet.conversionRate || 10;
+                    setDraft((prev) => ({
+                      ...prev,
+                      choyPro: { ...prev.choyPro, starterPhp: php, starterChoy: Math.round(php * rate) },
+                    }));
+                  }}
+                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Choy Wallet Price (CHOY)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={draft.choyPro.starterChoy ?? 990}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      choyPro: { ...prev.choyPro, starterChoy: Number(e.target.value) || 0 },
+                    }))
+                  }
+                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* Pro Plan */}
             <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2.5">
-              <div className="text-xs font-black text-amber-900 dark:text-amber-200 uppercase">Choy Pro Monthly</div>
+              <div className="text-xs font-black text-amber-900 dark:text-amber-200 uppercase">Pro Plan</div>
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
                 <input
@@ -911,12 +992,14 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                   step="1"
                   required
                   value={draft.choyPro.monthlyPhp}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const php = Number(e.target.value) || 0;
+                    const rate = draft.choyWallet.conversionRate || 10;
                     setDraft((prev) => ({
                       ...prev,
-                      choyPro: { ...prev.choyPro, monthlyPhp: Number(e.target.value) || 0 },
-                    }))
-                  }
+                      choyPro: { ...prev.choyPro, monthlyPhp: php, monthlyChoy: Math.round(php * rate) },
+                    }));
+                  }}
                   className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
                 />
               </div>
@@ -939,48 +1022,9 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
               </div>
             </div>
 
-            {/* Annual Plan */}
-            <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 space-y-2.5">
-              <div className="text-xs font-black text-emerald-900 dark:text-emerald-200 uppercase">Choy Pro Annual</div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  required
-                  value={draft.choyPro.annualPhp}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      choyPro: { ...prev.choyPro, annualPhp: Number(e.target.value) || 0 },
-                    }))
-                  }
-                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Choy Wallet Price (CHOY)</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  required
-                  value={draft.choyPro.annualChoy}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      choyPro: { ...prev.choyPro, annualChoy: Number(e.target.value) || 0 },
-                    }))
-                  }
-                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
-                />
-              </div>
-            </div>
-
-            {/* VIP Supporter Plan */}
+            {/* Enterprise Plan */}
             <div className="p-4 rounded-xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 space-y-2.5">
-              <div className="text-xs font-black text-violet-900 dark:text-violet-200 uppercase">VIP Supporter</div>
+              <div className="text-xs font-black text-violet-900 dark:text-violet-200 uppercase">Enterprise Plan</div>
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
                 <input
@@ -989,12 +1033,14 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                   step="1"
                   required
                   value={draft.choyPro.vipPhp}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const php = Number(e.target.value) || 0;
+                    const rate = draft.choyWallet.conversionRate || 10;
                     setDraft((prev) => ({
                       ...prev,
-                      choyPro: { ...prev.choyPro, vipPhp: Number(e.target.value) || 0 },
-                    }))
-                  }
+                      choyPro: { ...prev.choyPro, vipPhp: php, vipChoy: Math.round(php * rate) },
+                    }));
+                  }}
                   className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
                 />
               </div>
@@ -1010,6 +1056,47 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                     setDraft((prev) => ({
                       ...prev,
                       choyPro: { ...prev.choyPro, vipChoy: Number(e.target.value) || 0 },
+                    }))
+                  }
+                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* Annual Plan */}
+            <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 space-y-2.5">
+              <div className="text-xs font-black text-emerald-900 dark:text-emerald-200 uppercase">Pro Annual</div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={draft.choyPro.annualPhp}
+                  onChange={(e) => {
+                    const php = Number(e.target.value) || 0;
+                    const rate = draft.choyWallet.conversionRate || 10;
+                    setDraft((prev) => ({
+                      ...prev,
+                      choyPro: { ...prev.choyPro, annualPhp: php, annualChoy: Math.round(php * rate) },
+                    }));
+                  }}
+                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Choy Wallet Price (CHOY)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={draft.choyPro.annualChoy}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      choyPro: { ...prev.choyPro, annualChoy: Number(e.target.value) || 0 },
                     }))
                   }
                   className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"

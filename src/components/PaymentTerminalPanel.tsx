@@ -621,7 +621,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
     [parsedAmount, feePhp]
   );
 
-  const conversionRate = choyProgramsConfig.choyWallet?.conversionRate || 2;
+  const conversionRate = choyProgramsConfig.choyWallet?.conversionRate || 10;
   const choyCoinsPreview = useMemo(
     () => (purpose === 'choy_coins' ? Math.round(parsedAmount * conversionRate * 100) / 100 : 0),
     [purpose, parsedAmount, conversionRate]

@@ -366,6 +366,8 @@ export interface StoredLoanPayment {
 export interface StoredChoyProgramsConfig {
   choyPro: {
     enabled: boolean;
+    starterPhp: number;
+    starterChoy: number;
     monthlyPhp: number;
     monthlyChoy: number;
     annualPhp: number;
@@ -463,7 +465,7 @@ export interface StoredUserDashboard {
   choyWalletBalance: number;
   choyProActive: boolean;
   choyProActivatedAt?: string;
-  subscriptionPlan: 'free' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
+  subscriptionPlan: 'free' | 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
   subscriptionStatus: 'active' | 'inactive' | 'cancelled' | 'trialing';
   subscriptionAutoRenew: boolean;
   subscriptionRenewAt?: string;
@@ -1035,12 +1037,14 @@ const DEFAULT_NEWSFEED_CONFIG: StoredNewsfeedConfig = {
 export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
   choyPro: {
     enabled: true,
+    starterPhp: 99,
+    starterChoy: 990,
     monthlyPhp: 199,
-    monthlyChoy: 250,
+    monthlyChoy: 1990,
     annualPhp: 1499,
-    annualChoy: 1800,
-    vipPhp: 499,
-    vipChoy: 600,
+    annualChoy: 14990,
+    vipPhp: 299,
+    vipChoy: 2990,
     tagline: 'Unlock Pro member badge, priority features & exclusive Choy perks',
     perks: [
       'Verified Choy Pro Crown Badge beside your Created Name (Public Show)',
@@ -1198,15 +1202,56 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
     clampNum(rawWallet.maxConvertPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyWallet.maxConvertPhp, 1, 1000000)
   );
 
+  const isLegacyUntouchedPro =
+    rawPro.starterPhp === undefined &&
+    Number(rawPro.monthlyPhp) === 199 &&
+    Number(rawPro.monthlyChoy) === 250 &&
+    Number(rawPro.vipPhp) === 499 &&
+    Number(rawPro.vipChoy) === 600;
+
+  const conversionRate = clampNum(
+    isLegacyUntouchedPro && Number(rawWallet.conversionRate) === 2
+      ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyWallet.conversionRate
+      : rawWallet.conversionRate ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyWallet.conversionRate,
+    0.1,
+    1000
+  );
+
   return {
     choyPro: {
       enabled: rawPro.enabled !== false,
+      starterPhp: clampNum(rawPro.starterPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.starterPhp, 1, 100000),
+      starterChoy: clampNum(rawPro.starterChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.starterChoy, 1, 1000000),
       monthlyPhp: clampNum(rawPro.monthlyPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.monthlyPhp, 1, 100000),
-      monthlyChoy: clampNum(rawPro.monthlyChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.monthlyChoy, 1, 1000000),
+      monthlyChoy: clampNum(
+        isLegacyUntouchedPro
+          ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.monthlyChoy
+          : rawPro.monthlyChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.monthlyChoy,
+        1,
+        1000000
+      ),
       annualPhp: clampNum(rawPro.annualPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.annualPhp, 1, 500000),
-      annualChoy: clampNum(rawPro.annualChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.annualChoy, 1, 5000000),
-      vipPhp: clampNum(rawPro.vipPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipPhp, 1, 500000),
-      vipChoy: clampNum(rawPro.vipChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipChoy, 1, 5000000),
+      annualChoy: clampNum(
+        isLegacyUntouchedPro
+          ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.annualChoy
+          : rawPro.annualChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.annualChoy,
+        1,
+        5000000
+      ),
+      vipPhp: clampNum(
+        isLegacyUntouchedPro
+          ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipPhp
+          : rawPro.vipPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipPhp,
+        1,
+        500000
+      ),
+      vipChoy: clampNum(
+        isLegacyUntouchedPro
+          ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipChoy
+          : rawPro.vipChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipChoy,
+        1,
+        5000000
+      ),
       tagline:
         typeof rawPro.tagline === 'string' && rawPro.tagline.trim()
           ? rawPro.tagline.trim().slice(0, 160)
@@ -1214,7 +1259,7 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
       perks: perksList.length > 0 ? perksList : DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.perks,
     },
     choyWallet: {
-      conversionRate: clampNum(rawWallet.conversionRate ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyWallet.conversionRate, 0.1, 1000),
+      conversionRate,
       minConvertPhp,
       maxConvertPhp,
       allowConvert: rawWallet.allowConvert !== false,
@@ -5361,6 +5406,7 @@ export class ChoyStore {
       ? Math.max(0, Number(raw?.choyWalletBalance))
       : 0;
     const plan =
+      raw?.subscriptionPlan === 'starter' ||
       raw?.subscriptionPlan === 'choy_pro_monthly' ||
       raw?.subscriptionPlan === 'choy_pro_annual' ||
       raw?.subscriptionPlan === 'vip_supporter'

@@ -22,11 +22,13 @@ export function isSubscriptionActive(meta?: SubscriptionMetaLike | null): boolea
 export function getSubscriptionCrownLabel(plan?: string): string {
   switch (plan) {
     case 'vip_supporter':
-      return 'VIP Supporter';
+      return 'Enterprise Plan';
     case 'choy_pro_annual':
-      return 'Choy Pro Annual';
+      return 'Pro Annual';
     case 'choy_pro_monthly':
-      return 'Choy Pro';
+      return 'Pro Plan';
+    case 'starter':
+      return 'Starter Plan';
     default:
       return 'Subscribed';
   }
@@ -56,6 +58,8 @@ export const SubscriptionCrownBadge: React.FC<SubscriptionCrownBadgeProps> = ({
       : 'w-5 h-5';
 
   if (showLabel) {
+    const shortTag =
+      plan === 'vip_supporter' ? 'ENTERPRISE' : plan === 'starter' ? 'STARTER' : 'PRO';
     return (
       <span
         title={`${label} Subscriber`}
@@ -65,7 +69,7 @@ export const SubscriptionCrownBadge: React.FC<SubscriptionCrownBadgeProps> = ({
         } ${className}`}
       >
         <Crown className={`${iconSize} fill-amber-900/20 text-slate-950 shrink-0`} />
-        <span>{plan === 'vip_supporter' ? 'VIP' : 'PRO'}</span>
+        <span>{shortTag}</span>
       </span>
     );
   }

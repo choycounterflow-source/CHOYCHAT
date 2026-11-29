@@ -6210,6 +6210,7 @@ export default function App() {
         else if (act === 'wallet_withdraw') setUserDashboardNotice('Wallet cash-out recorded!');
         else if (act === 'wallet_transfer') setUserDashboardNotice('Transfer completed successfully!');
         else if (act === 'choy_wallet_convert') setUserDashboardNotice('Converted to CHOY Coins!');
+        else if (act === 'choy_wallet_redeem') setUserDashboardNotice('CHOY Coins redeemed successfully!');
         else if (act === 'activate_choy_pro') setUserDashboardNotice('Choy Pro is now active!');
         else if (act === 'update_subscription') setUserDashboardNotice('Subscription plan updated!');
         else if (act === 'accept_rules') setUserDashboardNotice('Community Rules accepted!');
