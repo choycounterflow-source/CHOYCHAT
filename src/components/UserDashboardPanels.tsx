@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { SemaphoreOtpBox } from './SemaphoreOtpBox';
+import { SubscriptionCrownBadge, isSubscriptionActive } from './SubscriptionCrownBadge';
 import {
   Award,
   BadgeCheck,
@@ -937,10 +938,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                   <span className="text-sm font-black text-emerald-950 dark:text-white">
                     {dashboard.publicShowName ? currentUser.name : 'Choy Member'}
                   </span>
-                  {dashboard.choyProActive && (
-                    <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black inline-flex items-center gap-0.5">
-                      <Crown className="w-2.5 h-2.5" /> PRO
-                    </span>
+                  {isSubscriptionActive(dashboard) && (
+                    <SubscriptionCrownBadge plan={dashboard.subscriptionPlan} size="xs" showLabel />
                   )}
                   <span className="px-1.5 py-0.5 rounded bg-emerald-200/80 dark:bg-emerald-800 text-emerald-900 dark:text-emerald-100 text-[9px] font-bold">
                     {dashboard.publicShowName ? 'Public Show' : 'Private'}
@@ -1896,6 +1895,91 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               <span>Admin Set Up Choy Wallet</span>
             </button>
           )}
+        </div>
+
+        {/* Realistic ChoyBank Virtual Card */}
+        <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 text-white rounded-3xl p-6 shadow-2xl border-2 border-amber-500/40 relative overflow-hidden space-y-6">
+          <div className="absolute top-0 right-0 w-48 h-48 bg-amber-500/10 rounded-full blur-2xl pointer-events-none" />
+          <div className="flex justify-between items-center">
+            <div>
+              <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">ChoyBank Secure Virtual Card</div>
+              <div className="text-lg font-extrabold tracking-tight mt-0.5">ChoyBank • VIP Member Card</div>
+            </div>
+            <div className="w-12 h-9 rounded bg-gradient-to-tr from-amber-400 to-amber-200 shadow flex items-center justify-center font-black text-slate-950 text-[10px]">
+              CHIP
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between font-mono tracking-widest text-lg sm:text-xl font-bold">
+            <span>4092 8392 1092 8392</span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
+            <div>
+              <div className="text-[9px] uppercase opacity-60">Cardholder</div>
+              <div className="font-bold">{currentUser.name}</div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase opacity-60">Withdrawal PIN</div>
+              <div className="font-mono font-bold">1234 (Default)</div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase opacity-60">CVV / Security</div>
+              <div className="font-mono font-bold">982</div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase opacity-60">Available Balance</div>
+              <div className="font-bold text-amber-400 font-mono">{dashboard.choyWalletBalance.toLocaleString()} CHOY</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Choy Wallet Redemption Table List */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
+          <h3 className="text-sm font-black text-slate-950 dark:text-white flex items-center gap-2">
+            <Award className="w-4 h-4 text-amber-500" />
+            <span>Choy Wallet Redemption Catalog (1 Coin = 10 CHOY Equivalent)</span>
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
+                  <th className="p-3">Reward Item</th>
+                  <th className="p-3">Cost in CHOY</th>
+                  <th className="p-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {[
+                  { title: '₱500 GCash Reload Voucher', cost: 50 },
+                  { title: '₱1,000 Shopping Store Voucher', cost: 100 },
+                  { title: 'VIP Crown Member Pass (30 Days)', cost: 250 },
+                  { title: 'Premium Smartphone Voucher', cost: 500 },
+                  { title: 'Choy Chat Lifetime Gold Pass', cost: 1000 },
+                ].map((item, idx) => (
+                  <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="p-3 font-bold text-slate-950 dark:text-white">{item.title}</td>
+                    <td className="p-3 font-extrabold text-amber-600 dark:text-amber-400 font-mono">{item.cost} CHOY</td>
+                    <td className="p-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (dashboard.choyWalletBalance < item.cost) {
+                            alert('Insufficient CHOY Wallet balance to redeem this reward.');
+                          } else {
+                            alert(`Successfully redeemed ${item.title}! Check your notifications or voucher list.`);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] shadow transition"
+                      >
+                        Redeem Now
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

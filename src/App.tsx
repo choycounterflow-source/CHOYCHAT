@@ -185,6 +185,7 @@ import {
 import { PublicLandingPortal } from './components/PublicLandingPortal';
 import { AdminCommandDashboard } from './components/AdminCommandDashboard';
 import { GamesPanel } from './components/GamesPanel';
+import { UserDiaryPanel } from './components/UserDiaryPanel';
 import { EmployeeDtrPanel } from './components/EmployeeDtrPanel';
 import { ProfileCoverMediaBar } from './components/ProfileCoverMediaBar';
 import { playWelcomeToChoyChatVoice } from './utils/welcomeVoice';
@@ -203,6 +204,8 @@ import {
   readCachedLoanDueItems,
   runRecurringLoanDueCheck,
 } from './utils/loanDueNotifications';
+import { NotificationCenterModal, type NotificationItem } from './components/NotificationCenterModal';
+import { SubscriptionCrownBadge, isSubscriptionActive } from './components/SubscriptionCrownBadge';
 import { auth as firebaseAuth, type User as FirebaseUser } from './firebase';
 import {
   connectFirebaseGoogleAdmin,
@@ -439,6 +442,7 @@ const VALID_PERSISTED_TABS = new Set<string>([
   'github',
   'people',
   'videos',
+  'diary',
 ]);
 const readPersistedNavState = (): Record<string, unknown> => {
   if (typeof window === 'undefined') return {};
@@ -727,6 +731,7 @@ export default function App() {
     | 'github'
     | 'people'
     | 'videos'
+    | 'diary'
   >(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -817,7 +822,7 @@ export default function App() {
     }
   }, []);
   const [userDashboardMeta, setUserDashboardMeta] = useState<
-    Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string }>
+    Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string; subscriptionStatus?: string }>
   >({});
   const [isUserDashboardBusy, setIsUserDashboardBusy] = useState(false);
   const [userDashboardError, setUserDashboardError] = useState('');
@@ -898,6 +903,64 @@ export default function App() {
   const [isPushSubscribed, setIsPushSubscribed] = useState(false);
   const [isSubscribingPush, setIsSubscribingPush] = useState(false);
   const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('choychat_notifications_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [
+      {
+        id: 'notif-1',
+        title: 'Welcome to Choy Chat v4!',
+        message: 'Explore Choy Wallet, Roleta Games, User Diary, Loan, and Invest features.',
+        timestamp: new Date().toISOString(),
+        isRead: false,
+        category: 'system',
+      },
+      {
+        id: 'notif-2',
+        title: 'Security Studio Update',
+        message: 'PIN lock and PWA security settings are fully active.',
+        timestamp: new Date(Date.now() - 3600000).toISOString(),
+        isRead: false,
+        category: 'announcement',
+      },
+    ];
+  });
+  const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('choychat_notifications_v1', JSON.stringify(notifications));
+    } catch {
+      // ignore
+    }
+  }, [notifications]);
+
+  const unreadNotificationCount = notifications.filter((n) => !n.isRead).length;
+
+  const handleMarkNotificationRead = (id: string, isRead: boolean) => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, isRead } : n))
+    );
+  };
+
+  const handleDeleteNotification = (id: string) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+  };
+
+  const handleClearAllNotifications = () => {
+    setNotifications([]);
+  };
   const pendingAutoAnswerCallIdRef = useRef<string | null>(null);
   const [openCommentsByPost, setOpenCommentsByPost] = useState<Record<string, boolean>>({});
   const [commentDraftsByPost, setCommentDraftsByPost] = useState<Record<string, string>>({});
@@ -1894,6 +1957,34 @@ export default function App() {
     [currentUser, getUserAvatar, isAdmin, usersList]
   );
 
+  const getUserSubscriptionInfo = useCallback(
+    (target: { id?: string | null; name?: string | null }) => {
+      const cleanId = (target.id || '').trim();
+      const cleanNameLower = (target.name || '').trim().toLowerCase();
+      if (
+        currentUser &&
+        ((cleanId && cleanId === currentUser.id) ||
+          (cleanNameLower && cleanNameLower === currentUser.name.trim().toLowerCase()))
+      ) {
+        return {
+          isSubscribed: isSubscriptionActive(userDashboardData),
+          plan: userDashboardData.subscriptionPlan,
+        };
+      }
+      let resolvedId = cleanId;
+      if (!resolvedId && cleanNameLower) {
+        const matched = usersList.find((u) => u.name.trim().toLowerCase() === cleanNameLower);
+        if (matched?.id) resolvedId = matched.id;
+      }
+      const meta = resolvedId ? userDashboardMeta[resolvedId] : undefined;
+      return {
+        isSubscribed: isSubscriptionActive(meta),
+        plan: meta?.subscriptionPlan,
+      };
+    },
+    [currentUser, userDashboardData, userDashboardMeta, usersList]
+  );
+
   const handleMessageUser = useCallback((userName: string) => {
     const cleanName = userName.trim();
     if (!cleanName) return;
@@ -1975,7 +2066,8 @@ export default function App() {
     | 'choyai'
     | 'github'
     | 'people'
-    | 'videos';
+    | 'videos'
+    | 'diary';
   type AppNavSnapshot = {
     tab: AppTabId;
     feedFilter: 'all' | 'image' | 'video' | 'music' | 'people';
@@ -2618,7 +2710,7 @@ export default function App() {
         setUserDashboardMeta(
           data.userDashboardMeta as Record<
             string,
-            { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string }
+            { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string; subscriptionStatus?: string }
           >
         );
       }
@@ -6057,6 +6149,15 @@ export default function App() {
         })) as { ok?: boolean; userDashboard?: UserDashboardData };
         if (res.userDashboard) {
           setUserDashboardData(res.userDashboard);
+          setUserDashboardMeta((prev) => ({
+            ...prev,
+            [currentUser.id]: {
+              publicShowName: res.userDashboard!.publicShowName,
+              choyProActive: res.userDashboard!.choyProActive,
+              subscriptionPlan: res.userDashboard!.subscriptionPlan,
+              subscriptionStatus: res.userDashboard!.subscriptionStatus,
+            },
+          }));
         }
         const act = String(payload.action || '');
         if (act === 'toggle_public_name') setUserDashboardNotice('Public Show visibility updated.');
@@ -8759,8 +8860,13 @@ export default function App() {
                 </div>
               )}
               <div className="min-w-0 flex-1">
-                <div className="text-[15px] font-bold text-slate-950 dark:text-white truncate leading-tight">
-                  {currentUser.name}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[15px] font-bold text-slate-950 dark:text-white truncate leading-tight">
+                    {currentUser.name}
+                  </span>
+                  {isSubscriptionActive(userDashboardData) && (
+                    <SubscriptionCrownBadge plan={userDashboardData.subscriptionPlan} size="sm" />
+                  )}
                 </div>
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-[#1D4ED8] dark:text-sky-300 mt-0.5">
                   {isAdmin ? 'ADMIN' : 'CUSTOMER'}
@@ -9171,6 +9277,21 @@ export default function App() {
           <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 min-w-[72px] sm:min-w-[96px]">
             <button
               type="button"
+              onClick={() => setIsNotificationModalOpen(true)}
+              className={`min-h-[38px] sm:min-h-[40px] p-2 sm:px-2.5 sm:py-1.5 border rounded-xl transition shadow-xs flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 relative ${theme.searchButton}`}
+              title="Notifications"
+              aria-label="Open notifications"
+            >
+              <Bell className="w-4 h-4 text-blue-600 dark:text-sky-400 shrink-0" />
+              {unreadNotificationCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center shadow-xs">
+                  {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+                </span>
+              )}
+              <span className="hidden lg:inline text-[11px]">Alerts</span>
+            </button>
+            <button
+              type="button"
               onClick={toggleLightDark}
               className={`min-h-[38px] sm:min-h-[40px] p-2 sm:px-2.5 sm:py-1.5 border rounded-xl transition shadow-xs flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${theme.searchButton}`}
               title={resolvedTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
@@ -9233,6 +9354,14 @@ export default function App() {
                           isCustomAvatar(getUserAvatar(currentUser)) ? 'object-cover' : 'object-contain'
                         }`}
                       />
+                      {isSubscriptionActive(userDashboardData) && (
+                        <span
+                          title="Subscribed Member"
+                          className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-amber-400 border-2 border-white dark:border-slate-900 flex items-center justify-center shadow-sm"
+                        >
+                          <Crown className="w-3 h-3 text-slate-950 fill-amber-900/20" />
+                        </span>
+                      )}
                     </button>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
@@ -9710,6 +9839,10 @@ export default function App() {
                                   <span className="text-xs font-extrabold text-emerald-950 dark:text-white truncate group-hover:underline">
                                     {person.name}
                                   </span>
+                                  {(() => {
+                                    const sub = getUserSubscriptionInfo({ id: person.id, name: person.name });
+                                    return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                                  })()}
                                   {isSelf && (
                                     <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-800 text-emerald-800 dark:text-emerald-200">
                                       You
@@ -9829,8 +9962,12 @@ export default function App() {
                             ></span>
                           </div>
                           <div>
-                            <div className="text-xs font-bold text-emerald-950 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline">
-                              {p.author.name}
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline">
+                              <span className="truncate">{p.author.name}</span>
+                              {(() => {
+                                const sub = getUserSubscriptionInfo({ id: p.authorId, name: p.author.name });
+                                return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                              })()}
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-emerald-700 dark:text-emerald-300">
                               <span>{p.timestamp}</span>
@@ -10114,9 +10251,13 @@ export default function App() {
                                                     avatar: c.authorAvatar,
                                                   })
                                                 }
-                                                className="text-[11px] font-bold text-emerald-950 dark:text-white hover:underline truncate"
+                                                className="text-[11px] font-bold text-emerald-950 dark:text-white hover:underline truncate inline-flex items-center gap-1"
                                               >
-                                                {c.authorName}
+                                                <span className="truncate">{c.authorName}</span>
+                                                {(() => {
+                                                  const sub = getUserSubscriptionInfo({ id: c.authorId, name: c.authorName });
+                                                  return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                                                })()}
                                               </button>
                                               <div className="flex items-center gap-1.5 shrink-0">
                                                 <span className="text-[9px] text-emerald-700 dark:text-emerald-300">
@@ -10379,8 +10520,12 @@ export default function App() {
                                   />
                                 </div>
                                 <div className="min-w-0">
-                                  <div className="text-xs font-bold text-emerald-950 dark:text-white truncate group-hover:underline">
-                                    {person.name}
+                                  <div className="flex items-center gap-1 text-xs font-bold text-emerald-950 dark:text-white truncate group-hover:underline">
+                                    <span className="truncate">{person.name}</span>
+                                    {(() => {
+                                      const sub = getUserSubscriptionInfo({ id: person.id, name: person.name });
+                                      return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                                    })()}
                                   </div>
                                   <div className="text-[10px] text-emerald-700 dark:text-emerald-300/80">
                                     {isOnlineNow ? 'Online now' : 'Member'}
@@ -10563,11 +10708,12 @@ export default function App() {
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-emerald-950 dark:text-white truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline flex items-center gap-1.5">
                             <span className="truncate">{u.name} {isMe ? '(You)' : ''}</span>
-                            {userDashboardMeta[u.id]?.choyProActive && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black shrink-0">
-                                PRO
-                              </span>
-                            )}
+                            {(() => {
+                              const sub = getUserSubscriptionInfo({ id: u.id, name: u.name });
+                              return sub.isSubscribed ? (
+                                <SubscriptionCrownBadge plan={sub.plan} size="xs" showLabel />
+                              ) : null;
+                            })()}
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-emerald-700 dark:text-emerald-300">
                             <span className="truncate">{u.role === 'admin' ? 'Admin' : 'Active'} · Tap to view profile</span>
@@ -10715,7 +10861,11 @@ export default function App() {
             </div>
           )}
 
-          {/* INDIVIDUAL SIDEBAR PANEL VIEWS */}
+          {/* USER DIARY PANEL */}
+          {!activeTabBlockedComingSoon && activeTab === 'diary' && (
+            <UserDiaryPanel userName={currentUser.name} authToken={authToken} />
+          )}
+
           {!activeTabBlockedComingSoon &&
             (activeTab === 'saved' ||
               activeTab === 'user_created_name' ||
@@ -10780,7 +10930,18 @@ export default function App() {
                 }
               }}
               onOpenPrivacyModal={() => setIsPrivacyModalOpen(true)}
-              onDashboardUpdated={(next) => setUserDashboardData(next)}
+              onDashboardUpdated={(next) => {
+                setUserDashboardData(next);
+                setUserDashboardMeta((prev) => ({
+                  ...prev,
+                  [currentUser.id]: {
+                    publicShowName: next.publicShowName,
+                    choyProActive: next.choyProActive,
+                    subscriptionPlan: next.subscriptionPlan,
+                    subscriptionStatus: next.subscriptionStatus,
+                  },
+                }));
+              }}
               choyProgramsConfig={choyProgramsConfig}
               onOpenAdminChoySetup={(subTab) => {
                 setAdminChoySetupTab(subTab);
@@ -10905,7 +11066,12 @@ export default function App() {
                       <div className="min-w-0 flex-1 text-center sm:text-left space-y-2.5 pt-1">
                         <div>
                           <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">My Account</div>
-                          <h2 className="text-xl font-black text-emerald-950 dark:text-white truncate">{currentUser.name}</h2>
+                          <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+                            <h2 className="text-xl font-black text-emerald-950 dark:text-white truncate">{currentUser.name}</h2>
+                            {isSubscriptionActive(userDashboardData) && (
+                              <SubscriptionCrownBadge plan={userDashboardData.subscriptionPlan} size="md" showLabel />
+                            )}
+                          </div>
                           <div className="text-xs text-emerald-700 dark:text-emerald-300 font-mono truncate">{myHandle}</div>
                           <div className="text-xs text-emerald-800 dark:text-emerald-200 font-mono tabular-nums truncate mt-0.5">
                             {currentUser.phone}
@@ -11349,7 +11515,7 @@ export default function App() {
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-1">
                                 <span
-                                  className={`truncate ${
+                                  className={`truncate inline-flex items-center gap-1 ${
                                     isActive
                                       ? 'font-black text-emerald-950 dark:text-white'
                                       : isUnread
@@ -11357,7 +11523,11 @@ export default function App() {
                                       : 'font-bold text-emerald-950 dark:text-white'
                                   }`}
                                 >
-                                  {displayRoomName}
+                                  <span className="truncate">{displayRoomName}</span>
+                                  {!isRoomGroup && (() => {
+                                    const sub = getUserSubscriptionInfo({ name: room });
+                                    return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                                  })()}
                                 </span>
                                 {activeRoomGroupCall ? (
                                   <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 shrink-0">
@@ -11497,7 +11667,7 @@ export default function App() {
                             }`}
                           />
                           <span
-                            className={`text-sm font-black truncate group-hover:underline ${
+                            className={`text-sm font-black truncate group-hover:underline inline-flex items-center gap-1.5 ${
                               msgBgMode === 'black'
                                 ? 'text-white'
                                 : msgBgMode === 'white'
@@ -11505,7 +11675,11 @@ export default function App() {
                                 : theme.sidebarTitleText
                             }`}
                           >
-                            {activeChat}
+                            <span className="truncate">{activeChat}</span>
+                            {(() => {
+                              const sub = getUserSubscriptionInfo({ name: activeChat });
+                              return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="sm" /> : null;
+                            })()}
                           </span>
                         </button>
                       )}
@@ -13767,8 +13941,12 @@ export default function App() {
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="font-bold text-emerald-950 dark:text-white truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline">
-                              {u.name} ({u.phone})
+                            <div className="font-bold text-emerald-950 dark:text-white truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline flex items-center gap-1.5">
+                              <span className="truncate">{u.name} ({u.phone})</span>
+                              {(() => {
+                                const sub = getUserSubscriptionInfo({ id: u.id, name: u.name });
+                                return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" showLabel /> : null;
+                              })()}
                             </div>
                             <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
                               Last Active: {u.loginDate} · Tap to view profile
@@ -14502,8 +14680,9 @@ export default function App() {
           {activeTab === 'github' && <GitHubIntelligence authToken={authToken} />}
         </div>
 
-        <footer className="border-t border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 py-3 px-4 text-center text-[10px] text-emerald-700 dark:text-emerald-300 shrink-0">
-          CHOYCHAT 2026: All Rights Reserved
+        <footer className="border-t border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 py-3 px-4 text-center shrink-0 space-y-0.5">
+          <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">CHOYCHAT 2026: All Rights Reserved</div>
+          <div className="text-[8px] text-emerald-500 dark:text-emerald-400 font-medium tracking-wide">( credits to aistudio &amp; render )</div>
         </footer>
       </div>
 
@@ -14773,6 +14952,12 @@ export default function App() {
                         <h3 className="text-base sm:text-lg font-black text-emerald-950 dark:text-white truncate">
                           {viewed.name}
                         </h3>
+                        {(() => {
+                          const sub = getUserSubscriptionInfo({ id: viewed.id, name: viewed.name });
+                          return sub.isSubscribed ? (
+                            <SubscriptionCrownBadge plan={sub.plan} size="sm" showLabel />
+                          ) : null;
+                        })()}
                         {viewed.isSelf && (
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 dark:bg-emerald-800 text-emerald-800 dark:text-emerald-200">
                             You
@@ -15275,8 +15460,13 @@ export default function App() {
                     </div>
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-[16px] font-bold text-slate-950 dark:text-white truncate leading-tight">
-                      {currentUser.name}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[16px] font-bold text-slate-950 dark:text-white truncate leading-tight">
+                        {currentUser.name}
+                      </span>
+                      {isSubscriptionActive(userDashboardData) && (
+                        <SubscriptionCrownBadge plan={userDashboardData.subscriptionPlan} size="sm" />
+                      )}
                     </div>
                     <div className="text-[11px] font-semibold uppercase tracking-wider text-[#1D4ED8] dark:text-sky-300 mt-0.5">
                       {isAdmin ? 'ADMIN' : 'CUSTOMER'}
@@ -15321,6 +15511,7 @@ export default function App() {
                     { id: 'games', label: 'Games & Entertainment', iconId: 'games' },
                     { id: 'employee_dtr', label: 'Employee DTR', iconId: 'employee_dtr' },
                     { id: 'rules', label: 'Rules and regulations', iconId: 'rules' },
+                    { id: 'diary', label: 'User Diary', iconId: 'diary' },
                   ] as const
                 ).map((item) => {
                   const isActive =
@@ -16870,6 +17061,16 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <NotificationCenterModal
+        isOpen={isNotificationModalOpen}
+        onClose={() => setIsNotificationModalOpen(false)}
+        notifications={notifications}
+        onMarkRead={handleMarkNotificationRead}
+        onDelete={handleDeleteNotification}
+        onMarkAllRead={handleMarkAllNotificationsRead}
+        onClearAll={handleClearAllNotifications}
+      />
 
       <OfflineIndicator />
     </div>

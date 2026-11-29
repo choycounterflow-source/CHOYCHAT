@@ -5483,10 +5483,10 @@ export class ChoyStore {
   }
 
   public async listUserDashboardMeta(): Promise<
-    Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string }>
+    Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string; subscriptionStatus: string }>
   > {
     await this.ready();
-    const map: Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string }> = {};
+    const map: Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string; subscriptionStatus: string }> = {};
     if (this.usePostgres && this.pool) {
       const res = await this.pool.query('SELECT user_id, data FROM app_user_dashboards');
       for (const row of res.rows) {
@@ -5497,6 +5497,7 @@ export class ChoyStore {
           publicShowName: d.publicShowName !== false,
           choyProActive: Boolean(d.choyProActive),
           subscriptionPlan: typeof d.subscriptionPlan === 'string' ? d.subscriptionPlan : 'free',
+          subscriptionStatus: typeof d.subscriptionStatus === 'string' ? d.subscriptionStatus : 'active',
         };
       }
       return map;
@@ -5506,6 +5507,7 @@ export class ChoyStore {
         publicShowName: d.publicShowName !== false,
         choyProActive: Boolean(d.choyProActive),
         subscriptionPlan: d.subscriptionPlan || 'free',
+        subscriptionStatus: d.subscriptionStatus || 'active',
       };
     }
     return map;

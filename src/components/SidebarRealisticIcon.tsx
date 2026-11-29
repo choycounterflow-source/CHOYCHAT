@@ -43,7 +43,8 @@ export type SidebarIconId =
   | 'admin_knowledge'
   | 'admin_prices'
   | 'admin_newsfeeds'
-  | 'admin_approvals';
+  | 'admin_approvals'
+  | 'diary';
 
 /**
  * Photorealistic studio-rendered macro product icons mapped to primary and
@@ -90,6 +91,7 @@ const STUDIO_MATERIALS: Record<SidebarIconId, StudioMaterial> = {
   games: { rim: '#FB7185', accentLight: '#FFE4E6', accentMid: '#E11D48', accentDark: '#881337', glow: '#F43F5E' },
   employee_dtr: { rim: '#38BDF8', accentLight: '#E0F2FE', accentMid: '#0369A1', accentDark: '#082F49', glow: '#0EA5E9' },
   rules: { rim: '#FDA4AF', accentLight: '#FFE4E6', accentMid: '#BE123C', accentDark: '#4C0519', glow: '#E11D48' },
+  diary: { rim: '#FBBF24', accentLight: '#FEF3C7', accentMid: '#D97706', accentDark: '#78350F', glow: '#F59E0B' },
   people: { rim: '#93C5FD', accentLight: '#DBEAFE', accentMid: '#2563EB', accentDark: '#1E3A8A', glow: '#3B82F6' },
   videos: { rim: '#FB7185', accentLight: '#FFE4E6', accentMid: '#E11D48', accentDark: '#881337', glow: '#F43F5E' },
   analytics: { rim: '#FBBF24', accentLight: '#FEF3C7', accentMid: '#D97706', accentDark: '#78350F', glow: '#F59E0B' },
@@ -157,6 +159,13 @@ function renderStudioSculpt(
             opacity="0.92"
           />
           <circle cx="20" cy="15.4" r="2.2" fill={gold} stroke="#FEF08A" strokeWidth="0.7" />
+        </g>
+      );
+    case 'diary':
+      return (
+        <g filter={`url(#${ids.shadow})`}>
+          <rect x="9" y="10" width="22" height="20" rx="3" fill={accent} stroke={gold} strokeWidth="1" />
+          <path d="M14 15h12M14 19h12M14 23h8" stroke={ceramic} strokeWidth="1.5" strokeLinecap="round" />
         </g>
       );
     case 'messages':

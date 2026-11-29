@@ -14,6 +14,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import type { UserDashboardData, UserMediaFolder, UserMediaFolderItem } from './UserDashboardPanels';
+import { SubscriptionCrownBadge, isSubscriptionActive } from './SubscriptionCrownBadge';
 import defaultCoverPhotoUrl from '../assets/images/choy_default_cover_1795806668841.jpg';
 
 interface ProfileCoverMediaBarProps {
@@ -293,7 +294,12 @@ export const ProfileCoverMediaBar: React.FC<ProfileCoverMediaBarProps> = ({
               </span>
             </button>
             <div className="pb-1 text-white drop-shadow">
-              <div className="text-base sm:text-lg font-black leading-tight">{currentUserName}</div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-base sm:text-lg font-black leading-tight">{currentUserName}</span>
+                {isSubscriptionActive(dashboard) && (
+                  <SubscriptionCrownBadge plan={dashboard.subscriptionPlan} size="md" showLabel />
+                )}
+              </div>
               <div className="text-[11px] font-medium text-emerald-100">Personal Media &amp; Profile Hub</div>
             </div>
           </div>

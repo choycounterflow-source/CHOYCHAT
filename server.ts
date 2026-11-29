@@ -4389,7 +4389,9 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       if (subAction === 'cancel') {
         dash.subscriptionStatus = 'cancelled';
         dash.subscriptionAutoRenew = false;
+        dash.choyProActive = false;
         const saved = await store.saveUserDashboard(dash);
+        broadcastSync('users');
         return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
       if (subAction === 'start_trial') {
@@ -4499,6 +4501,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
         dash.subscriptionRenewAt = new Date(Date.now() + planMeta.days * 24 * 60 * 60 * 1000).toISOString();
       } else {
+        dash.choyProActive = false;
         dash.subscriptionRenewAt = undefined;
       }
 
@@ -10004,7 +10007,6 @@ app.get('/api/choy/payment-terminal/config', requireAuth, async (_req: AuthedReq
       : stripeConfigured
       ? 'custom'
       : 'unconfigured';
-    const paymongoConfigured = Boolean((process.env.PAYMONGO_SECRET_KEY || '').trim());
     return res.json({
       config,
       stripeConfigured,
@@ -10012,7 +10014,6 @@ app.get('/api/choy/payment-terminal/config', requireAuth, async (_req: AuthedReq
       stripePublishableKeyConfigured,
       stripeWebhookConfigured,
       stripeMode,
-      paymongoConfigured,
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load payment terminal config' });
