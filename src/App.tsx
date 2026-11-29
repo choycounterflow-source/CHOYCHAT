@@ -8154,7 +8154,7 @@ export default function App() {
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="relative w-12 h-14 rounded-xl bg-emerald-900 border-2 border-emerald-400 overflow-hidden shrink-0 shadow-md">
+              <div className="relative w-12 h-12 rounded-full bg-emerald-900 border-2 border-emerald-400 overflow-hidden shrink-0 shadow-md">
                 <img
                   src={callerAvatar}
                   alt={incomingCall.fromUserName}
@@ -9229,7 +9229,7 @@ export default function App() {
                       <img
                         src={getUserAvatar(currentUser)}
                         alt={currentUser.name}
-                        className={`w-11 h-12 rounded-xl bg-slate-100 dark:bg-slate-950 border-2 border-[#1D4ED8]/65 dark:border-sky-400/65 group-hover:border-[#2563EB] transition ${
+                        className={`w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-950 border-2 border-[#1D4ED8]/65 dark:border-sky-400/65 group-hover:border-[#2563EB] transition ${
                           isCustomAvatar(getUserAvatar(currentUser)) ? 'object-cover' : 'object-contain'
                         }`}
                       />
@@ -9694,7 +9694,7 @@ export default function App() {
                                 <img
                                   src={personAvatar}
                                   alt={person.name}
-                                  className={`w-11 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
+                                  className={`w-11 h-11 rounded-full bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
                                     isCustomAvatar(personAvatar) ? 'object-cover' : 'object-contain'
                                   }`}
                                 />
@@ -9817,7 +9817,7 @@ export default function App() {
                                 <img
                                   src={postAvatar}
                                   alt=""
-                                  className={`w-9 h-12 rounded-lg bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
+                                  className={`w-10 h-10 rounded-full bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
                                     isCustomAvatar(postAvatar) ? 'object-cover' : 'object-contain'
                                   }`}
                                 />
@@ -10551,7 +10551,7 @@ export default function App() {
                           <img
                             src={getUserAvatar(u)}
                             alt=""
-                            className={`w-9 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
+                            className={`w-10 h-10 rounded-full bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
                               isCustomAvatar(getUserAvatar(u)) ? 'object-cover' : 'object-contain'
                             }`}
                           />
