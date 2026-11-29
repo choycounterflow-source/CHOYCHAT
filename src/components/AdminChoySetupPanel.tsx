@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Banknote,
   BookOpen,
   Bot,
   CheckCircle2,
@@ -56,6 +57,7 @@ export interface ChoyFeatureToggles {
   acknowledgment: boolean;
   rules: boolean;
   invest: boolean;
+  loan: boolean;
   games: boolean;
   swertresLive: boolean;
   nbaHub: boolean;
@@ -74,6 +76,7 @@ export const DEFAULT_FEATURE_TOGGLES: ChoyFeatureToggles = {
   acknowledgment: true,
   rules: true,
   invest: true,
+  loan: false,
   games: true,
   swertresLive: true,
   nbaHub: true,
@@ -188,6 +191,12 @@ const FEATURE_TOGGLE_CATALOG: Array<{
     label: 'Invest',
     description: 'Investment products dashboard with 5% daily simple interest for 30 days & live per-minute earnings',
     icon: TrendingUp,
+  },
+  {
+    key: 'loan',
+    label: 'Loan (Coming Soon / Live)',
+    description: 'Community Loan application with 0.2% interest per 5 days (30 days to pay), Valid ID & Emergency Contacts',
+    icon: Banknote,
   },
   {
     key: 'games',
@@ -360,6 +369,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
       acknowledgment: enabled,
       rules: enabled,
       invest: enabled,
+      loan: enabled,
       games: enabled,
       swertresLive: enabled,
       nbaHub: enabled,

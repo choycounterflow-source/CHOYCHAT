@@ -608,6 +608,9 @@ export const TongitsGamePanel: React.FC<TongitsGamePanelProps> = ({
     );
   };
 
+  const swipeStartRef = useRef<{ cardId: string; x: number; y: number } | null>(null);
+  const suppressClickRef = useRef<boolean>(false);
+
   const handleSwapCards = (fromId: string, toId: string) => {
     if (fromId === toId) return;
     setAutoSort(false);
@@ -619,6 +622,126 @@ export const TongitsGamePanel: React.FC<TongitsGamePanelProps> = ({
       [next[fromIdx], next[toIdx]] = [next[toIdx], next[fromIdx]];
       return next;
     });
+  };
+
+  const handleSwipeSwap = (cardId: string, deltaX: number, deltaY: number) => {
+    const absX = Math.abs(deltaX);
+    const absY = Math.abs(deltaY);
+    if (Math.max(absX, absY) < 26) return false;
+    setAutoSort(false);
+    setP1Hand((prev) => {
+      const idx = prev.findIndex((c) => c.id === cardId);
+      if (idx < 0) return prev;
+      let targetIdx = idx;
+      if (absX >= absY) {
+        targetIdx = deltaX > 0 ? idx + 1 : idx - 1;
+      } else {
+        // Swap between top row (0..4) and bottom row (5..end)
+        if (deltaY > 0 && idx < 5) {
+          targetIdx = Math.min(prev.length - 1, idx + 5);
+        } else if (deltaY < 0 && idx >= 5) {
+          targetIdx = Math.max(0, Math.min(4, idx - 5));
+        }
+      }
+      if (targetIdx < 0 || targetIdx >= prev.length || targetIdx === idx) return prev;
+      const next = [...prev];
+      [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
+      return next;
+    });
+    return true;
+  };
+
+  const handleGroupSort = () => {
+    setAutoSort(false);
+    setP1Hand((prev) => {
+      const pool = [...prev];
+      const grouped: PlayingCard[] = [];
+      const used = new Set<string>();
+
+      // 1. Extract 4-of-a-kind and 3-of-a-kind sets first
+      const byRank = new Map<number, PlayingCard[]>();
+      for (const c of pool) {
+        if (c.isJoker) continue;
+        const arr = byRank.get(c.rank) || [];
+        arr.push(c);
+        byRank.set(c.rank, arr);
+      }
+      for (const [, cards] of Array.from(byRank.entries()).sort((a, b) => a[0] - b[0])) {
+        if (cards.length >= 3) {
+          for (const c of cards) {
+            if (!used.has(c.id)) {
+              used.add(c.id);
+              grouped.push(c);
+            }
+          }
+        }
+      }
+
+      // 2. Extract 3+ consecutive same-suit runs from remaining cards
+      const suitsOrder: Array<PlayingCard['suit']> = ['♠', '♥', '♦', '♣'];
+      for (const s of suitsOrder) {
+        const suited = pool
+          .filter((c) => !used.has(c.id) && !c.isJoker && c.suit === s)
+          .sort((a, b) => a.rank - b.rank);
+        let run: PlayingCard[] = [];
+        for (const card of suited) {
+          if (run.length === 0 || card.rank === run[run.length - 1].rank + 1) {
+            run.push(card);
+          } else {
+            if (run.length >= 3) {
+              for (const rCard of run) {
+                used.add(rCard.id);
+                grouped.push(rCard);
+              }
+            }
+            run = [card];
+          }
+        }
+        if (run.length >= 3) {
+          for (const rCard of run) {
+            used.add(rCard.id);
+            grouped.push(rCard);
+          }
+        }
+      }
+
+      // 3. Group remaining pairs (same rank)
+      const remByRank = new Map<number, PlayingCard[]>();
+      for (const c of pool) {
+        if (used.has(c.id) || c.isJoker) continue;
+        const arr = remByRank.get(c.rank) || [];
+        arr.push(c);
+        remByRank.set(c.rank, arr);
+      }
+      for (const [, cards] of Array.from(remByRank.entries()).sort((a, b) => a[0] - b[0])) {
+        if (cards.length === 2) {
+          for (const c of cards) {
+            used.add(c.id);
+            grouped.push(c);
+          }
+        }
+      }
+
+      // 4. Group 2-card same-suit connectors
+      for (const s of suitsOrder) {
+        const suited = pool
+          .filter((c) => !used.has(c.id) && !c.isJoker && c.suit === s)
+          .sort((a, b) => a.rank - b.rank);
+        for (let i = 0; i < suited.length - 1; i++) {
+          if (used.has(suited[i].id) || used.has(suited[i + 1].id)) continue;
+          if (suited[i + 1].rank === suited[i].rank + 1) {
+            used.add(suited[i].id);
+            used.add(suited[i + 1].id);
+            grouped.push(suited[i], suited[i + 1]);
+          }
+        }
+      }
+
+      // 5. Append jokers and remaining deadwood sorted by rank
+      const rest = pool.filter((c) => !used.has(c.id)).sort((a, b) => a.rank - b.rank);
+      return [...grouped, ...rest];
+    });
+    setTableMessage('Hand grouped by Sets, Runs & Pairs (Group Sort).');
   };
 
   const handleSendTableChat = (text: string) => {
@@ -656,19 +779,55 @@ export const TongitsGamePanel: React.FC<TongitsGamePanelProps> = ({
             setDraggedCardId(null);
           }
         }}
+        onTouchStart={(e) => {
+          const t = e.touches[0];
+          if (!t) return;
+          swipeStartRef.current = { cardId: card.id, x: t.clientX, y: t.clientY };
+        }}
+        onTouchEnd={(e) => {
+          const start = swipeStartRef.current;
+          swipeStartRef.current = null;
+          const t = e.changedTouches[0];
+          if (!start || !t || start.cardId !== card.id) return;
+          const swapped = handleSwipeSwap(card.id, t.clientX - start.x, t.clientY - start.y);
+          if (swapped) {
+            suppressClickRef.current = true;
+            window.setTimeout(() => {
+              suppressClickRef.current = false;
+            }, 180);
+          }
+        }}
+        onPointerDown={(e) => {
+          if (e.pointerType === 'touch') return;
+          swipeStartRef.current = { cardId: card.id, x: e.clientX, y: e.clientY };
+        }}
+        onPointerUp={(e) => {
+          if (e.pointerType === 'touch') return;
+          const start = swipeStartRef.current;
+          swipeStartRef.current = null;
+          if (!start || start.cardId !== card.id) return;
+          const swapped = handleSwipeSwap(card.id, e.clientX - start.x, e.clientY - start.y);
+          if (swapped) {
+            suppressClickRef.current = true;
+            window.setTimeout(() => {
+              suppressClickRef.current = false;
+            }, 180);
+          }
+        }}
         onClick={() => {
+          if (suppressClickRef.current) return;
           setSelectedCardIds((prev) =>
             prev.includes(card.id) ? prev.filter((id) => id !== card.id) : [...prev, card.id]
           );
         }}
-        className={`relative select-none rounded-lg border bg-white text-left shadow-md transition-transform duration-150 ${
+        className={`relative select-none touch-none rounded-lg border bg-white text-left shadow-md transition-transform duration-150 ${
           compact ? 'w-11 h-16 p-1' : 'w-12 h-[72px] sm:w-14 sm:h-20 p-1.5'
         } ${
           selected
             ? '-translate-y-2.5 border-amber-400 ring-2 ring-amber-400 shadow-amber-500/40'
             : 'border-slate-300 hover:-translate-y-1'
         } ${card.isJoker ? 'bg-gradient-to-br from-amber-100 to-rose-100' : ''}`}
-        title="Click to select or drag onto another card to swap position"
+        title="Tap to select, or swipe / drag left, right, up, or down to swap card position"
       >
         <div
           className={`font-black leading-none text-xs sm:text-sm ${
@@ -1043,6 +1202,14 @@ export const TongitsGamePanel: React.FC<TongitsGamePanelProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={handleGroupSort}
+                  className="px-2.5 py-1 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-[11px] font-extrabold flex items-center gap-1"
+                >
+                  <Layers className="w-3 h-3" />
+                  Group Sort
+                </button>
+                <button
+                  type="button"
                   onClick={() => setAutoSort((a) => !a)}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
                     autoSort ? 'bg-emerald-500 text-slate-950' : 'bg-white/15 text-white'
@@ -1072,6 +1239,9 @@ export const TongitsGamePanel: React.FC<TongitsGamePanelProps> = ({
 
             {/* Two-Row Hand Fan: 5 cards top row, 7 or 8 cards bottom row */}
             <div className="space-y-2">
+              <div className="text-[10px] text-center text-emerald-200/80 font-medium">
+                Swipe any card left / right / up / down to swap position
+              </div>
               <div className="flex items-center justify-center gap-1.5 flex-wrap">
                 {topRowCards.map((card) => renderCard(card))}
               </div>

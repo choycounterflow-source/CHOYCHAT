@@ -260,9 +260,95 @@ export interface ChoyFeatureToggles {
   acknowledgment: boolean;
   rules: boolean;
   invest: boolean;
+  loan: boolean;
   games: boolean;
   swertresLive: boolean;
   nbaHub: boolean;
+}
+
+export interface StoredSwertresOfficialResult {
+  drawTime: string;
+  digits: [number, number, number];
+  drawDate: string;
+  publishedAt: string;
+  publishedIso: string;
+  publishedBy?: string;
+}
+
+export interface LoanEmergencyContact {
+  completeName: string;
+  relation: string;
+  mobileNumber?: string;
+}
+
+export interface StoredLoanConfig {
+  enabled: boolean;
+  comingSoonMessage: string;
+  minAmount: number;
+  maxAmount: number;
+  presetAmounts: number[];
+  interestRatePer5DaysPercent: number; // default 0.2%
+  termDays: number; // default 30 days
+  bankOptions: string[];
+  accountTypes: string[];
+  updatedAt: string;
+}
+
+export interface StoredLoanApplication {
+  id: string;
+  userId: string;
+  userName: string;
+  userPhone?: string;
+  completeName: string;
+  addressBefore: string;
+  currentAddress: string;
+  mobileNumber1: string;
+  mobileNumber2: string;
+  age: number;
+  sex: string;
+  civilStatus: string;
+  validIdCategory: string;
+  validIdFrontUrl: string;
+  validIdBackUrl: string;
+  selfieUrl: string;
+  selfieWithIdUrl: string;
+  receivingBankAccount: string;
+  receivingBankName: string;
+  accountType: string;
+  loanAmount: number;
+  interestRatePer5DaysPercent: number;
+  termDays: number;
+  fiveDayPeriods: number;
+  interestPer5DaysPhp: number;
+  totalInterestPhp: number;
+  totalPayablePhp: number;
+  emergencyContacts: [LoanEmergencyContact, LoanEmergencyContact, LoanEmergencyContact];
+  status: 'pending' | 'approved' | 'rejected' | 'disbursed' | 'paid';
+  adminNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredLoanPayment {
+  id: string;
+  loanId: string;
+  userId: string;
+  userName: string;
+  amountPhp: number;
+  principalPaidPhp: number;
+  interestPaidPhp: number;
+  paymentMethod: string;
+  referenceNumber: string;
+  receiptImageUrl?: string;
+  note?: string;
+  status: 'pending' | 'verified' | 'rejected';
+  paidAt: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  rejectionReason?: string;
+  createdAt: string;
 }
 
 export interface StoredChoyProgramsConfig {
@@ -474,13 +560,21 @@ export interface StoredSystemErrorLog {
   createdAt: string;
 }
 
+export type BlogCategory =
+  | 'CHOY CHAT'
+  | 'CHOYFOOD'
+  | 'CHOY INVEST'
+  | 'CHOY DTR COMPUTE'
+  | 'CHOY LOAN'
+  | 'CHOY GAMES';
+
 export interface StoredBlogPost {
   id: string;
   slug: string;
   title: string;
   excerpt: string;
   content: string[];
-  category: 'Delivery Tips' | 'Restaurant Spotlight' | 'Rider Stories' | 'Safety & Privacy';
+  category: BlogCategory;
   author: string;
   readTimeMin: number;
   coverImage: string;
@@ -549,99 +643,112 @@ export function decryptSensitiveField(ciphertext: string | undefined | null): st
 
 export const DEFAULT_BLOG_POSTS: StoredBlogPost[] = [
   {
-    id: 'blog_1',
-    slug: 'choy-chat-message-loved-ones-and-order-food-directly',
-    title: 'Welcome to Choy Chat: Message Your Loved Ones, Video Call, and Order Food When You Are Hungry',
-    excerpt: 'Stay close to family and friends with instant messaging and video calls, then order fresh local comfort food directly from the Food Store whenever hunger strikes.',
+    id: 'blog_choy_chat',
+    slug: 'choy-chat-real-time-messaging-hd-video-calls-and-community-feed',
+    title: 'CHOY CHAT: Private Neighborhood Messaging, HD Video Calls, and Live Community Feeds',
+    excerpt:
+      'Stay close to family, coworkers, and your local community with instant messaging, crystal-clear video calls, voice notes, and a privacy-first display name system.',
     content: [
-      'Choy Chat was created to bring everything you love together in one seamless experience. Whether you want to send a quick message to your loved ones, catch up face-to-face with an HD video call, or share daily photos and moments on the community newsfeed, Choy Chat keeps you connected 24/7.',
-      'And whenever hunger kicks in while you are chatting or browsing, you do not need to switch apps. You can open the Choy Chat Food Store directly and order freshly prepared meals—from charcoal-grilled chicken inasal to steaming noodle bowls—delivered straight to your door.',
-      'Chat, video call, share stories, and order delicious food all in one place with Choy Chat!'
+      'CHOY CHAT was built around a simple promise: staying in touch with the people who matter most should feel fast, personal, and genuinely safe. Whether you are sending a quick morning check-in to family, sharing snapshots on the community newsfeed, or jumping into a face-to-face HD video call, every thread stays synchronized in real time across devices.',
+      'Unlike noisy social networks that expose your personal details, CHOY CHAT separates your public Display Name from your encrypted verification profile. Friends and local sellers see only the name and profile photo you choose, while your sensitive verification records stay locked inside our admin-only security vault.',
+      'From one-on-one conversations and group chats to instant media sharing and conversation cleanup controls, CHOY CHAT serves as the living heart of the entire Choy ecosystem—connecting everyday talk directly to food, savings, work tools, loans, and friendly games.'
     ],
-    category: 'Restaurant Spotlight',
-    author: 'Choy Chat Editorial Team',
+    category: 'CHOY CHAT',
+    author: 'Choy Editorial Desk',
     readTimeMin: 4,
-    coverImage: '/assets/images/hero_local_food_delivery_1795763680017.jpg',
-    publishedAt: '2026-11-26T08:00:00.000Z',
-    updatedAt: '2026-11-26T08:00:00.000Z',
+    coverImage: '/assets/images/blog_choy_chat_1795933733557.jpg',
+    publishedAt: '2026-11-28T08:00:00.000Z',
+    updatedAt: '2026-11-28T08:00:00.000Z',
   },
   {
-    id: 'blog_2',
-    slug: 'top-comfort-food-dishes-to-order-when-hungry-on-choy-chat',
-    title: 'Feeling Hungry? Order Local Comfort Food Directly Inside Choy Chat',
-    excerpt: 'Explore must-try neighborhood dishes—from sizzling pork sisig to rich beef batchoy—ready to order instantly while chatting with friends.',
+    id: 'blog_choyfood',
+    slug: 'choyfood-fresh-local-kitchens-and-direct-neighborhood-delivery',
+    title: 'CHOYFOOD: Freshly Cooked Neighborhood Favorites Delivered Piping Hot to Your Door',
+    excerpt:
+      'Discover charcoal-grilled chicken inasal, sizzling pork sisig, savory batchoy, and barkada bilaos cooked by trusted local kitchens and delivered fast while you chat.',
     content: [
-      'There is nothing quite like craving a hot, satisfying meal right in the middle of an afternoon chat with family or coworkers. Instead of leaving your conversation to search for food elsewhere, the Choy Chat Food Store lets you order directly.',
-      'Choose from local partner kitchens serving crispy lechon kawali, savory pancit bihon platters, and refreshing halo-halo. Every order features transparent delivery fees and live status updates from kitchen prep to doorstep arrival.',
-      'Stay connected with the people you care about and satisfy your hunger without missing a beat.'
+      'Hunger rarely waits until you finish your conversation. With CHOYFOOD built directly into the Choy platform, you can browse freshly cooked dishes from verified neighborhood kitchens without juggling extra apps or hidden platform markups.',
+      'Every partner kitchen prepares meals to order—packing crispy favorites in vented containers and keeping rich broths separate from noodles so every bite arrives just as the chef intended. Live order tracking and direct chat with community riders make gate landmarks and special requests effortless.',
+      'Pair your meal with Choy Wallet cashless checkout or QR pay for instant confirmation, whether you are ordering a solo lunch at work or coordinating a weekend barkada bilao for the whole family.'
     ],
-    category: 'Restaurant Spotlight',
-    author: 'Choy Chat Food Desk',
+    category: 'CHOYFOOD',
+    author: 'ChoyFood Culinary Desk',
     readTimeMin: 4,
-    coverImage: '/assets/images/blog_restaurant_kitchen_1795763680437.jpg',
-    publishedAt: '2026-11-25T09:30:00.000Z',
-    updatedAt: '2026-11-25T09:30:00.000Z',
+    coverImage: '/assets/images/blog_choyfood_1795933734372.jpg',
+    publishedAt: '2026-11-27T09:30:00.000Z',
+    updatedAt: '2026-11-27T09:30:00.000Z',
   },
   {
-    id: 'blog_3',
-    slug: 'staying-connected-video-calls-and-group-chats-on-choy-chat',
-    title: 'Catch Up Anytime: HD Video Calls & Neighborhood Group Chats on Choy Chat',
-    excerpt: 'Connect instantly with family across town through crystal-clear video calls and coordinate weekend get-togethers in group chats.',
+    id: 'blog_choy_invest',
+    slug: 'choy-invest-transparent-community-plans-and-steady-growth',
+    title: 'CHOY INVEST: Building Steady Everyday Wealth with Transparent Portfolio Tracking',
+    excerpt:
+      'Put your idle savings to work through clear, easy-to-follow investment plans, transparent yield schedules, and real-time portfolio growth visibility inside your Choy account.',
     content: [
-      'Distance is never a barrier when you have instant messaging and crystal-clear video calls right at your fingertips. Share laughs, celebrate milestones, and check in on family members instantly.',
-      'Organizing weekend gatherings or office lunches is just as easy using Choy Chat group chats. Discuss what food everyone is craving, pick your favorite dishes from the Food Store, and place your order together smoothly.'
+      'Growing your hard-earned money should never require confusing jargon or opaque spreadsheets. CHOY INVEST brings disciplined saving and structured investment plans right into the dashboard you already use every day.',
+      'Members can compare available plans side by side, review lock-in durations and projected returns up front, and monitor active holdings with clear payout timelines. Every deposit, maturity date, and earned return is recorded in an auditable ledger so you always know where your funds stand.',
+      'Whether you are setting aside a portion of your monthly paycheck or reinvesting side-business earnings, CHOY INVEST helps turn consistent small contributions into meaningful long-term financial momentum.'
     ],
-    category: 'Delivery Tips',
-    author: 'Choy Chat Editorial Team',
-    readTimeMin: 3,
-    coverImage: '/assets/images/blog_packaging_tips_1795763682155.jpg',
-    publishedAt: '2026-11-24T11:00:00.000Z',
-    updatedAt: '2026-11-24T11:00:00.000Z',
+    category: 'CHOY INVEST',
+    author: 'Choy Wealth & Markets Desk',
+    readTimeMin: 5,
+    coverImage: '/assets/images/blog_choy_invest_1795933736095.jpg',
+    publishedAt: '2026-11-26T10:15:00.000Z',
+    updatedAt: '2026-11-26T10:15:00.000Z',
   },
   {
-    id: 'blog_4',
-    slug: 'meet-the-choy-chat-riders-delivering-hot-meals',
-    title: 'Meet Our Trusted Riders Delivering Hot Meals Straight to Your Door',
-    excerpt: 'How community riders ensure your favorite meals arrive hot, secure, and right on time.',
+    id: 'blog_choy_dtr_compute',
+    slug: 'choy-dtr-compute-accurate-daily-time-records-and-instant-payroll',
+    title: 'CHOY DTR COMPUTE: Effortless Daily Time Records, Overtime Math, and Clean Payroll Summaries',
+    excerpt:
+      'Eliminate manual timesheet errors with automatic daily hours tracking, late and overtime calculation, shift logs, and export-ready pay period breakdowns.',
     content: [
-      'When you order food directly on Choy Chat, our dedicated local riders make sure your meals travel safely in insulated thermal bags. From narrow neighborhood streets to apartment gates, riders navigate local routes efficiently so your food arrives fresh and piping hot.'
+      'Tracking daily time-in, time-out, breaks, and overtime on paper notebooks or fragile spreadsheets costs teams hours every payday. CHOY DTR COMPUTE streamlines attendance logging and wage computation into a single reliable workspace.',
+      'Record morning and afternoon shifts, automatically calculate regular hours, overtime differentials, rest-day rates, and deductions, and review clean cutoff summaries before payroll day arrives. Both individual workers verifying their own pay and small business owners managing staff rosters gain total clarity.',
+      'With synchronized cloud storage and clear daily breakdowns, CHOY DTR COMPUTE ensures every minute worked is accurately counted and transparently paid.'
     ],
-    category: 'Rider Stories',
-    author: 'Choy Chat Rider Community',
-    readTimeMin: 3,
-    coverImage: '/assets/images/blog_delivery_rider_1795763682277.jpg',
-    publishedAt: '2026-11-22T10:15:00.000Z',
-    updatedAt: '2026-11-22T10:15:00.000Z',
+    category: 'CHOY DTR COMPUTE',
+    author: 'Choy Productivity Desk',
+    readTimeMin: 4,
+    coverImage: '/assets/images/blog_choy_dtr_compute_1795933737355.jpg',
+    publishedAt: '2026-11-25T11:00:00.000Z',
+    updatedAt: '2026-11-25T11:00:00.000Z',
   },
   {
-    id: 'blog_5',
-    slug: 'keep-your-food-deliveries-hot-and-crispy',
-    title: 'Tips for Hotter, Crispier Food Deliveries on Choy Chat',
-    excerpt: 'Simple ordering notes and landmark tips that guarantee restaurant-quality meals at your dining table.',
+    id: 'blog_choy_loan',
+    slug: 'choy-loan-fair-community-credit-amortization-and-smart-reminders',
+    title: 'CHOY LOAN: Transparent Community Lending with Clear Calculators, Amortization, and PDF Receipts',
+    excerpt:
+      'Access structured 30-day micro-loans with upfront 0.2% per 5-day terms, an interactive payment calculator, balance paydown charts, 3-day due reminders, and downloadable PDF receipts.',
     content: [
-      'Maximize your food delivery experience by adding helpful gate notes and requesting vented packaging for crispy fried items. Choy Chat makes local food ordering simple, transparent, and delicious.'
+      'Unexpected bills, small-business restocking, and family milestones sometimes call for quick, trustworthy financial support. CHOY LOAN replaces guesswork with complete transparency from the very first calculation to the final paid installment.',
+      'Before applying, borrowers can test loan amounts and terms using the built-in Monthly Loan Payment Calculator. Once active, the Loan Payment History dashboard provides an interactive balance paydown chart, a full projected amortization schedule, recurring 3-day due-date alerts, and one-click official PDF receipts for every payment made.',
+      'Backed by verified Philippine ID onboarding, direct bank or GCash QR settlement, and clear admin review, CHOY LOAN makes responsible borrowing straightforward and stress-free.'
     ],
-    category: 'Delivery Tips',
-    author: 'Choy Chat Food Desk',
-    readTimeMin: 3,
-    coverImage: '/assets/images/blog_packaging_tips_1795763682155.jpg',
-    publishedAt: '2026-11-20T08:00:00.000Z',
-    updatedAt: '2026-11-20T08:00:00.000Z',
+    category: 'CHOY LOAN',
+    author: 'Choy Finance & Credit Desk',
+    readTimeMin: 5,
+    coverImage: '/assets/images/blog_choy_loan_1795933737827.jpg',
+    publishedAt: '2026-11-24T08:45:00.000Z',
+    updatedAt: '2026-11-24T08:45:00.000Z',
   },
   {
-    id: 'blog_6',
-    slug: 'privacy-first-messaging-and-ordering-on-choy-chat',
-    title: 'Chat & Order Safely: How Choy Chat Protects Your Privacy',
-    excerpt: 'Enjoy secure messaging and private KYC verification that keeps your identity safe while you chat and order food.',
+    id: 'blog_choy_games',
+    slug: 'choy-games-tong-its-swipe-sorting-and-live-swertres-billiard-draws',
+    title: 'CHOY GAMES: Classic Tong-Its Card Action and Live Swertres Billiard-Ball Draws',
+    excerpt:
+      'Unwind with friends through smooth swipe-to-swap Tong-Its card play, smart group sorting, and authentic billiard-ball Swertres draw results updated with exact timestamps.',
     content: [
-      'Choy Chat values your privacy. Chat with peace of mind using your public Display Name while your verification documents remain securely encrypted in our Admin-only private vault.'
+      'Every great community needs a place to relax, share friendly competition, and celebrate lucky wins together. CHOY GAMES brings beloved Filipino pastimes directly into your Choy dashboard with crisp visuals and responsive controls.',
+      'Challenge friends or practice your strategy in Tong-Its featuring intuitive swipe card swapping and one-tap group sorting so your hand is always organized for melds and sapaw plays. Meanwhile, follow live Swertres draws presented in vibrant billiard-ball style with exact draw dates and timestamps published cleanly on the community feed.',
+      'Whether you have five minutes on a coffee break or a lively evening with the barkada, CHOY GAMES keeps the fun fair, social, and always one tap away.'
     ],
-    category: 'Safety & Privacy',
-    author: 'Choy Chat Trust & Safety',
-    readTimeMin: 3,
-    coverImage: '/assets/images/hero_local_food_delivery_1795763680017.jpg',
-    publishedAt: '2026-11-18T14:00:00.000Z',
-    updatedAt: '2026-11-18T14:00:00.000Z',
+    category: 'CHOY GAMES',
+    author: 'Choy Games & Community Desk',
+    readTimeMin: 4,
+    coverImage: '/assets/images/blog_choy_games_1795933738609.jpg',
+    publishedAt: '2026-11-23T14:00:00.000Z',
+    updatedAt: '2026-11-23T14:00:00.000Z',
   },
 ];
 
@@ -845,10 +952,24 @@ export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
     acknowledgment: true,
     rules: true,
     invest: true,
+    loan: false,
     games: true,
     swertresLive: true,
     nbaHub: true,
   },
+  updatedAt: new Date(0).toISOString(),
+};
+
+export const DEFAULT_LOAN_CONFIG: StoredLoanConfig = {
+  enabled: false,
+  comingSoonMessage: 'Choy Loan is Coming Soon! You can preview loan terms and prepare your verified application now.',
+  minAmount: 1000,
+  maxAmount: 50000,
+  presetAmounts: [1000, 3000, 5000, 10000, 20000, 50000],
+  interestRatePer5DaysPercent: 0.2,
+  termDays: 30,
+  bankOptions: ['GCash', 'Maya', 'BDO', 'BPI', 'Metrobank', 'LandBank', 'UnionBank', 'PNB', 'RCBC', 'Chinabank', 'Security Bank', 'GoTyme', 'SeaBank'],
+  accountTypes: ['Savings Account', 'Checking Account', 'E-Wallet (GCash / Maya)', 'Payroll Account'],
   updatedAt: new Date(0).toISOString(),
 };
 
@@ -994,6 +1115,7 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
       acknowledgment: rawToggles.acknowledgment !== false,
       rules: rawToggles.rules !== false,
       invest: rawToggles.invest !== false,
+      loan: rawToggles.loan === true,
       games: rawToggles.games !== false,
       swertresLive: rawToggles.swertresLive !== false,
       nbaHub: rawToggles.nbaHub !== false,
@@ -1366,6 +1488,10 @@ export class ChoyStore {
   private memVideoLibrary: StoredLongVideo[] = [];
   private memInvestProducts: StoredInvestProduct[] = [...DEFAULT_INVEST_PRODUCTS];
   private memUserInvestments: StoredUserInvestment[] = [];
+  private memSwertresOfficial: StoredSwertresOfficialResult | null = null;
+  private memLoanConfig: StoredLoanConfig = { ...DEFAULT_LOAN_CONFIG };
+  private memLoanApplications: StoredLoanApplication[] = [];
+  private memLoanPayments: StoredLoanPayment[] = [];
   private memPrivateKycAssets: StoredPrivateKycAsset[] = [];
   private memActivityLogs: StoredSystemActivityLog[] = [
     {
@@ -1623,6 +1749,21 @@ export class ChoyStore {
       if (Array.isArray(data.userInvestments)) {
         this.memUserInvestments = data.userInvestments as StoredUserInvestment[];
       }
+      if (data.swertresOfficial && typeof data.swertresOfficial === 'object') {
+        this.memSwertresOfficial = data.swertresOfficial as StoredSwertresOfficialResult;
+      }
+      if (data.loanConfig && typeof data.loanConfig === 'object') {
+        this.memLoanConfig = {
+          ...DEFAULT_LOAN_CONFIG,
+          ...(data.loanConfig as Partial<StoredLoanConfig>),
+        };
+      }
+      if (Array.isArray(data.loanApplications)) {
+        this.memLoanApplications = data.loanApplications as StoredLoanApplication[];
+      }
+      if (Array.isArray(data.loanPayments)) {
+        this.memLoanPayments = data.loanPayments as StoredLoanPayment[];
+      }
       if (Array.isArray(data.privateKycAssets)) {
         this.memPrivateKycAssets = data.privateKycAssets as StoredPrivateKycAsset[];
       }
@@ -1702,6 +1843,10 @@ export class ChoyStore {
           videoLibrary: this.memVideoLibrary,
           investProducts: this.memInvestProducts,
           userInvestments: this.memUserInvestments,
+          swertresOfficial: this.memSwertresOfficial,
+          loanConfig: this.memLoanConfig,
+          loanApplications: this.memLoanApplications,
+          loanPayments: this.memLoanPayments,
           privateKycAssets: this.memPrivateKycAssets,
           activityLogs: this.memActivityLogs,
           errorLogs: this.memErrorLogs,
@@ -3077,6 +3222,63 @@ export class ChoyStore {
     this.memMessages.splice(idx, 1);
     await this.persistMemory();
     return true;
+  }
+
+  public async deleteRoomConversation(
+    room: string,
+    userId: string,
+    userName: string,
+    isAdminUser: boolean
+  ): Promise<{ deletedCount: number; allowed: boolean }> {
+    await this.ready();
+    const cleanRoom = room.trim();
+    if (!cleanRoom) return { deletedCount: 0, allowed: false };
+    const isGroupRoom = cleanRoom.startsWith('group:');
+
+    if (isGroupRoom) {
+      const groupId = cleanRoom.slice('group:'.length);
+      const group = await this.getChatGroupById(groupId);
+      const canClearGroup =
+        isAdminUser ||
+        Boolean(group && (group.createdById === userId || (group.adminId || group.createdById) === userId));
+      if (!canClearGroup) {
+        return { deletedCount: 0, allowed: false };
+      }
+      if (this.usePostgres && this.pool) {
+        const res = await this.pool.query('DELETE FROM app_messages WHERE room_id = $1', [cleanRoom]);
+        return { deletedCount: res.rowCount || 0, allowed: true };
+      }
+      const before = this.memMessages.length;
+      this.memMessages = this.memMessages.filter((m) => m.roomId !== cleanRoom);
+      const deletedCount = before - this.memMessages.length;
+      if (deletedCount > 0) await this.persistMemory();
+      return { deletedCount, allowed: true };
+    }
+
+    // Direct Message conversation between current user (userName) and target (cleanRoom)
+    const meLower = userName.trim().toLowerCase();
+    const targetLower = cleanRoom.toLowerCase();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query(
+        `DELETE FROM app_messages
+         WHERE (LOWER(room_id) = $1 AND (sender_id = $2 OR LOWER(sender_name) = $3))
+            OR (LOWER(room_id) = $3 AND LOWER(sender_name) = $1)`,
+        [targetLower, userId, meLower]
+      );
+      return { deletedCount: res.rowCount || 0, allowed: true };
+    }
+
+    const before = this.memMessages.length;
+    this.memMessages = this.memMessages.filter((m) => {
+      const mRoom = String(m.roomId || '').trim().toLowerCase();
+      const mSender = String(m.senderName || '').trim().toLowerCase();
+      const isAtoB = mRoom === targetLower && (m.senderId === userId || mSender === meLower);
+      const isBtoA = mRoom === meLower && mSender === targetLower;
+      return !(isAtoB || isBtoA);
+    });
+    const deletedCount = before - this.memMessages.length;
+    if (deletedCount > 0) await this.persistMemory();
+    return { deletedCount, allowed: true };
   }
 
   // ---- CHAT GROUPS ----
@@ -5296,6 +5498,168 @@ export class ChoyStore {
     return cleaned;
   }
 
+  public async getSwertresOfficialResult(): Promise<StoredSwertresOfficialResult | null> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['swertres_official']);
+      const val = res.rows[0]?.data;
+      if (val && typeof val === 'object' && Array.isArray((val as StoredSwertresOfficialResult).digits)) {
+        return val as StoredSwertresOfficialResult;
+      }
+      return null;
+    }
+    return this.memSwertresOfficial ? { ...this.memSwertresOfficial } : null;
+  }
+
+  public async saveSwertresOfficialResult(result: StoredSwertresOfficialResult): Promise<StoredSwertresOfficialResult> {
+    await this.ready();
+    const cleaned: StoredSwertresOfficialResult = {
+      drawTime: String(result.drawTime || '9:00 PM').slice(0, 32),
+      digits: [
+        Math.abs(Math.floor(Number(result.digits?.[0]) || 0)) % 10,
+        Math.abs(Math.floor(Number(result.digits?.[1]) || 0)) % 10,
+        Math.abs(Math.floor(Number(result.digits?.[2]) || 0)) % 10,
+      ],
+      drawDate: String(result.drawDate || new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })).slice(0, 48),
+      publishedAt: String(result.publishedAt || new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' })).slice(0, 48),
+      publishedIso: String(result.publishedIso || new Date().toISOString()).slice(0, 48),
+      publishedBy: result.publishedBy ? String(result.publishedBy).slice(0, 80) : undefined,
+    };
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['swertres_official', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memSwertresOfficial = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async getLoanConfig(): Promise<StoredLoanConfig> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['loan_config']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return {
+          ...DEFAULT_LOAN_CONFIG,
+          ...(res.rows[0].data as Partial<StoredLoanConfig>),
+        };
+      }
+      return { ...DEFAULT_LOAN_CONFIG };
+    }
+    return { ...DEFAULT_LOAN_CONFIG, ...this.memLoanConfig };
+  }
+
+  public async saveLoanConfig(raw: Partial<StoredLoanConfig>): Promise<StoredLoanConfig> {
+    await this.ready();
+    const current = await this.getLoanConfig();
+    const minAmount = clampNum(raw.minAmount ?? current.minAmount, 100, 500000);
+    const maxAmount = Math.max(minAmount, clampNum(raw.maxAmount ?? current.maxAmount, 500, 1000000));
+    const presetAmounts = Array.isArray(raw.presetAmounts)
+      ? raw.presetAmounts
+          .map((n) => Math.round(Number(n)))
+          .filter((n) => Number.isFinite(n) && n >= minAmount && n <= maxAmount)
+          .slice(0, 10)
+      : current.presetAmounts;
+    const bankOptions = Array.isArray(raw.bankOptions)
+      ? raw.bankOptions.map((s) => String(s || '').trim().slice(0, 60)).filter(Boolean).slice(0, 24)
+      : current.bankOptions;
+    const accountTypes = Array.isArray(raw.accountTypes)
+      ? raw.accountTypes.map((s) => String(s || '').trim().slice(0, 60)).filter(Boolean).slice(0, 12)
+      : current.accountTypes;
+    const cleaned: StoredLoanConfig = {
+      enabled: typeof raw.enabled === 'boolean' ? raw.enabled : current.enabled,
+      comingSoonMessage:
+        typeof raw.comingSoonMessage === 'string' && raw.comingSoonMessage.trim()
+          ? raw.comingSoonMessage.trim().slice(0, 260)
+          : current.comingSoonMessage,
+      minAmount,
+      maxAmount,
+      presetAmounts: presetAmounts.length > 0 ? presetAmounts : DEFAULT_LOAN_CONFIG.presetAmounts,
+      interestRatePer5DaysPercent: clampNum(
+        raw.interestRatePer5DaysPercent ?? current.interestRatePer5DaysPercent,
+        0.01,
+        25
+      ),
+      termDays: Math.round(clampNum(raw.termDays ?? current.termDays, 5, 365)),
+      bankOptions: bankOptions.length > 0 ? bankOptions : DEFAULT_LOAN_CONFIG.bankOptions,
+      accountTypes: accountTypes.length > 0 ? accountTypes : DEFAULT_LOAN_CONFIG.accountTypes,
+      updatedAt: new Date().toISOString(),
+    };
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['loan_config', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memLoanConfig = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async listLoanApplications(): Promise<StoredLoanApplication[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['loan_applications']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredLoanApplication[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memLoanApplications].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async saveLoanApplications(list: StoredLoanApplication[]): Promise<StoredLoanApplication[]> {
+    await this.ready();
+    const cleaned = list.slice(0, 1000);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['loan_applications', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memLoanApplications = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async listLoanPayments(): Promise<StoredLoanPayment[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['loan_payments']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredLoanPayment[]) : [];
+      return list.sort((a, b) => String(b.paidAt || b.createdAt || '').localeCompare(String(a.paidAt || a.createdAt || '')));
+    }
+    return [...this.memLoanPayments].sort((a, b) =>
+      String(b.paidAt || b.createdAt || '').localeCompare(String(a.paidAt || a.createdAt || ''))
+    );
+  }
+
+  public async saveLoanPayments(list: StoredLoanPayment[]): Promise<StoredLoanPayment[]> {
+    await this.ready();
+    const cleaned = list.slice(0, 3000);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['loan_payments', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memLoanPayments = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
   private mapPaymentTerminalTxRow(r: Record<string, unknown>): StoredPaymentTerminalTx {
     const rawPurpose = String(r.purpose || 'wallet_topup');
     const purpose: PaymentTerminalPurpose =
@@ -5669,12 +6033,24 @@ export class ChoyStore {
       'why-private-id-verification-protects-customers-and-riders',
       'smart-group-ordering-tips-for-office-lunches',
       'sustainable-packaging-choices-for-daily-takeout',
+      'choy-chat-message-loved-ones-and-order-food-directly',
+      'top-comfort-food-dishes-to-order-when-hungry-on-choy-chat',
+      'staying-connected-video-calls-and-group-chats-on-choy-chat',
+      'meet-the-choy-chat-riders-delivering-hot-meals',
+      'keep-your-food-deliveries-hot-and-crispy',
+      'privacy-first-messaging-and-ordering-on-choy-chat',
+      'welcome-to-choy-chat-message-loved-ones-video-call-and-order-foodplay',
+      'video-calls-and-food-delivery-on-choy-chat',
+      'group-chats-and-foodplay-ordering-for-barkada',
+      'meet-the-riders-bringing-foodplay-meals-fast',
+      'tips-for-smooth-choy-chat-experience-and-foodplay-ordering',
+      'safe-messaging-and-secure-foodplay-ordering-on-choy-chat',
     ]);
     const upgradeLegacyDefaults = (posts: StoredBlogPost[]): { changed: boolean; next: StoredBlogPost[] } => {
       const hasLegacy = posts.some((p) => legacyDefaultSlugs.has(p.slug));
       if (!hasLegacy) return { changed: false, next: posts };
       const customPosts = posts.filter((p) => !legacyDefaultSlugs.has(p.slug));
-      return { changed: true, next: [...customPosts, ...DEFAULT_BLOG_POSTS] };
+      return { changed: true, next: [...DEFAULT_BLOG_POSTS, ...customPosts] };
     };
 
     if (this.usePostgres && this.pool) {

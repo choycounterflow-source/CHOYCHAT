@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Gamepad2, Trophy, RotateCcw, Sparkles, Star, Award, Zap, Heart, Coins, Ticket, Flame, RefreshCw, CheckCircle2, History, Activity, BarChart3, ShieldAlert, TrendingUp, Clock, Megaphone, Delete, Layers } from 'lucide-react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { TongitsGamePanel } from './TongitsGamePanel';
+import { SwertresBallRow, getSwertresDrawWindow } from './SwertresBallRow';
 import type { UserDashboardData } from './UserDashboardPanels';
 
 interface GamesPanelProps {
@@ -339,26 +340,65 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [showNbaKeypad, setShowNbaKeypad] = useState<boolean>(false);
   const [showSwertresKeypad, setShowSwertresKeypad] = useState<boolean>(false);
-  const [swertresCountdownText, setSwertresCountdownText] = useState<string>('00:45:00');
+  const [swertresCountdownText, setSwertresCountdownText] = useState<string>('');
+  const [swertresWithinOneHour, setSwertresWithinOneHour] = useState<boolean>(false);
   const [swertresNextDrawLabel, setSwertresNextDrawLabel] = useState<string>('5:00 PM');
   const [swertresLatestOfficialResult, setSwertresLatestOfficialResult] = useState<{
     drawTime: string;
     digits: string;
+    drawDate: string;
     publishedAt: string;
   }>(() => {
     try {
       const saved = localStorage.getItem('choy_swertres_latest_official');
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        return {
+          drawTime: parsed.drawTime || '2:00 PM',
+          digits: parsed.digits || '4-8-2',
+          drawDate: parsed.drawDate || new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }),
+          publishedAt: parsed.publishedAt || new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }),
+        };
+      }
     } catch {
       // ignore
     }
     return {
       drawTime: '2:00 PM',
       digits: '4-8-2',
-      publishedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      drawDate: new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }),
+      publishedAt: new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }),
     };
   });
   const [publishingSwertres, setPublishingSwertres] = useState<boolean>(false);
+
+  // Sync latest official Swertres result from server
+  useEffect(() => {
+    let active = true;
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    fetch('/api/choy/swertres/latest', { credentials: 'include', headers })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.latest || !Array.isArray(data.latest.digits)) return;
+        const synced = {
+          drawTime: String(data.latest.drawTime || '9:00 PM'),
+          digits: data.latest.digits.join('-'),
+          drawDate: String(data.latest.drawDate || new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })),
+          publishedAt: String(data.latest.publishedAt || ''),
+        };
+        setSwertresLatestOfficialResult(synced);
+        try {
+          localStorage.setItem('choy_swertres_latest_official', JSON.stringify(synced));
+        } catch {
+          // ignore
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [authToken]);
 
   // Live 1-second ticker for NBA pre-game (2h before tip-off) + live game clocks + Swertres next-draw countdown
   useEffect(() => {
@@ -370,34 +410,10 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
       return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
     };
     const tick = () => {
-      const now = new Date();
-      const draws = [
-        { hour: 14, label: '2:00 PM' },
-        { hour: 17, label: '5:00 PM' },
-        { hour: 21, label: '9:00 PM' },
-      ];
-      let target = new Date(now);
-      let label = '2:00 PM';
-      let found = false;
-      for (const d of draws) {
-        const cand = new Date(now);
-        cand.setHours(d.hour, 0, 0, 0);
-        if (cand.getTime() > now.getTime()) {
-          target = cand;
-          label = d.label;
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        target = new Date(now);
-        target.setDate(target.getDate() + 1);
-        target.setHours(14, 0, 0, 0);
-        label = '2:00 PM (Tomorrow)';
-      }
-      const diffSec = Math.max(0, Math.floor((target.getTime() - now.getTime()) / 1000));
-      setSwertresCountdownText(formatHms(diffSec));
-      setSwertresNextDrawLabel(label);
+      const win = getSwertresDrawWindow(Date.now());
+      setSwertresWithinOneHour(win.withinOneHour);
+      setSwertresCountdownText(win.withinOneHour ? win.formattedCountdown : '');
+      setSwertresNextDrawLabel(win.nextDrawLabel);
 
       setGames((prev) =>
         prev.map((g) => {
@@ -436,12 +452,17 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   }, []);
 
   const handlePublishOfficialSwertresResult = async () => {
-    const drawDigits = `${digit1 || '0'}-${digit2 || '0'}-${digit3 || '0'}`;
+    const d1 = Number(digit1 || '0') % 10;
+    const d2 = Number(digit2 || '0') % 10;
+    const d3 = Number(digit3 || '0') % 10;
+    const drawDigits = `${d1}-${d2}-${d3}`;
     setPublishingSwertres(true);
+    const now = new Date();
     const officialObj = {
       drawTime: selectedDraw,
       digits: drawDigits,
-      publishedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      drawDate: now.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }),
+      publishedAt: now.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }),
     };
     setSwertresLatestOfficialResult(officialObj);
     try {
@@ -454,6 +475,22 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
     let totalPayout = 0;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+    try {
+      await fetch('/api/choy/admin/swertres/publish', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          drawTime: selectedDraw,
+          digits: [d1, d2, d3],
+          drawDate: officialObj.drawDate,
+          publishedAt: officialObj.publishedAt,
+        }),
+      });
+    } catch {
+      // ignore
+    }
 
     const nextBets = await Promise.all(
       realBets.map(async (b) => {
@@ -1087,32 +1124,33 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
       {activeSubTab === 'swertres' && (
         isSwertresEnabled ? (
           <div className="space-y-6">
-            {/* Live Swertres Countdown & Official Result Banner Bar */}
+            {/* Live Swertres Official Result (3D Billiard Balls) & 1-Hour Countdown */}
             <div className={`p-4 sm:p-5 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} shadow-sm bg-gradient-to-r from-emerald-600/10 via-teal-500/10 to-transparent flex flex-col md:flex-row md:items-center justify-between gap-4`}>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3.5">
                 <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
                   <Clock className="w-5 h-5" />
                 </div>
                 <div>
                   <div className="text-[11px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                    Swertres Live Draw Countdown · Next: {swertresNextDrawLabel}
+                    Swertres Official Result · {swertresLatestOfficialResult.drawDate} · {swertresLatestOfficialResult.drawTime}
                   </div>
-                  <div className={`text-2xl font-mono font-black tabular-nums ${theme.textMain}`}>
-                    {swertresCountdownText}
+                  <div className={`text-[11px] mt-0.5 ${theme.textMuted}`}>
+                    Posted: {swertresLatestOfficialResult.publishedAt} · Next draw: {swertresNextDrawLabel}
                   </div>
-                  <div className={`text-[11px] ${theme.textMuted}`}>
-                    Official Result auto-posts to Newsfeed banner &amp; auto-credits winners&apos; Cash Wallet!
-                  </div>
+                  {swertresWithinOneHour && swertresCountdownText && (
+                    <div className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-600 dark:text-amber-300 font-mono text-xs font-black tabular-nums">
+                      <Clock className="w-3.5 h-3.5" />
+                      Draw in {swertresCountdownText}
+                    </div>
+                  )}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-3">
-                <div className="px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-center">
-                  <div className="text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-300">
-                    Legit Official Result ({swertresLatestOfficialResult.drawTime})
+                <div className="px-4 py-2.5 rounded-2xl bg-slate-900/90 border border-emerald-500/35 flex flex-col items-center gap-1.5 shadow-inner">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                    Official Winning Balls ({swertresLatestOfficialResult.drawTime})
                   </div>
-                  <div className="text-xl font-mono font-black tracking-[0.25em] text-emerald-600 dark:text-emerald-300">
-                    {swertresLatestOfficialResult.digits}
-                  </div>
+                  <SwertresBallRow digits={swertresLatestOfficialResult.digits} size="md" gapClassName="gap-2.5" />
                 </div>
                 {currentUser.role === 'admin' && (
                   <button

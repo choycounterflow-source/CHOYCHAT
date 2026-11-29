@@ -3120,6 +3120,26 @@ app.delete('/api/choy/messages/:id', requireAuth, async (req: AuthedRequest, res
   }
 });
 
+app.delete('/api/choy/messages/room/:room', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const room = decodeURIComponent(String(req.params.room || '')).trim();
+    if (!room) {
+      return res.status(400).json({ error: 'Conversation room is required' });
+    }
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const result = await store.deleteRoomConversation(room, user.id, user.name, isAdminUser);
+    if (!result.allowed) {
+      return res.status(403).json({ error: 'You are not allowed to clear this group conversation' });
+    }
+    broadcastSync('messages');
+    return res.json({ ok: true, room, deletedCount: result.deletedCount });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete conversation' });
+  }
+});
+
 app.put('/api/choy/blocked-users', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
@@ -7346,21 +7366,23 @@ app.post('/api/admin/blog', requireAuth, requireAdmin, async (req: AuthedRequest
     const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 140) : '';
     const excerpt = typeof req.body?.excerpt === 'string' ? req.body.excerpt.trim().slice(0, 320) : '';
     const rawBody = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
-    const categoryRaw = typeof req.body?.category === 'string' ? req.body.category.trim() : 'Delivery Tips';
+    const categoryRaw = typeof req.body?.category === 'string' ? req.body.category.trim() : 'CHOY CHAT';
     const allowedCategories: StoredBlogPost['category'][] = [
-      'Delivery Tips',
-      'Restaurant Spotlight',
-      'Rider Stories',
-      'Safety & Privacy',
+      'CHOY CHAT',
+      'CHOYFOOD',
+      'CHOY INVEST',
+      'CHOY DTR COMPUTE',
+      'CHOY LOAN',
+      'CHOY GAMES',
     ];
     const category = allowedCategories.includes(categoryRaw as StoredBlogPost['category'])
       ? (categoryRaw as StoredBlogPost['category'])
-      : 'Delivery Tips';
+      : 'CHOY CHAT';
     const rawCover = typeof req.body?.coverImage === 'string' ? req.body.coverImage.trim() : '';
     const coverImage =
       rawCover.startsWith('/assets/images/') || rawCover.startsWith('/src/assets/images/')
         ? rawCover.replace(/^\/src\/assets\/images\//, '/assets/images/')
-        : '/assets/images/hero_local_food_delivery_1795763680017.jpg';
+        : '/assets/images/blog_choy_chat_1795933733557.jpg';
 
     if (title.length < 5 || rawBody.length < 20) {
       return res.status(400).json({ error: 'Article title (min 5 chars) and body content (min 20 chars) are required.' });
@@ -8006,6 +8028,487 @@ app.delete('/api/choy/admin/invest/products/:id', requireAuth, requireAdmin, asy
     return res.json({ ok: true, products });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete investment product.' });
+  }
+});
+
+// ---- SWERTRES OFFICIAL RESULT SYNC (NEWSFEED + LIVE BOARD) ----
+app.get('/api/choy/swertres/latest', requireAuth, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const latest = await store.getSwertresOfficialResult();
+    return res.json({ ok: true, latest });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Swertres result.' });
+  }
+});
+
+app.post('/api/choy/admin/swertres/publish', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const admin = req.choyUser!;
+    const drawTime = typeof req.body?.drawTime === 'string' ? req.body.drawTime.trim().slice(0, 32) : '9:00 PM';
+    const rawDigits = Array.isArray(req.body?.digits) ? req.body.digits : [];
+    if (rawDigits.length !== 3) {
+      return res.status(400).json({ error: 'Exactly 3 digits are required.' });
+    }
+    const digits: [number, number, number] = [
+      Math.abs(Math.floor(Number(rawDigits[0]))) % 10,
+      Math.abs(Math.floor(Number(rawDigits[1]))) % 10,
+      Math.abs(Math.floor(Number(rawDigits[2]))) % 10,
+    ];
+    if (digits.some((d) => !Number.isFinite(d))) {
+      return res.status(400).json({ error: 'Digits must be valid numbers 0–9.' });
+    }
+    const now = new Date();
+    const drawDate =
+      typeof req.body?.drawDate === 'string' && req.body.drawDate.trim()
+        ? req.body.drawDate.trim().slice(0, 48)
+        : now.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
+    const publishedAt =
+      typeof req.body?.publishedAt === 'string' && req.body.publishedAt.trim()
+        ? req.body.publishedAt.trim().slice(0, 48)
+        : now.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' });
+    const saved = await store.saveSwertresOfficialResult({
+      drawTime,
+      digits,
+      drawDate,
+      publishedAt,
+      publishedIso: now.toISOString(),
+      publishedBy: admin.name,
+    });
+    broadcastSync('posts');
+    broadcastSync('swertres');
+    return res.status(201).json({ ok: true, latest: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to publish Swertres result.' });
+  }
+});
+
+// ---- CHOY LOAN & ADMIN LOAN SETUP ----
+const sanitizeLoanImageField = (val: unknown): string => {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > 2_800_000) return ''; // cap at ~2.8MB data URI/URL
+  if (
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/')
+  ) {
+    return trimmed;
+  }
+  return '';
+};
+
+app.get('/api/choy/loan/state', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [config, programs, allApps, allPayments] = await Promise.all([
+      store.getLoanConfig(),
+      store.getChoyProgramsConfig(),
+      store.listLoanApplications(),
+      store.listLoanPayments(),
+    ]);
+    const loanEnabled = Boolean(config.enabled && programs.featureToggles?.loan === true);
+    const myApplications = allApps.filter((a) => a.userId === user.id);
+    const myLoanIds = new Set(myApplications.map((a) => a.id));
+    const myPayments = allPayments.filter((p) => p.userId === user.id || myLoanIds.has(p.loanId));
+    return res.json({ ok: true, loanEnabled, config, myApplications, myPayments });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load loan state.' });
+  }
+});
+
+app.post('/api/choy/loan/apply', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [config, programs] = await Promise.all([store.getLoanConfig(), store.getChoyProgramsConfig()]);
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const loanEnabled = Boolean(config.enabled && programs.featureToggles?.loan === true);
+    if (!loanEnabled && !isAdminUser) {
+      return res.status(403).json({
+        error: config.comingSoonMessage || 'Choy Loan is Coming Soon. Applications will open once enabled by Admin.',
+      });
+    }
+
+    const body = req.body || {};
+    const completeName = typeof body.completeName === 'string' ? body.completeName.trim().slice(0, 120) : '';
+    const addressBefore = typeof body.addressBefore === 'string' ? body.addressBefore.trim().slice(0, 240) : '';
+    const currentAddress = typeof body.currentAddress === 'string' ? body.currentAddress.trim().slice(0, 240) : '';
+    const mobileNumber1 = typeof body.mobileNumber1 === 'string' ? body.mobileNumber1.trim().slice(0, 32) : '';
+    const mobileNumber2 = typeof body.mobileNumber2 === 'string' ? body.mobileNumber2.trim().slice(0, 32) : '';
+    const age = Math.floor(Number(body.age));
+    const sex = typeof body.sex === 'string' ? body.sex.trim().slice(0, 32) : '';
+    const civilStatus = typeof body.civilStatus === 'string' ? body.civilStatus.trim().slice(0, 32) : '';
+    const validIdCategory = typeof body.validIdCategory === 'string' ? body.validIdCategory.trim().slice(0, 80) : '';
+    const validIdFrontUrl = sanitizeLoanImageField(body.validIdFrontUrl);
+    const validIdBackUrl = sanitizeLoanImageField(body.validIdBackUrl);
+    const selfieUrl = sanitizeLoanImageField(body.selfieUrl);
+    const selfieWithIdUrl = sanitizeLoanImageField(body.selfieWithIdUrl);
+    const receivingBankName = typeof body.receivingBankName === 'string' ? body.receivingBankName.trim().slice(0, 80) : '';
+    const receivingBankAccount = typeof body.receivingBankAccount === 'string' ? body.receivingBankAccount.trim().slice(0, 80) : '';
+    const accountType = typeof body.accountType === 'string' ? body.accountType.trim().slice(0, 60) : '';
+    const loanAmount = Math.round(Number(body.loanAmount));
+
+    const rawContacts = Array.isArray(body.emergencyContacts) ? body.emergencyContacts : [];
+    const emergencyContacts = [0, 1, 2].map((idx) => {
+      const c = rawContacts[idx] && typeof rawContacts[idx] === 'object' ? rawContacts[idx] : {};
+      return {
+        completeName: typeof c.completeName === 'string' ? c.completeName.trim().slice(0, 120) : '',
+        relation: typeof c.relation === 'string' ? c.relation.trim().slice(0, 60) : '',
+        mobileNumber: typeof c.mobileNumber === 'string' ? c.mobileNumber.trim().slice(0, 32) : '',
+      };
+    }) as [
+      { completeName: string; relation: string; mobileNumber?: string },
+      { completeName: string; relation: string; mobileNumber?: string },
+      { completeName: string; relation: string; mobileNumber?: string },
+    ];
+
+    if (!completeName || !addressBefore || !currentAddress) {
+      return res.status(400).json({ error: 'Complete name, previous address, and current address are required.' });
+    }
+    if (!mobileNumber1 || !mobileNumber2) {
+      return res.status(400).json({ error: 'Both Mobile #1 and Mobile #2 registered in your name are required.' });
+    }
+    if (!Number.isFinite(age) || age < 18 || age > 100) {
+      return res.status(400).json({ error: 'Valid age (18–100) is required.' });
+    }
+    if (!sex || !civilStatus || !validIdCategory) {
+      return res.status(400).json({ error: 'Sex, civil status, and Philippine Valid ID category are required.' });
+    }
+    if (!validIdFrontUrl || !validIdBackUrl || !selfieUrl || !selfieWithIdUrl) {
+      return res.status(400).json({ error: 'Please upload Valid ID (front & back), Selfie, and Selfie with ID.' });
+    }
+    if (!receivingBankName || !receivingBankAccount || !accountType) {
+      return res.status(400).json({ error: 'Receiving bank, account number, and account type are required.' });
+    }
+    if (!Number.isFinite(loanAmount) || loanAmount < config.minAmount || loanAmount > config.maxAmount) {
+      return res.status(400).json({
+        error: `Loan amount must be between ₱${config.minAmount.toLocaleString()} and ₱${config.maxAmount.toLocaleString()}.`,
+      });
+    }
+    for (let i = 0; i < 3; i++) {
+      if (!emergencyContacts[i].completeName || !emergencyContacts[i].relation) {
+        return res.status(400).json({
+          error: `Emergency Contact Person #${i + 1} complete name and relation are required.`,
+        });
+      }
+    }
+
+    const rate = Number(config.interestRatePer5DaysPercent) || 0.2;
+    const termDays = Number(config.termDays) || 30;
+    const fiveDayPeriods = Math.max(1, Math.round(termDays / 5));
+    const interestPer5DaysPhp = Number(((loanAmount * rate) / 100).toFixed(2));
+    const totalInterestPhp = Number((interestPer5DaysPhp * fiveDayPeriods).toFixed(2));
+    const totalPayablePhp = Number((loanAmount + totalInterestPhp).toFixed(2));
+    const now = new Date().toISOString();
+
+    const application = {
+      id: `loan_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: user.id,
+      userName: user.name,
+      userPhone: user.phone,
+      completeName,
+      addressBefore,
+      currentAddress,
+      mobileNumber1,
+      mobileNumber2,
+      age,
+      sex,
+      civilStatus,
+      validIdCategory,
+      validIdFrontUrl,
+      validIdBackUrl,
+      selfieUrl,
+      selfieWithIdUrl,
+      receivingBankName,
+      receivingBankAccount,
+      accountType,
+      loanAmount,
+      interestRatePer5DaysPercent: rate,
+      termDays,
+      fiveDayPeriods,
+      interestPer5DaysPhp,
+      totalInterestPhp,
+      totalPayablePhp,
+      emergencyContacts,
+      status: 'pending' as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const allApps = await store.listLoanApplications();
+    const updated = await store.saveLoanApplications([application, ...allApps]);
+    broadcastSync('loan');
+    return res.status(201).json({
+      ok: true,
+      application,
+      myApplications: updated.filter((a) => a.userId === user.id),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to submit loan application.' });
+  }
+});
+
+app.get('/api/choy/admin/loan/overview', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [config, programs, applications, payments] = await Promise.all([
+      store.getLoanConfig(),
+      store.getChoyProgramsConfig(),
+      store.listLoanApplications(),
+      store.listLoanPayments(),
+    ]);
+    const loanEnabled = Boolean(config.enabled && programs.featureToggles?.loan === true);
+    return res.json({ ok: true, loanEnabled, config, applications, payments });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load admin loan overview.' });
+  }
+});
+
+app.put('/api/choy/admin/loan/config', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    const savedConfig = await store.saveLoanConfig({
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      comingSoonMessage: typeof body.comingSoonMessage === 'string' ? body.comingSoonMessage : undefined,
+      minAmount: body.minAmount !== undefined ? Number(body.minAmount) : undefined,
+      maxAmount: body.maxAmount !== undefined ? Number(body.maxAmount) : undefined,
+      presetAmounts: Array.isArray(body.presetAmounts) ? body.presetAmounts : undefined,
+      interestRatePer5DaysPercent:
+        body.interestRatePer5DaysPercent !== undefined ? Number(body.interestRatePer5DaysPercent) : undefined,
+      termDays: body.termDays !== undefined ? Number(body.termDays) : undefined,
+      bankOptions: Array.isArray(body.bankOptions) ? body.bankOptions : undefined,
+      accountTypes: Array.isArray(body.accountTypes) ? body.accountTypes : undefined,
+    });
+    // Sync featureToggles.loan cleanly when enabled flag is provided
+    if (typeof body.enabled === 'boolean') {
+      const programs = await store.getChoyProgramsConfig();
+      await store.saveChoyProgramsConfig({
+        ...programs,
+        featureToggles: {
+          ...programs.featureToggles,
+          loan: body.enabled,
+        },
+      });
+      broadcastSync('settings');
+    }
+    broadcastSync('loan');
+    return res.json({ ok: true, config: savedConfig, loanEnabled: savedConfig.enabled });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save loan setup.' });
+  }
+});
+
+app.patch('/api/choy/admin/loan/applications/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const admin = req.choyUser!;
+    const appId = String(req.params.id || '').trim();
+    const rawStatus = String(req.body?.status || '').trim();
+    const validStatuses = new Set(['pending', 'approved', 'rejected', 'disbursed', 'paid']);
+    if (!appId || !validStatuses.has(rawStatus)) {
+      return res.status(400).json({ error: 'Valid application ID and status are required.' });
+    }
+    const adminNote = typeof req.body?.adminNote === 'string' ? req.body.adminNote.trim().slice(0, 300) : '';
+    const allApps = await store.listLoanApplications();
+    const idx = allApps.findIndex((a) => a.id === appId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Loan application not found.' });
+    }
+    const now = new Date().toISOString();
+    const nextItem = {
+      ...allApps[idx],
+      status: rawStatus as 'pending' | 'approved' | 'rejected' | 'disbursed' | 'paid',
+      adminNote: adminNote || allApps[idx].adminNote,
+      reviewedBy: admin.name,
+      reviewedAt: now,
+      updatedAt: now,
+    };
+    const nextList = [...allApps];
+    nextList[idx] = nextItem;
+    await store.saveLoanApplications(nextList);
+    broadcastSync('loan');
+    return res.json({ ok: true, application: nextItem, applications: nextList });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update loan application.' });
+  }
+});
+
+// Record a loan repayment (borrower submits proof -> pending; admin direct entry -> verified)
+app.post('/api/choy/loan/payments', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const body = req.body || {};
+    const loanId = typeof body.loanId === 'string' ? body.loanId.trim().slice(0, 80) : '';
+    const amountPhp = Number(Number(body.amountPhp).toFixed(2));
+    const paymentMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim().slice(0, 60) : '';
+    const referenceNumber = typeof body.referenceNumber === 'string' ? body.referenceNumber.trim().slice(0, 80) : '';
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 260) : '';
+    const receiptImageUrl = sanitizeLoanImageField(body.receiptImageUrl);
+
+    if (!loanId) {
+      return res.status(400).json({ error: 'Loan ID is required.' });
+    }
+    if (!Number.isFinite(amountPhp) || amountPhp <= 0 || amountPhp > 10_000_000) {
+      return res.status(400).json({ error: 'Payment amount must be a valid positive PHP amount.' });
+    }
+    if (!paymentMethod || !referenceNumber) {
+      return res.status(400).json({ error: 'Payment method and reference number are required.' });
+    }
+
+    const [allApps, allPayments] = await Promise.all([store.listLoanApplications(), store.listLoanPayments()]);
+    const loanIdx = allApps.findIndex((a) => a.id === loanId);
+    if (loanIdx === -1) {
+      return res.status(404).json({ error: 'Loan record not found.' });
+    }
+    const loan = allApps[loanIdx];
+    if (!isAdminUser && loan.userId !== user.id) {
+      return res.status(403).json({ error: 'You are not allowed to submit payments for this loan.' });
+    }
+    if (loan.status !== 'approved' && loan.status !== 'disbursed') {
+      return res.status(400).json({ error: 'Payments can only be recorded for active (approved or disbursed) loans.' });
+    }
+
+    // Compute remaining interest & balance from verified payments so interest-first split is accurate
+    const verifiedForLoan = allPayments.filter((p) => p.loanId === loan.id && p.status === 'verified');
+    const verifiedInterestPaid = verifiedForLoan.reduce((sum, p) => sum + Number(p.interestPaidPhp || 0), 0);
+    const verifiedTotalPaid = verifiedForLoan.reduce((sum, p) => sum + Number(p.amountPhp || 0), 0);
+    const remainingTotal = Math.max(0, Number((loan.totalPayablePhp - verifiedTotalPaid).toFixed(2)));
+    if (remainingTotal <= 0) {
+      return res.status(400).json({ error: 'This loan is already fully paid.' });
+    }
+    if (amountPhp > remainingTotal + 0.01) {
+      return res.status(400).json({
+        error: `Payment exceeds remaining balance of ₱${remainingTotal.toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}.`,
+      });
+    }
+
+    const remainingInterest = Math.max(0, Number((loan.totalInterestPhp - verifiedInterestPaid).toFixed(2)));
+    const interestPaidPhp = Number(Math.min(amountPhp, remainingInterest).toFixed(2));
+    const principalPaidPhp = Number(Math.max(0, amountPhp - interestPaidPhp).toFixed(2));
+    const now = new Date().toISOString();
+
+    const payment = {
+      id: `lpay_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      loanId: loan.id,
+      userId: loan.userId,
+      userName: loan.userName,
+      amountPhp,
+      principalPaidPhp,
+      interestPaidPhp,
+      paymentMethod,
+      referenceNumber,
+      receiptImageUrl: receiptImageUrl || undefined,
+      note: note || undefined,
+      status: isAdminUser ? ('verified' as const) : ('pending' as const),
+      paidAt: now,
+      verifiedBy: isAdminUser ? user.name : undefined,
+      verifiedAt: isAdminUser ? now : undefined,
+      createdAt: now,
+    };
+
+    const nextPayments = await store.saveLoanPayments([payment, ...allPayments]);
+    let nextApps = allApps;
+    if (payment.status === 'verified') {
+      const newVerifiedTotal = verifiedTotalPaid + amountPhp;
+      if (newVerifiedTotal + 0.01 >= loan.totalPayablePhp) {
+        nextApps = [...allApps];
+        nextApps[loanIdx] = {
+          ...loan,
+          status: 'paid',
+          updatedAt: now,
+        };
+        await store.saveLoanApplications(nextApps);
+      }
+    }
+
+    broadcastSync('loan');
+    const myApplications = nextApps.filter((a) => a.userId === user.id);
+    const myLoanIds = new Set(myApplications.map((a) => a.id));
+    const myPayments = nextPayments.filter((p) => p.userId === user.id || myLoanIds.has(p.loanId));
+    return res.status(201).json({
+      ok: true,
+      payment,
+      myApplications,
+      myPayments,
+      applications: isAdminUser ? nextApps : undefined,
+      payments: isAdminUser ? nextPayments : undefined,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to record loan payment.' });
+  }
+});
+
+// Admin verify or reject a submitted loan repayment
+app.patch('/api/choy/admin/loan/payments/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const admin = req.choyUser!;
+    const payId = String(req.params.id || '').trim();
+    const rawStatus = String(req.body?.status || '').trim();
+    if (!payId || (rawStatus !== 'verified' && rawStatus !== 'rejected')) {
+      return res.status(400).json({ error: 'Valid payment ID and status (verified or rejected) are required.' });
+    }
+    const rejectionReason =
+      typeof req.body?.rejectionReason === 'string' ? req.body.rejectionReason.trim().slice(0, 240) : '';
+
+    const [allPayments, allApps] = await Promise.all([store.listLoanPayments(), store.listLoanApplications()]);
+    const idx = allPayments.findIndex((p) => p.id === payId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Loan payment record not found.' });
+    }
+    const existing = allPayments[idx];
+    const now = new Date().toISOString();
+
+    const loanIdx = allApps.findIndex((a) => a.id === existing.loanId);
+    const loan = loanIdx >= 0 ? allApps[loanIdx] : null;
+
+    // Recompute interest/principal allocation accurately upon verification
+    let interestPaidPhp = existing.interestPaidPhp;
+    let principalPaidPhp = existing.principalPaidPhp;
+    if (rawStatus === 'verified' && loan) {
+      const otherVerified = allPayments.filter(
+        (p) => p.loanId === loan.id && p.id !== existing.id && p.status === 'verified'
+      );
+      const alreadyIntPaid = otherVerified.reduce((s, p) => s + Number(p.interestPaidPhp || 0), 0);
+      const remInt = Math.max(0, Number((loan.totalInterestPhp - alreadyIntPaid).toFixed(2)));
+      interestPaidPhp = Number(Math.min(existing.amountPhp, remInt).toFixed(2));
+      principalPaidPhp = Number(Math.max(0, existing.amountPhp - interestPaidPhp).toFixed(2));
+    }
+
+    const updatedPayment = {
+      ...existing,
+      interestPaidPhp,
+      principalPaidPhp,
+      status: rawStatus as 'verified' | 'rejected',
+      verifiedBy: admin.name,
+      verifiedAt: now,
+      rejectionReason: rawStatus === 'rejected' ? rejectionReason || 'Rejected by Admin' : undefined,
+    };
+
+    const nextPayments = [...allPayments];
+    nextPayments[idx] = updatedPayment;
+    await store.saveLoanPayments(nextPayments);
+
+    let nextApps = allApps;
+    if (loan && loanIdx >= 0) {
+      const totalVerifiedNow = nextPayments
+        .filter((p) => p.loanId === loan.id && p.status === 'verified')
+        .reduce((sum, p) => sum + Number(p.amountPhp || 0), 0);
+      if (totalVerifiedNow + 0.01 >= loan.totalPayablePhp && loan.status !== 'paid') {
+        nextApps = [...allApps];
+        nextApps[loanIdx] = { ...loan, status: 'paid', updatedAt: now };
+        await store.saveLoanApplications(nextApps);
+      }
+    }
+
+    broadcastSync('loan');
+    return res.json({ ok: true, payment: updatedPayment, payments: nextPayments, applications: nextApps });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to review loan payment.' });
   }
 });
 

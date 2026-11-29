@@ -170,11 +170,11 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
   const [showBlogComposer, setShowBlogComposer] = useState(false);
   const [blogTitle, setBlogTitle] = useState('');
   const [blogCategory, setBlogCategory] = useState<
-    'Delivery Tips' | 'Restaurant Spotlight' | 'Rider Stories' | 'Safety & Privacy'
-  >('Delivery Tips');
+    'CHOY CHAT' | 'CHOYFOOD' | 'CHOY INVEST' | 'CHOY DTR COMPUTE' | 'CHOY LOAN' | 'CHOY GAMES'
+  >('CHOY CHAT');
   const [blogExcerpt, setBlogExcerpt] = useState('');
   const [blogContent, setBlogContent] = useState('');
-  const [blogCover, setBlogCover] = useState('/assets/images/hero_local_food_delivery_1795763680017.jpg');
+  const [blogCover, setBlogCover] = useState('/assets/images/blog_choy_chat_1795933733557.jpg');
   const [blogBusy, setBlogBusy] = useState(false);
   const [blogNotice, setBlogNotice] = useState('');
 
@@ -463,10 +463,12 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
                   onChange={(e) => setBlogCategory(e.target.value as typeof blogCategory)}
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
                 >
-                  <option value="Delivery Tips">Delivery Tips</option>
-                  <option value="Restaurant Spotlight">Restaurant Spotlight</option>
-                  <option value="Rider Stories">Rider Stories</option>
-                  <option value="Safety & Privacy">Safety &amp; Privacy</option>
+                  <option value="CHOY CHAT">CHOY CHAT</option>
+                  <option value="CHOYFOOD">CHOYFOOD</option>
+                  <option value="CHOY INVEST">CHOY INVEST</option>
+                  <option value="CHOY DTR COMPUTE">CHOY DTR COMPUTE</option>
+                  <option value="CHOY LOAN">CHOY LOAN</option>
+                  <option value="CHOY GAMES">CHOY GAMES</option>
                 </select>
               </div>
               <div>
@@ -476,10 +478,12 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
                   onChange={(e) => setBlogCover(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
                 >
-                  <option value="/assets/images/hero_local_food_delivery_1795763680017.jpg">Local Food Counter</option>
-                  <option value="/assets/images/blog_restaurant_kitchen_1795763680437.jpg">Neighborhood Chef</option>
-                  <option value="/assets/images/blog_delivery_rider_1795763682277.jpg">Community Rider</option>
-                  <option value="/assets/images/blog_packaging_tips_1795763682155.jpg">Food Packaging</option>
+                  <option value="/assets/images/blog_choy_chat_1795933733557.jpg">CHOY CHAT Editorial</option>
+                  <option value="/assets/images/blog_choyfood_1795933734372.jpg">CHOYFOOD Feast</option>
+                  <option value="/assets/images/blog_choy_invest_1795933736095.jpg">CHOY INVEST Portfolio</option>
+                  <option value="/assets/images/blog_choy_dtr_compute_1795933737355.jpg">CHOY DTR COMPUTE Desk</option>
+                  <option value="/assets/images/blog_choy_loan_1795933737827.jpg">CHOY LOAN Community</option>
+                  <option value="/assets/images/blog_choy_games_1795933738609.jpg">CHOY GAMES Tabletop</option>
                 </select>
               </div>
             </div>

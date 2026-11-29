@@ -4,22 +4,22 @@
 @layer base {
   :root {
     color-scheme: light;
-    --surface-canvas: #ecfdf5;
+    --surface-canvas: #faf9f6;
     --surface-card: #ffffff;
-    --surface-inset: #f0fdf4;
-    --surface-border: #a7f3d0;
-    --text-primary: #022c22;
-    --text-secondary: #065f46;
+    --surface-inset: #f8fafc;
+    --surface-border: #e2e8f0;
+    --text-primary: #020617;
+    --text-secondary: #0d4f2b;
   }
 
   .dark {
     color-scheme: dark;
-    --surface-canvas: #022c22;
-    --surface-card: rgba(6, 78, 59, 0.6);
-    --surface-inset: #022c22;
-    --surface-border: #065f46;
+    --surface-canvas: #020617;
+    --surface-card: rgba(15, 23, 42, 0.92);
+    --surface-inset: #020617;
+    --surface-border: #1e293b;
     --text-primary: #f8fafc;
-    --text-secondary: #a7f3d0;
+    --text-secondary: #34d399;
   }
 
   html[data-color-theme="ocean"] {
