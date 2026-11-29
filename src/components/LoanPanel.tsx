@@ -2683,6 +2683,20 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
             </AnimatePresence>
           </div>
 
+          {/* Interactive Principal vs. Interest Payments Over Time Chart (Recharts) */}
+          <LoanInstallmentBreakdownChartCard
+            loans={myApplications}
+            payments={myPayments}
+            loanProgressMap={loanProgressMap}
+            selectedLoanId={historyFilterLoanId}
+            onSelectLoanId={(loanId) => setHistoryFilterLoanId(loanId)}
+            includePending={includePendingInChart}
+            onToggleIncludePending={() => setIncludePendingInChart((v) => !v)}
+            statusFilter={historyFilterStatus}
+            isLoading={loading}
+            theme={theme}
+          />
+
           {/* Active & Past Loans Balance + Interest Tracker */}
           <div className={`rounded-2xl border ${theme.cardBorder} ${theme.cardBg} p-5 shadow-lg space-y-4`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2842,19 +2856,6 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
               </div>
             )}
           </div>
-
-          {/* Principal vs. Interest Breakdown per Installment Chart */}
-          <LoanInstallmentBreakdownChartCard
-            loans={myApplications}
-            payments={myPayments}
-            loanProgressMap={loanProgressMap}
-            selectedLoanId={historyFilterLoanId}
-            onSelectLoanId={(loanId) => setHistoryFilterLoanId(loanId)}
-            includePending={includePendingInChart}
-            onToggleIncludePending={() => setIncludePendingInChart((v) => !v)}
-            isLoading={loading}
-            theme={theme}
-          />
 
           {/* Projected Amortization Schedule Table */}
           <LoanAmortizationTableCard
@@ -3150,6 +3151,22 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
               </button>
             </div>
           </form>
+
+          {/* Admin Principal vs. Interest Payments Over Time Analytics (All Borrowers) */}
+          {allPayments.length > 0 && (
+            <LoanInstallmentBreakdownChartCard
+              title="Portfolio Principal vs. Interest Payments Over Time"
+              loans={allApplications}
+              payments={allPayments}
+              loanProgressMap={loanProgressMap}
+              selectedLoanId={historyFilterLoanId}
+              onSelectLoanId={(loanId) => setHistoryFilterLoanId(loanId)}
+              includePending={includePendingInChart}
+              onToggleIncludePending={() => setIncludePendingInChart((v) => !v)}
+              isLoading={loading}
+              theme={theme}
+            />
+          )}
 
           {/* Admin Loan Repayments Verification Queue */}
           <div className={`rounded-2xl border ${theme.cardBorder} ${theme.cardBg} p-5 sm:p-6 shadow-lg space-y-4`}>

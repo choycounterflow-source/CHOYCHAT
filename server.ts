@@ -5088,20 +5088,29 @@ app.post('/api/admin/r2-vault/restore', requireAuth, requireAdmin, async (req: A
   }
 });
 
-// Initialize GoogleGenAI client server-side
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY || '',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
+// Initialize GoogleGenAI client server-side with live env lookup helper
+function getGeminiApiKey(): string {
+  return (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+}
+
+function createGeminiClient(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
     },
-  },
-});
+  });
+}
+
+const ai = createGeminiClient(getGeminiApiKey());
 
 const CHOY_APP_USAGE_GUIDE = `
 CHOY CHAT APP FEATURES & HOW TO USE GUIDE:
 1. Messages & Chats (Messages tab):
    - Send text messages, photos (tap the Camera/Photo button or attach image), videos, and voice messages in VIP Group or 1-on-1 direct chats with any user.
+   - Read Receipts & Privacy: Messages show a "Seen" / "Sent" indicator when opened; users can toggle Read Receipts on or off in the Messages toolbar or inside Settings for extra privacy.
    - Voice-to-Text Transcription: Record a voice message using the Mic button; spoken words are transcribed automatically below the audio player.
    - Reactions & Forward: Tap emoji reactions (❤️ 👍 🔥 😄) or tap the "Forward" button under any message to open the Forward dialog, search a user or room, and re-send the message content.
    - Photo Editor & Zoom: Tap any sent photo to zoom in/out; draw or crop attached images before sending.
@@ -5110,20 +5119,18 @@ CHOY CHAT APP FEATURES & HOW TO USE GUIDE:
    - Open a chat with a user (or VIP Group) and tap the Video Call button to start a real live WebRTC video call.
    - Controls during a call: Mute/unmute mic, turn camera on/off, flip front/back camera, and Hang Up.
    - Incoming calls ring continuously with an audible ringtone, vibration, and caller profile picture banner until accepted or declined.
-3. Home-Screen Push Notifications (Background Alerts):
-   - Tap "Enable Alerts" in Messages or inside the 3-dots (⋮) Menu Drawer to allow background push notifications.
-   - Once enabled (and installed to Home Screen as a PWA), you receive message popups and incoming video call alerts with caller profile icons even when the app is closed, as long as mobile data/Wi-Fi is on.
-4. Profile Picture & Change Name (Account / Profile tab or your own Profile Modal):
-   - Open Account (My Account) to tap "Add Profile Pic" / "Change Profile Pic" (or the Camera badge) to upload a photo, or "Reset Photo" to restore the default icon.
-   - Tap "Change Name" to update your display name (2–60 characters). Your updated name and photo sync automatically across posts, chats, search, and calls.
-5. Newsfeed, Videos & People:
-   - Newsfeed tab: Share text, photo, or video posts (Feed, My Day, or Video) and view posts from the community.
-   - People tab & top Search bar: Find members, view public profiles, start a message, or Block/Unblock a user.
-   - Videos tab: Watch shared chat videos with sound enabled.
-6. 3-Dots (⋮) Menu Drawer & Settings:
-   - Tap the 3-dots (⋮) button at the top right for Theme (Light / Dark / System), Font Size, Reduce Motion, Push Notification toggle, Account Delete setup, and Logout.
-7. Install as App (PWA):
-   - Tap the Install App button or browser "Add to Home Screen" for full-screen mobile app experience and reliable background alerts.
+3. Choy Loan & Loan Payment History (Loan tab):
+   - Apply for flexible community loans (30–60 days) and open "Loan Payment History" to inspect interactive Recharts visualizations of Loan Balance Paydown and Principal vs. Interest Breakdown Over Time (Stacked Area, Stacked Bar, Grouped Bar, Line, Composition Donut, Daily/Weekly/Monthly grouping, and PDF receipts).
+4. Payment Terminal & Wallet (Wallet / Payments):
+   - Supports Biometric Wallet Unlock (Fingerprint / Face ID) and Camera QR Scanner with high-contrast frame markers, flashlight toggle, 3-second auto-focus, haptic vibration, and audio chime feedback.
+5. Philippines Live PCSO Lotto Results (Games & Newsfeed):
+   - Displays live PCSO 3D Swertres, 2D EZ2, Major Lotto (6/58, 6/55, 6/49, 6/45, 6/42, 6D, 4D), and the last 5 days of dated results.
+6. GitHub Intelligence (GitHub tab):
+   - Inspect repositories, run Gemini AI security/performance reviews, sync organization repos, and use the Clone button for HTTPS/SSH/GitHub CLI commands, ZIP downloads, or cloning into your GitHub account.
+7. Home-Screen Push Notifications & PWA:
+   - Tap "Enable Alerts" in Messages or inside the 3-dots (⋮) Menu Drawer for background push notifications and install as a PWA via "Add to Home Screen".
+8. Profile Picture, Change Name & Settings:
+   - Open Account (My Account) to update your profile photo or display name, or tap the 3-dots (⋮) menu for Theme (Light / Dark / System), Font Size, Reduce Motion, Read Receipts privacy, and Logout.
 `.trim();
 
 app.post('/api/choy/ai/chat', requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -5134,10 +5141,10 @@ app.post('/api/choy/ai/chat', requireAuth, async (req: AuthedRequest, res: Respo
       return res.status(400).json({ error: 'Please enter a question (max 1500 characters).' });
     }
 
-    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    const apiKey = getGeminiApiKey();
     if (!apiKey) {
       return res.status(503).json({
-        error: 'Choy AI requires GEMINI_API_KEY to be configured on the server.',
+        error: 'Choy AI is missing GEMINI_API_KEY on the server. Please add your Gemini API key in Settings > Secrets and restart.',
       });
     }
 
@@ -5146,7 +5153,8 @@ app.post('/api/choy/ai/chat', requireAuth, async (req: AuthedRequest, res: Respo
     const safeHistoryText = rawHistory
       .map((item: unknown) => {
         if (!item || typeof item !== 'object') return '';
-        const rec = item as { sender?: unknown; text?: unknown };
+        const rec = item as { sender?: unknown; text?: unknown; isError?: unknown };
+        if (rec.isError) return '';
         const role = rec.sender === 'user' ? 'User' : 'Choy AI';
         const txt = typeof rec.text === 'string' ? rec.text.trim().slice(0, 400) : '';
         return txt ? `${role}: ${txt}` : '';
@@ -5191,12 +5199,12 @@ app.post('/api/choy/ai/chat', requireAuth, async (req: AuthedRequest, res: Respo
           : 'No milestone ledger rows yet.';
 
       const recentMessages = allMessages
-        .slice(-150)
+        .slice(-80)
         .map((m) => {
           const ts = m.createdAt.slice(0, 16).replace('T', ' ');
           const mediaTag = m.mediaType !== 'text' ? ` [${m.mediaType.toUpperCase()}]` : '';
-          const transcriptTag = m.transcript ? ` (Transcript: "${m.transcript.slice(0, 160)}")` : '';
-          const body = m.text ? m.text.slice(0, 260) : '(media only)';
+          const transcriptTag = m.transcript ? ` (Transcript: "${m.transcript.slice(0, 140)}")` : '';
+          const body = m.text ? m.text.slice(0, 220) : '(media only)';
           return `[${ts}] Room="${m.roomId}" | From="${m.senderName}"${mediaTag}: ${body}${transcriptTag}`;
         })
         .join('\n');
@@ -5231,7 +5239,7 @@ ${ledgerSummary}
 --- REGISTERED USERS (${allUsers.length}) ---
 ${usersSummary}
 
---- ALL USERS' RECENT MESSAGES (ADMIN-ONLY MODERATION SYNC, ${Math.min(allMessages.length, 150)} of ${allMessages.length}) ---
+--- ALL USERS' RECENT MESSAGES (ADMIN-ONLY MODERATION SYNC, ${Math.min(allMessages.length, 80)} of ${allMessages.length}) ---
 ${recentMessages || 'No messages yet.'}
 
 --- SYNCED AI BRAIN Q&A ---
@@ -5248,7 +5256,7 @@ LANGUAGE RULE (CRITICAL):
 
 STRICT ACCESS & PRIVACY RULES (NON-NEGOTIABLE):
 1. ALLOWED ONLY:
-   - Explaining HOW TO USE the Choy Chat app and what buttons/features to use (messaging, forwarding, voice transcription, video calls, notifications/ringtones, profile picture upload, changing display name, Newsfeed posts, People/blocking, theme/menu settings, PWA install).
+   - Explaining HOW TO USE the Choy Chat app and what buttons/features to use (messaging, read receipts, forwarding, voice transcription, video calls, notifications/ringtones, profile picture upload, changing display name, Loan Payment History charts, Payment Terminal QR scanner, PCSO Lotto results, GitHub Intelligence, Newsfeed posts, People/blocking, theme/menu settings, PWA install).
    - Answering general public questions from the Synced AI Brain Q&A below.
 2. STRICTLY NOT ALLOWED (MUST POLITELY REFUSE IN THE USER'S LANGUAGE):
    - Private Messages / Chats: You do NOT have access to any user's messages or chat history. If asked to read, check, summarize, or search anyone's messages, politely explain that messages are private and only accessible to the Admin.
@@ -5268,32 +5276,56 @@ ${CHOY_APP_USAGE_GUIDE}`;
       ? `Recent conversation:\n${safeHistoryText}\n\nLatest question from ${isAdminUser ? 'Admin' : 'Member'}:\n${question}`
       : question;
 
+    const gemini = createGeminiClient(apiKey);
     let responseText = '';
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const response = await ai.models.generateContent({
+        const response = await gemini.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: promptContents,
           config: {
             systemInstruction,
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
           },
         });
         responseText = (response.text || '').trim();
-        break;
+        if (responseText) break;
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('400') || msg.includes('403') || msg.includes('404') || msg.includes('429')) {
+        if (
+          msg.includes('API_KEY_INVALID') ||
+          msg.includes('PERMISSION_DENIED') ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('400') ||
+          msg.includes('403') ||
+          msg.includes('404') ||
+          msg.includes('429')
+        ) {
           break;
         }
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
       }
     }
 
     if (!responseText) {
-      const errMsg = lastErr instanceof Error ? lastErr.message : 'Choy AI could not generate a response right now.';
-      return res.status(502).json({ error: errMsg });
+      const rawMsg = lastErr instanceof Error ? lastErr.message : '';
+      if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED') || rawMsg.includes('403')) {
+        return res.status(403).json({
+          error: 'Gemini API authentication failed. Please check your GEMINI_API_KEY in Settings > Secrets.',
+        });
+      }
+      if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
+        return res.status(429).json({
+          error: 'Gemini API quota limit reached. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.',
+        });
+      }
+      return res.status(502).json({
+        error: rawMsg || 'Choy AI could not generate a response right now. Please try again.',
+      });
     }
 
     return res.json({
@@ -7217,6 +7249,180 @@ app.post('/api/github/export-issue', requireAuth, async (req: AuthedRequest, res
   } catch (err: unknown) {
     return res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to export issue to GitHub',
+    });
+  }
+});
+
+// 5f. Clone / Fork a GitHub repository into the authenticated user's GitHub account
+app.post('/api/github/fork', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+    if (!hasBearer) {
+      const origin = req.headers.origin;
+      const expectedHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+      const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
+      let originMatches = false;
+      if (typeof origin === 'string' && expectedHost) {
+        try {
+          originMatches = new URL(origin).host === expectedHost;
+        } catch {
+          originMatches = false;
+        }
+      }
+      if (!originMatches && !hasRequestedWith) {
+        return res.status(403).json({ error: 'Cross-origin request blocked' });
+      }
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const rawNewName = typeof req.body?.newRepoName === 'string' ? req.body.newRepoName.trim() : '';
+    const defaultBranchOnly = Boolean(req.body?.defaultBranchOnly);
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    if (rawNewName && !/^[a-zA-Z0-9._-]{1,100}$/.test(rawNewName)) {
+      return res.status(400).json({ error: 'Invalid repository name. Use letters, numbers, dots, underscores, or hyphens.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    if (!effectiveToken) {
+      return res.status(401).json({
+        error: 'A GitHub Personal Access Token with "repo" or "public_repo" scope is required to clone a repository to your GitHub account.',
+      });
+    }
+
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${effectiveToken}`,
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+    };
+
+    const forkPayload: Record<string, unknown> = {
+      default_branch_only: defaultBranchOnly,
+    };
+    if (rawNewName) {
+      forkPayload.name = rawNewName;
+    }
+
+    const forkApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}/forks`;
+    const forkRes = await fetch(forkApi, {
+      method: 'POST',
+      headers: ghHeaders,
+      body: JSON.stringify(forkPayload),
+    });
+
+    const forkJson: any = await forkRes.json().catch(() => ({}));
+    if (!forkRes.ok) {
+      const ghMsg = typeof forkJson?.message === 'string' ? forkJson.message : 'GitHub API error';
+      if (forkRes.status === 401 || forkRes.status === 403) {
+        return res.status(403).json({
+          error: 'GitHub denied repository cloning. Ensure your Personal Access Token has "public_repo" or "repo" scope.',
+        });
+      }
+      if (forkRes.status === 404) {
+        return res.status(404).json({ error: 'Repository not found or inaccessible with the provided token.' });
+      }
+      return res.status(forkRes.status).json({ error: ghMsg });
+    }
+
+    const clonedFullName = typeof forkJson?.full_name === 'string' ? forkJson.full_name : `${parsedRepo.owner}/${parsedRepo.repo}`;
+    return res.json({
+      success: true,
+      fullName: clonedFullName,
+      htmlUrl: safeGitHubExternalUrl(forkJson?.html_url) || `https://github.com/${clonedFullName}`,
+      cloneUrl: typeof forkJson?.clone_url === 'string' ? forkJson.clone_url : `https://github.com/${clonedFullName}.git`,
+      sshUrl: typeof forkJson?.ssh_url === 'string' ? forkJson.ssh_url : `git@github.com:${clonedFullName}.git`,
+      defaultBranch: typeof forkJson?.default_branch === 'string' ? forkJson.default_branch : 'main',
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to clone repository on GitHub',
+    });
+  }
+});
+
+// 5g. Download repository ZIP archive securely via backend proxy (supports private repos with PAT)
+app.post('/api/github/archive', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+    if (!hasBearer) {
+      const origin = req.headers.origin;
+      const expectedHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+      const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
+      let originMatches = false;
+      if (typeof origin === 'string' && expectedHost) {
+        try {
+          originMatches = new URL(origin).host === expectedHost;
+        } catch {
+          originMatches = false;
+        }
+      }
+      if (!originMatches && !hasRequestedWith) {
+        return res.status(403).json({ error: 'Cross-origin request blocked' });
+      }
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const rawBranch = typeof req.body?.branch === 'string' ? req.body.branch.trim() : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    if (rawBranch && !/^[a-zA-Z0-9._\/-]{1,120}$/.test(rawBranch)) {
+      return res.status(400).json({ error: 'Invalid branch or ref name.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (effectiveToken) {
+      ghHeaders.Authorization = `Bearer ${effectiveToken}`;
+    }
+
+    const refSegment = rawBranch ? `/${encodeURIComponent(rawBranch)}` : '';
+    const archiveUrl = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}/zipball${refSegment}`;
+    const archiveRes = await fetch(archiveUrl, {
+      method: 'GET',
+      headers: ghHeaders,
+      redirect: 'follow',
+    });
+
+    if (!archiveRes.ok) {
+      if (archiveRes.status === 401 || archiveRes.status === 403) {
+        return res.status(403).json({
+          error: 'Access denied downloading archive. Provide a valid Personal Access Token for private repositories.',
+        });
+      }
+      if (archiveRes.status === 404) {
+        return res.status(404).json({ error: 'Repository or branch archive not found on GitHub.' });
+      }
+      return res.status(archiveRes.status).json({ error: `GitHub archive download failed (${archiveRes.status}).` });
+    }
+
+    const arrayBuf = await archiveRes.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    const safeRepo = parsedRepo.repo.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeRef = (rawBranch || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeRepo}-${safeRef}.zip"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    return res.send(buffer);
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to download repository archive',
     });
   }
 });
