@@ -5971,6 +5971,10 @@ app.get('/api/choy/programs-config', requireAuth, async (_req: AuthedRequest, re
 app.put('/api/choy/programs-config', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
   try {
     const saved = await store.saveChoyProgramsConfig(req.body || {});
+    if (saved.featureToggles && typeof saved.featureToggles.loan === 'boolean') {
+      await store.saveLoanConfig({ enabled: saved.featureToggles.loan });
+      broadcastSync('loan');
+    }
     broadcastSync('settings');
     return res.json({ ok: true, choyProgramsConfig: saved });
   } catch (err: unknown) {
@@ -6543,7 +6547,17 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
   });
 }
 
-const ai = createGeminiClient(getGeminiApiKey());
+let cachedGeminiClient: GoogleGenAI | null = null;
+let cachedGeminiClientKey = '';
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = getGeminiApiKey();
+  if (!cachedGeminiClient || cachedGeminiClientKey !== apiKey) {
+    cachedGeminiClient = createGeminiClient(apiKey);
+    cachedGeminiClientKey = apiKey;
+  }
+  return cachedGeminiClient;
+}
 
 const CHOY_APP_USAGE_GUIDE = `
 CHOY CHAT APP FEATURES & HOW TO USE GUIDE:
@@ -6828,7 +6842,7 @@ async function summarizeAndOrganizeStudioNote(
       .map((e, i) => `Note #${i + 1} (${e.createdAt.slice(0, 16).replace('T', ' ')}):\n${e.rawText}`)
       .join('\n\n---\n\n');
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: `Feature File Title: ${title}\nCategory: ${category}\n\nAll Connected Notes (chronological order):\n${entriesText}`,
       config: {
@@ -8154,7 +8168,7 @@ Numbered File Contents:
 ${numberedLines}
 \`\`\``;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -8322,7 +8336,7 @@ Provide a comprehensive, professional code review in JSON format with the follow
 }
 `;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -8351,7 +8365,7 @@ User Question: ${question}
 
 Provide a clear, concise, and highly accurate technical answer with code examples if helpful.`;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
     });
@@ -8371,7 +8385,7 @@ app.post('/api/github/generate-docs', async (req, res) => {
       ? `Generate a professional, production-grade GitHub README.md markdown for repository "${repoName}". Description: "${description}". Include badges, installation instructions, quick start, features, and license section.`
       : `Generate professional GitHub release notes / changelog for repository "${repoName}". Recent Context: "${recentCommits || description}". Group into Features, Bug Fixes, and Performance Improvements with clean Markdown.`;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
     });
@@ -8401,7 +8415,7 @@ Format using clean Markdown with bullet points.
 README Content:
 ${String(readmeContent).slice(0, 40000)}`;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
     });
@@ -8413,7 +8427,7 @@ ${String(readmeContent).slice(0, 40000)}`;
 });
 
 
-async function startServer() {
+async function hydrateStoreAndVaultInBackground() {
   try {
     await store.ready();
     if (store.storageMode !== 'postgres' && isR2VaultConfigured()) {
@@ -8444,7 +8458,9 @@ async function startServer() {
   } catch (err: unknown) {
     console.log('[R2Vault] Startup auto-restore check skipped:', err instanceof Error ? err.message : err);
   }
+}
 
+async function startServer() {
   const candidateDistPaths = [
     path.resolve(process.cwd(), 'dist'),
     path.resolve(__dirname, 'dist'),
@@ -8452,7 +8468,13 @@ async function startServer() {
     path.resolve(__dirname),
   ];
   const distPath = candidateDistPaths.find((p) => fs.existsSync(path.join(p, 'index.html'))) || candidateDistPaths[0];
-  const isProd = process.env.NODE_ENV === 'production';
+  const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
+  const isDevMode =
+    process.env.NODE_ENV === 'development' ||
+    process.env.npm_lifecycle_event === 'dev';
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    (!isDevMode && hasBuiltDist);
 
   if (isProd) {
     app.use(
@@ -8511,13 +8533,29 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
+  // Bind HTTP port immediately so Cloud Run / Render startup health probes succeed without waiting on DB/R2 timeouts
   const PORT = Number(process.env.PORT || 3000);
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+    console.log(`Server running on http://localhost:${PORT} (mode=${isProd ? 'production' : 'development'})`);
   });
   // Prevent Cloud Run / reverse-proxy 5s keep-alive race causing ERR_CONNECTION_RESET / Failed to fetch
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
+
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Server] Unhandled promise rejection:', reason instanceof Error ? reason.message : reason);
+  });
+
+  const gracefulShutdown = () => {
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', gracefulShutdown);
+  process.on('SIGINT', gracefulShutdown);
+
+  void hydrateStoreAndVaultInBackground();
 
   // Automated Loan Due Push Reminder Scheduler (initial check 20s after boot, then every 15 minutes)
   setTimeout(() => {
@@ -10861,14 +10899,15 @@ app.get('/api/choy/loan/state', requireAuth, async (req: AuthedRequest, res: Res
       store.getUserDashboard(user.id),
       store.listPushSubscriptionsForUserIds([user.id], ''),
     ]);
-    const loanEnabled = Boolean(config.enabled && programs.featureToggles?.loan === true);
+    const loanEnabled = programs.featureToggles?.loan !== false;
+    const syncedConfig = { ...config, enabled: loanEnabled };
     const myApplications = allApps.filter((a) => a.userId === user.id);
     const myLoanIds = new Set(myApplications.map((a) => a.id));
     const myPayments = allPayments.filter((p) => p.userId === user.id || myLoanIds.has(p.loanId));
     return res.json({
       ok: true,
       loanEnabled,
-      config,
+      config: syncedConfig,
       myApplications,
       myPayments,
       reminderPrefs: dash.loanReminderPrefs,
@@ -11059,7 +11098,7 @@ app.post('/api/choy/loan/apply', requireAuth, async (req: AuthedRequest, res: Re
     const [config, programs] = await Promise.all([store.getLoanConfig(), store.getChoyProgramsConfig()]);
     const isAdminUser =
       user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
-    const loanEnabled = Boolean(config.enabled && programs.featureToggles?.loan === true);
+    const loanEnabled = programs.featureToggles?.loan !== false;
     if (!loanEnabled && !isAdminUser) {
       return res.status(403).json({
         error: config.comingSoonMessage || 'Choy Loan is Coming Soon. Applications will open once enabled by Admin.',
@@ -11207,8 +11246,8 @@ app.get('/api/choy/admin/loan/overview', requireAuth, requireAdmin, async (_req:
       store.listLoanApplications(),
       store.listLoanPayments(),
     ]);
-    const loanEnabled = Boolean(config.enabled && programs.featureToggles?.loan === true);
-    return res.json({ ok: true, loanEnabled, config, applications, payments });
+    const loanEnabled = programs.featureToggles?.loan !== false;
+    return res.json({ ok: true, loanEnabled, config: { ...config, enabled: loanEnabled }, applications, payments });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load admin loan overview.' });
   }

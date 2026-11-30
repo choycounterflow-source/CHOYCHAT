@@ -474,7 +474,7 @@ export const ProfileCoverMediaBar: React.FC<ProfileCoverMediaBarProps> = ({
                           <span className="truncate">{item.name}</span>
                         </div>
                         <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
-                          {item.folderName} · {item.kind.toUpperCase()}
+                          {item.folderName} · {String(item.kind || 'file').toUpperCase()}
                         </div>
                       </div>
                       <button

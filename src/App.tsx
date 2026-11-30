@@ -2292,9 +2292,8 @@ export default function App() {
     return false;
   };
 
-  // Loan panel renders its own Coming Soon state + full application preview inside the Loan tab
   const activeTabBlockedComingSoon = Boolean(
-    currentUser && currentUser.role !== 'admin' && activeTab !== 'loan' && isTabFeatureDisabled(activeTab)
+    currentUser && currentUser.role !== 'admin' && isTabFeatureDisabled(activeTab)
   );
 
   const getTabDisplayName = (tab: AppTabId, feedFilter: AppNavSnapshot['feedFilter']): string => {
@@ -13352,7 +13351,7 @@ export default function App() {
 
                   {msgMediaUrl && msgMediaType !== 'image' && msgMediaType !== 'audio' && (
                     <div className="flex items-center justify-between p-2 bg-white dark:bg-emerald-900/80 rounded-xl text-xs border border-emerald-300 dark:border-emerald-700">
-                      <span className="text-emerald-800 dark:text-emerald-200 truncate">📎 Attached {msgMediaType.toUpperCase()}</span>
+                      <span className="text-emerald-800 dark:text-emerald-200 truncate">📎 Attached {String(msgMediaType || 'file').toUpperCase()}</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -14441,7 +14440,7 @@ export default function App() {
                       {filteredLedgerRows.length === 0 && (
                         <tr>
                           <td colSpan={10} className="p-6 text-center text-xs font-sans text-emerald-700 dark:text-emerald-300">
-                            No matching {ledgerColorFilter !== 'all' ? ledgerColorFilter.toUpperCase() : ''} ledger records found.
+                            No matching {ledgerColorFilter && ledgerColorFilter !== 'all' ? String(ledgerColorFilter).toUpperCase() : ''} ledger records found.
                           </td>
                         </tr>
                       )}
@@ -14980,7 +14979,7 @@ export default function App() {
           )}
 
           {/* CHOY LOAN & ADMIN LOAN SETUP */}
-          {activeTab === 'loan' && currentUser && (
+          {!activeTabBlockedComingSoon && activeTab === 'loan' && currentUser && (
             <LoanPanel
               currentUser={{
                 id: currentUser.id,
@@ -14990,6 +14989,7 @@ export default function App() {
               }}
               authToken={authToken}
               view={loanView}
+              loanFeatureEnabled={featureToggles.loan}
               onViewChange={(next) => setLoanView(next)}
               onConfigSynced={(loanEnabled) =>
                 setChoyProgramsConfig((prev) => ({

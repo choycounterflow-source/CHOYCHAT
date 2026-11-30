@@ -77,7 +77,7 @@ export const DEFAULT_FEATURE_TOGGLES: ChoyFeatureToggles = {
   acknowledgment: true,
   rules: true,
   invest: true,
-  loan: false,
+  loan: true,
   games: true,
   swertresLive: true,
   nbaHub: true,
@@ -209,7 +209,7 @@ const FEATURE_TOGGLE_CATALOG: Array<{
   },
   {
     key: 'loan',
-    label: 'Loan (Coming Soon / Live)',
+    label: 'Loan',
     description: 'Community Loan application with 2% interest per 5 days (30–60 days; 3% per 5 days past 30 days), Valid ID & Emergency Contacts',
     icon: Banknote,
   },
@@ -607,7 +607,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
       setErrorMsg('Enter a promo code using letters or numbers (e.g. CHOY20).');
       return;
     }
-    if (draft.promos.some((p) => p.code.toUpperCase() === cleanCode)) {
+    if (draft.promos.some((p) => String(p.code || '').toUpperCase() === cleanCode)) {
       setErrorMsg(`Promo code "${cleanCode}" already exists.`);
       return;
     }
@@ -1090,7 +1090,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                     {otpDiag.loading
                       ? 'Checking...'
                       : otpDiag.emailConfigured
-                      ? `Provider: ${otpDiag.emailProvider.toUpperCase()}`
+                      ? `Provider: ${String(otpDiag.emailProvider || 'email').toUpperCase()}`
                       : 'Not Configured'}
                   </span>
                   <button

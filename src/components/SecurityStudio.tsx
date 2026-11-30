@@ -2471,7 +2471,7 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
               />
             ) : (
               <div className="w-11 h-11 rounded-full bg-white text-[#0E4B1D] font-extrabold text-base flex items-center justify-center shrink-0 shadow-xs">
-                {adminDisplayName.charAt(0).toUpperCase()}
+                {String(adminDisplayName || 'A').charAt(0).toUpperCase()}
               </div>
             )}
             <div className="min-w-0 flex-1">
@@ -4612,7 +4612,7 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
                           </span>
                         </div>
                         <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
-                          {slide.tone.toUpperCase()}
+                          {String(slide.tone || 'emerald').toUpperCase()}
                         </span>
                       </div>
                       <div className="text-xs font-extrabold text-emerald-950 dark:text-white">

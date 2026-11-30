@@ -546,7 +546,7 @@ function inferLanguageLabel(fileName: string): string {
     svg: 'SVG',
     txt: 'Plain Text',
   };
-  return map[ext] || ext.toUpperCase();
+  return map[ext] || String(ext || 'FILE').toUpperCase();
 }
 
 function sortTreeNodes(nodes: FileTreeNode[]): FileTreeNode[] {
@@ -1145,7 +1145,7 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
       '',
       `## Findings (${reviewResult.findings.length})`,
       ...reviewResult.findings.flatMap((f, idx) => [
-        `${idx + 1}. [${f.severity.toUpperCase()}] ${f.title} (${f.lineHint})`,
+        `${idx + 1}. [${String(f.severity || 'info').toUpperCase()}] ${f.title} (${f.lineHint})`,
         `   - Impact: ${f.impact}`,
         `   - Recommendation: ${f.recommendation}`,
       ]),

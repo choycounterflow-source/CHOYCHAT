@@ -279,15 +279,15 @@ export function buildAdminProfileCopyText(
     `Created Name (Public Show): ${user.name} (${handle})`,
     `Public Visibility: ${dashboard.publicShowName ? 'PUBLIC SHOW ON' : 'HIDDEN'}`,
     `Phone: ${user.phone}`,
-    `Role: ${user.role.toUpperCase()}`,
-    `Status: ${user.status.toUpperCase()}`,
+    `Role: ${String(user.role || 'member').toUpperCase()}`,
+    `Status: ${String(user.status || 'active').toUpperCase()}`,
   ];
   if (user.role === 'admin') {
     lines.push(`Newsfeed Channel: ${newsfeedLabel}`);
   }
   lines.push(
     `Choy Pro: ${dashboard.choyProActive ? 'ACTIVE' : 'STANDARD'}`,
-    `Subscription: ${formatPlanLabel(dashboard.subscriptionPlan)} (${dashboard.subscriptionStatus.toUpperCase()})`,
+    `Subscription: ${formatPlanLabel(dashboard.subscriptionPlan)} (${String(dashboard.subscriptionStatus || 'none').toUpperCase()})`,
     `Wallet Balance: PHP ${dashboard.walletBalance.toFixed(2)}`,
     `Choy Wallet: ${dashboard.choyWalletBalance.toFixed(2)} CHOY`,
     `Rules Accepted: ${dashboard.rulesAcceptedAt ? new Date(dashboard.rulesAcceptedAt).toLocaleString() : 'Pending'}`,
@@ -1816,11 +1816,11 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                         {req.receiverName} · {req.walletType} ({req.accountNumber || req.withdrawalNumber})
                       </div>
                       <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
-                        {new Date(req.createdAt).toLocaleString()} · Status: {req.status.toUpperCase()}
+                        {req.createdAt ? new Date(req.createdAt).toLocaleString() : 'Recently'} · Status: {String(req.status || 'pending').toUpperCase()}
                       </div>
                     </div>
                     <div className="font-mono font-black text-rose-600 dark:text-rose-300 shrink-0">
-                      ₱{req.amount.toFixed(2)}
+                      ₱{Number(req.amount || 0).toFixed(2)}
                     </div>
                   </div>
                 ))}

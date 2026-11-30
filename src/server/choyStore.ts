@@ -1118,7 +1118,7 @@ export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
     acknowledgment: true,
     rules: true,
     invest: true,
-    loan: false,
+    loan: true,
     games: true,
     swertresLive: true,
     nbaHub: true,
@@ -1132,8 +1132,8 @@ export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
 };
 
 export const DEFAULT_LOAN_CONFIG: StoredLoanConfig = {
-  enabled: false,
-  comingSoonMessage: 'Choy Loan is Coming Soon! You can preview loan terms and prepare your verified application now.',
+  enabled: true,
+  comingSoonMessage: 'Choy Loan is Coming Soon! Please check back later once it is enabled by Admin.',
   minAmount: 1000,
   maxAmount: 50000,
   presetAmounts: [1000, 3000, 5000, 10000, 20000, 50000],
@@ -1331,7 +1331,7 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
       acknowledgment: rawToggles.acknowledgment !== false,
       rules: rawToggles.rules !== false,
       invest: rawToggles.invest !== false,
-      loan: rawToggles.loan === true,
+      loan: rawToggles.loan !== false,
       games: rawToggles.games !== false,
       swertresLive: rawToggles.swertresLive !== false,
       nbaHub: rawToggles.nbaHub !== false,

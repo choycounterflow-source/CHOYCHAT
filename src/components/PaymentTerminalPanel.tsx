@@ -1052,7 +1052,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
       `Terminal ID: ${config.terminalId}`,
       `Receipt Ref: ${tx.referenceCode}`,
       `Date: ${new Date(tx.createdAt).toLocaleString()}`,
-      `Status: ${tx.status.toUpperCase()}`,
+      `Status: ${String(tx.status || 'pending').toUpperCase()}`,
       `Customer: ${tx.customerName}${tx.customerContact ? ` (${tx.customerContact})` : ''}`,
       `Purpose: ${PURPOSE_META[tx.purpose].label}`,
       `Channel: ${CHANNEL_META[tx.channel].label}`,

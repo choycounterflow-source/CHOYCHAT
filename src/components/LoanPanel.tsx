@@ -168,8 +168,8 @@ const PHILIPPINE_VALID_ID_CATEGORIES = [
 ];
 
 const DEFAULT_LOAN_CFG: LoanConfigData = {
-  enabled: false,
-  comingSoonMessage: 'Choy Loan is Coming Soon! You can preview loan terms and prepare your verified application now.',
+  enabled: true,
+  comingSoonMessage: 'Choy Loan is Coming Soon! Please check back later once it is enabled by Admin.',
   minAmount: 1000,
   maxAmount: 50000,
   presetAmounts: [1000, 3000, 5000, 10000, 20000, 50000],
@@ -206,6 +206,7 @@ interface LoanPanelProps {
   };
   authToken?: string | null;
   view?: 'dashboard' | 'history' | 'admin';
+  loanFeatureEnabled?: boolean;
   onViewChange?: (next: 'dashboard' | 'history' | 'admin') => void;
   onConfigSynced?: (loanEnabled: boolean) => void;
   theme: {
@@ -287,6 +288,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
   currentUser,
   authToken,
   view = 'dashboard',
+  loanFeatureEnabled,
   onViewChange,
   onConfigSynced,
   theme,
@@ -307,7 +309,14 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
   };
 
   const [loading, setLoading] = useState(true);
-  const [loanEnabled, setLoanEnabled] = useState(false);
+  const [loanEnabled, setLoanEnabled] = useState(loanFeatureEnabled !== false);
+  const [togglingLoanFeature, setTogglingLoanFeature] = useState(false);
+
+  useEffect(() => {
+    if (typeof loanFeatureEnabled === 'boolean') {
+      setLoanEnabled(loanFeatureEnabled);
+    }
+  }, [loanFeatureEnabled]);
   const [config, setConfig] = useState<LoanConfigData>(DEFAULT_LOAN_CFG);
   const [myApplications, setMyApplications] = useState<LoanApplicationItem[]>([]);
   const [myPayments, setMyPayments] = useState<LoanPaymentItem[]>([]);
@@ -986,7 +995,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
           paymentAmount: 0,
           interestPaid: 0,
           principalPaid: 0,
-          eventLabel: `Loan #${ev.loan.id.slice(-6).toUpperCase()} Opened`,
+          eventLabel: `Loan #${String(ev.loan.id || '').slice(-6).toUpperCase()} Opened`,
           eventDetail: `${formatPhp(ev.loan.loanAmount)} principal + ${formatPhp(ev.loan.totalInterestPhp)} interest`,
           eventType: 'origination',
         });
@@ -1003,7 +1012,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
           paymentAmount: payAmt,
           interestPaid: Number(ev.payment.interestPaidPhp || 0),
           principalPaid: Number(ev.payment.principalPaidPhp || 0),
-          eventLabel: `${ev.payment.paymentMethod} Payment · #${ev.payment.loanId.slice(-6).toUpperCase()}`,
+          eventLabel: `${ev.payment.paymentMethod || 'Payment'} Payment · #${String(ev.payment.loanId || '').slice(-6).toUpperCase()}`,
           eventDetail: `Ref: ${ev.payment.referenceNumber}`,
           eventType: ev.payment.status === 'pending' ? 'pending' : 'verified',
         });
@@ -1508,7 +1517,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(7.8);
           doc.setTextColor(15, 23, 42);
-          doc.text(`#${loan.id.slice(-6).toUpperCase()}`, marginX + 2, y + 4.4);
+          doc.text(`#${String(loan.id || '').slice(-6).toUpperCase()}`, marginX + 2, y + 4.4);
           doc.setFont('helvetica', 'normal');
           doc.setFontSize(6.6);
           doc.setTextColor(100, 116, 139);
@@ -1537,7 +1546,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
               ? 60
               : 175
           );
-          doc.text(loan.status.toUpperCase(), marginX + 24, y + 6.2);
+          doc.text(String(loan.status || 'pending').toUpperCase(), marginX + 24, y + 6.2);
 
           doc.setFont('helvetica', 'normal');
           doc.setFontSize(7.6);
@@ -1646,7 +1655,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(7.4);
           doc.setTextColor(6, 95, 70);
-          doc.text(`#${pay.loanId.slice(-6).toUpperCase()}`, marginX + 31, y + 6.2);
+          doc.text(`#${String(pay.loanId || '').slice(-6).toUpperCase()}`, marginX + 31, y + 6.2);
 
           doc.setFont('helvetica', 'bold');
           doc.setFontSize(7.4);
@@ -1678,7 +1687,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
           } else {
             doc.setTextColor(190, 18, 60);
           }
-          doc.text(pay.status.toUpperCase(), marginX + contentWidth - 2, y + 6.2, { align: 'right' });
+          doc.text(String(pay.status || 'pending').toUpperCase(), marginX + contentWidth - 2, y + 6.2, { align: 'right' });
 
           if (pay.status !== 'rejected') {
             sumInterest += Number(pay.interestPaidPhp || 0);
@@ -1837,8 +1846,7 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
         credentials: 'include',
         headers: authHeaders(),
         body: JSON.stringify({
-          enabled: adminDraft.enabled,
-          comingSoonMessage: adminDraft.comingSoonMessage,
+          enabled: loanEnabled,
           minAmount: Number(adminDraft.minAmount),
           maxAmount: Number(adminDraft.maxAmount),
           presetAmounts: parsedPresets,
@@ -1861,12 +1869,42 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
       onConfigSynced?.(Boolean(data.loanEnabled));
       setNotice({
         type: 'success',
-        text: `Admin Loan Setup saved! Status is now ${data.loanEnabled ? 'LIVE (Open for Applications)' : 'COMING SOON'}.`,
+        text: 'Admin Loan Setup saved!',
       });
     } catch (err) {
       setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to save Loan setup.' });
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleToggleLoanFeature = async (nextEnabled: boolean) => {
+    setTogglingLoanFeature(true);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/choy/admin/loan/config', {
+        method: 'PUT',
+        credentials: 'include',
+        headers: authHeaders(),
+        body: JSON.stringify({ enabled: nextEnabled }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to update Loan toggle.');
+      const resolvedEnabled = Boolean(data.loanEnabled);
+      setLoanEnabled(resolvedEnabled);
+      setConfig((prev) => ({ ...prev, ...(data.config || {}), enabled: resolvedEnabled }));
+      setAdminDraft((prev) => ({ ...prev, ...(data.config || {}), enabled: resolvedEnabled }));
+      onConfigSynced?.(resolvedEnabled);
+      setNotice({
+        type: 'success',
+        text: resolvedEnabled
+          ? 'Loan is now ENABLED for all members.'
+          : 'Loan is now DISABLED — Coming Soon will appear for members.',
+      });
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to toggle Loan status.' });
+    } finally {
+      setTogglingLoanFeature(false);
     }
   };
 
@@ -1940,15 +1978,10 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className={`text-xl sm:text-2xl font-black tracking-tight ${theme.textMain}`}>Choy Loan</h1>
-                {!loanEnabled ? (
+                {!loanEnabled && (
                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase bg-amber-500/20 text-amber-600 dark:text-amber-300 border border-amber-500/40">
                     <Clock className="w-3 h-3" />
                     Coming Soon
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black uppercase bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 border border-emerald-500/40">
-                    <CheckCircle2 className="w-3 h-3" />
-                    Open for Applications
                   </span>
                 )}
               </div>
@@ -1959,6 +1992,30 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && (
+              <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/25 bg-black/5 dark:bg-black/25 px-3 py-1.5 shrink-0">
+                <span className={`text-[11px] font-extrabold ${loanEnabled ? 'text-emerald-600 dark:text-emerald-300' : 'text-amber-600 dark:text-amber-300'}`}>
+                  {loanEnabled ? 'Loan ON' : 'OFF · Coming Soon'}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={loanEnabled}
+                  aria-label="Enable or disable Loan"
+                  disabled={togglingLoanFeature}
+                  onClick={() => void handleToggleLoanFeature(!loanEnabled)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 ${
+                    loanEnabled ? 'bg-emerald-600' : 'bg-slate-400 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                      loanEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
             <div className="inline-flex flex-wrap rounded-xl border border-emerald-500/30 p-1 bg-black/5 dark:bg-black/30 gap-1">
               <button
                 type="button"
@@ -2024,18 +2081,31 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
         </div>
       </div>
 
-      {/* Coming Soon Banner when not yet live */}
+      {/* Disabled / Coming Soon notice (visible only when Loan is disabled) */}
       {!loanEnabled && activeMode === 'dashboard' && (
-        <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-start gap-3">
-          <Sparkles className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
-          <div className="text-xs sm:text-sm">
-            <div className="font-black text-amber-700 dark:text-amber-300 uppercase tracking-wide">
-              Loan Service · Coming Soon
+        <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-start gap-3">
+            <Clock className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+            <div className="text-xs sm:text-sm">
+              <div className="font-black text-amber-700 dark:text-amber-300 uppercase tracking-wide">
+                Coming Soon
+              </div>
+              <p className={`mt-0.5 ${theme.textMain}`}>
+                Loan is currently disabled. Members see <strong>Coming Soon</strong> until enabled.
+              </p>
             </div>
-            <p className={`mt-0.5 ${theme.textMain}`}>
-              {config.comingSoonMessage || 'Choy Loan is Coming Soon! Preview the available loan amounts and verification requirements below.'}
-            </p>
           </div>
+          {isAdmin && (
+            <button
+              type="button"
+              disabled={togglingLoanFeature}
+              onClick={() => void handleToggleLoanFeature(true)}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow disabled:opacity-50"
+            >
+              {togglingLoanFeature ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Power className="w-3.5 h-3.5" />}
+              Enable Loan
+            </button>
+          )}
         </div>
       )}
 
@@ -3028,21 +3098,36 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                   Admin Loan Setup &amp; Terms
                 </h2>
                 <p className={`text-xs ${theme.textMuted}`}>
-                  Configure Coming Soon / Live mode, available loan limits, 2% interest per 5 days (days 1–30), 3% per 5 days past 30 days (up to 60 days), and supported banks.
+                  Toggle Loan on or off for members and configure loan limits, 2% interest per 5 days (days 1–30), 3% per 5 days past 30 days (up to 60 days), and supported banks.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setAdminDraft((d) => ({ ...d, enabled: !d.enabled }))}
-                className={`px-4 py-2.5 rounded-xl font-black text-xs inline-flex items-center gap-2 transition shadow ${
-                  adminDraft.enabled
-                    ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-                }`}
-              >
-                <Power className="w-4 h-4" />
-                {adminDraft.enabled ? 'Status: LIVE (Enabled)' : 'Status: COMING SOON'}
-              </button>
+              <div className="flex items-center gap-3 shrink-0 rounded-xl border border-emerald-500/20 bg-black/5 dark:bg-black/25 px-3.5 py-2">
+                <div className="text-right">
+                  <div className={`text-xs font-black ${loanEnabled ? 'text-emerald-600 dark:text-emerald-300' : 'text-amber-600 dark:text-amber-300'}`}>
+                    {loanEnabled ? 'Enabled' : 'Disabled · Coming Soon'}
+                  </div>
+                  <div className={`text-[10px] ${theme.textMuted}`}>
+                    {loanEnabled ? 'Active for members' : 'Shows Coming Soon'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={loanEnabled}
+                  aria-label="Toggle Loan feature"
+                  disabled={togglingLoanFeature}
+                  onClick={() => void handleToggleLoanFeature(!loanEnabled)}
+                  className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 disabled:opacity-50 ${
+                    loanEnabled ? 'bg-emerald-600' : 'bg-slate-400 dark:bg-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 ${
+                      loanEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -3144,16 +3229,6 @@ export const LoanPanel: React.FC<LoanPanelProps> = ({
                   className={inputClass}
                 />
               </div>
-            </div>
-
-            <div>
-              <label className={labelClass}>Coming Soon Banner Notice</label>
-              <textarea
-                rows={2}
-                value={adminDraft.comingSoonMessage}
-                onChange={(e) => setAdminDraft((d) => ({ ...d, comingSoonMessage: e.target.value }))}
-                className={inputClass}
-              />
             </div>
 
             <div className="flex justify-end">
