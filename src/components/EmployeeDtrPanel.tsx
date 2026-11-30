@@ -741,7 +741,7 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
             <SemaphoreOtpBox
               purpose="dtr_subscription"
               authToken={authToken}
-              label="Semaphore SMS OTP (Required for Employee DTR Subscription)"
+              label="Verification (SMS OTP, Email OTP, or Wallet PIN / Face ID)"
               resetTrigger={dtrOtpReset}
               onStatusChange={({ configured, verifiedToken }) => {
                 setDtrOtpRequired(configured);

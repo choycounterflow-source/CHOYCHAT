@@ -7,6 +7,7 @@ import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import dotenv from 'dotenv';
+import nodemailer from 'nodemailer';
 import type WebPushType from 'web-push';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
@@ -3598,6 +3599,377 @@ function sanitizeUserDashboardForClient(
   };
 }
 
+type PaidSubscriptionPlan = 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
+type AnySubscriptionPlan = 'free' | PaidSubscriptionPlan;
+
+interface PendingStripeSubscriptionRecord {
+  subTxId: string;
+  userId: string;
+  plan: PaidSubscriptionPlan;
+  expectedCentavos: number;
+  promoCode?: string;
+  createdAtMs: number;
+}
+
+const pendingStripeSubscriptions = new Map<string, PendingStripeSubscriptionRecord>();
+
+function prunePendingStripeSubscriptions(): void {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  for (const [k, rec] of pendingStripeSubscriptions.entries()) {
+    if (rec.createdAtMs < cutoff) pendingStripeSubscriptions.delete(k);
+  }
+}
+
+function getSubscriptionPlanCatalog(
+  programsCfg: Awaited<ReturnType<typeof store.getChoyProgramsConfig>>
+): Record<AnySubscriptionPlan, { php: number; choy: number; days: number; label: string }> {
+  return {
+    free: { php: 0, choy: 0, days: 0, label: 'Free Starter' },
+    starter: {
+      php: programsCfg.choyPro.starterPhp,
+      choy: programsCfg.choyPro.starterChoy,
+      days: 30,
+      label: 'Starter Plan',
+    },
+    choy_pro_monthly: {
+      php: programsCfg.choyPro.monthlyPhp,
+      choy: programsCfg.choyPro.monthlyChoy,
+      days: 30,
+      label: 'Pro Plan',
+    },
+    choy_pro_annual: {
+      php: programsCfg.choyPro.annualPhp,
+      choy: programsCfg.choyPro.annualChoy,
+      days: 365,
+      label: 'Pro Annual',
+    },
+    vip_supporter: {
+      php: programsCfg.choyPro.vipPhp,
+      choy: programsCfg.choyPro.vipChoy,
+      days: 30,
+      label: 'Enterprise Plan',
+    },
+  };
+}
+
+function resolvePromoDiscount(
+  promos: Array<{
+    code: string;
+    discountType: 'percent' | 'fixed';
+    discountValue: number;
+    appliesTo: 'all' | 'marketplace' | 'subscription';
+    minSpend: number;
+    active: boolean;
+    expiresAt?: string;
+  }>,
+  rawCode: unknown,
+  scope: 'marketplace' | 'subscription',
+  baseAmount: number
+): { code?: string; discount: number; finalAmount: number; error?: string } {
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  if (!code) return { discount: 0, finalAmount: baseAmount };
+  const promo = promos.find((p) => p.code.toUpperCase() === code && p.active);
+  if (!promo) return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" is invalid or inactive.` };
+  if (promo.appliesTo !== 'all' && promo.appliesTo !== scope) {
+    return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" does not apply to ${scope}.` };
+  }
+  if (promo.expiresAt) {
+    const expMs = Date.parse(promo.expiresAt);
+    if (Number.isFinite(expMs) && expMs < Date.now()) {
+      return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" has expired.` };
+    }
+  }
+  if (baseAmount < promo.minSpend) {
+    return {
+      discount: 0,
+      finalAmount: baseAmount,
+      error: `Promo "${code}" requires minimum spend of ${promo.minSpend}.`,
+    };
+  }
+  const rawDiscount =
+    promo.discountType === 'percent' ? (baseAmount * promo.discountValue) / 100 : promo.discountValue;
+  const discount = Math.min(baseAmount, Math.max(0, Math.round(rawDiscount * 100) / 100));
+  const finalAmount = Math.max(0, Math.round((baseAmount - discount) * 100) / 100);
+  return { code: promo.code, discount, finalAmount };
+}
+
+async function applyStripeSubscriptionActivation(params: {
+  userId: string;
+  plan: PaidSubscriptionPlan;
+  sessionId: string;
+  paidCentavos: number;
+  promoCode?: string;
+  actorLabel: string;
+}): Promise<{
+  alreadyProcessed: boolean;
+  dash: Awaited<ReturnType<typeof store.getUserDashboard>>;
+}> {
+  const [dash, programsCfg] = await Promise.all([
+    store.getUserDashboard(params.userId),
+    store.getChoyProgramsConfig(),
+  ]);
+  if (dash.transactions.some((t) => t.note.includes(params.sessionId))) {
+    return { alreadyProcessed: true, dash };
+  }
+  const planMeta = getSubscriptionPlanCatalog(programsCfg)[params.plan];
+  const now = new Date().toISOString();
+  const paidPhp = Math.round(params.paidCentavos) / 100;
+
+  dash.choyProActive = true;
+  if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
+  dash.subscriptionPlan = params.plan;
+  dash.subscriptionStatus = 'active';
+  dash.subscriptionAutoRenew = false;
+  dash.subscriptionPaymentMethod = 'stripe_card';
+  dash.subscriptionPaymentLabel = `${params.actorLabel} (₱${paidPhp.toFixed(2)})`;
+  dash.subscriptionRenewAt = new Date(Date.now() + planMeta.days * 24 * 60 * 60 * 1000).toISOString();
+  dash.transactions = [
+    {
+      id: `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      walletType: 'wallet' as const,
+      kind: 'subscription' as const,
+      amount: -paidPhp,
+      note: params.promoCode
+        ? `Subscribed via ${params.actorLabel}: ${planMeta.label} (Promo ${params.promoCode} • ${params.sessionId})`
+        : `Subscribed via ${params.actorLabel}: ${planMeta.label} (${params.sessionId})`,
+      createdAt: now,
+    },
+    ...dash.transactions,
+  ].slice(0, 60);
+
+  const saved = await store.saveUserDashboard(dash);
+  await store.appendActivityLog({
+    category: 'payment',
+    actor: params.actorLabel,
+    message: `Activated ${planMeta.label} (₱${paidPhp.toFixed(2)}) for user ${params.userId} via Stripe Checkout.`,
+  });
+  broadcastSync('users');
+  return { alreadyProcessed: false, dash: saved };
+}
+
+app.post('/api/choy/subscription/stripe-checkout', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const user = req.choyUser!;
+    const rawPlan = String(req.body?.plan || 'choy_pro_monthly').trim();
+    if (
+      rawPlan !== 'starter' &&
+      rawPlan !== 'choy_pro_monthly' &&
+      rawPlan !== 'choy_pro_annual' &&
+      rawPlan !== 'vip_supporter'
+    ) {
+      return res.status(400).json({ error: 'Select a valid paid subscription plan for Stripe Checkout.' });
+    }
+    const plan: PaidSubscriptionPlan = rawPlan;
+    const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+    if (!stripeKey) {
+      return res.status(503).json({
+        error: 'STRIPE_SECRET_KEY is not configured on the server yet. Use Wallet/CHOY Coins or configure Stripe in Environment Variables.',
+      });
+    }
+
+    const programsCfg = await store.getChoyProgramsConfig();
+    if (!programsCfg.choyPro.enabled && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Paid subscriptions are currently paused by Admin.' });
+    }
+
+    const planMeta = getSubscriptionPlanCatalog(programsCfg)[plan];
+    const promoRes = resolvePromoDiscount(programsCfg.promos, req.body?.promoCode, 'subscription', planMeta.php);
+    if (promoRes.error) {
+      return res.status(400).json({ error: promoRes.error });
+    }
+    const chargePhp = promoRes.finalAmount;
+    const expectedCentavos = Math.round(chargePhp * 100);
+    if (expectedCentavos < 2500) {
+      return res.status(400).json({
+        error: 'Discounted amount is below Stripe minimum card charge (₱25.00). Activate using Cash Wallet or CHOY Coins instead.',
+      });
+    }
+
+    prunePendingStripeSubscriptions();
+    const subTxId = `sub_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const appUrl = resolveTrustedAppBaseUrl(req);
+    const stripeConfigId = (process.env.STRIPE_CONFIG_ID || '').trim();
+
+    const params = new URLSearchParams();
+    params.set('mode', 'payment');
+    params.set('client_reference_id', subTxId);
+    params.set(
+      'success_url',
+      `${appUrl}/?stripe_sub=${encodeURIComponent(subTxId)}&stripe_session_id={CHECKOUT_SESSION_ID}`
+    );
+    params.set('cancel_url', `${appUrl}/?stripe_sub_cancelled=1`);
+    params.set('line_items[0][price_data][currency]', 'php');
+    params.set('line_items[0][price_data][unit_amount]', String(expectedCentavos));
+    params.set('line_items[0][price_data][product_data][name]', `Choy Chat — ${planMeta.label}`);
+    params.set(
+      'line_items[0][price_data][product_data][description]',
+      promoRes.code
+        ? `${planMeta.days}-day subscription • Promo ${promoRes.code} applied (₱${chargePhp.toFixed(2)})`
+        : `${planMeta.days}-day Choy Chat subscription plan`
+    );
+    params.set('line_items[0][quantity]', '1');
+    params.set('metadata[kind]', 'choy_subscription');
+    params.set('metadata[subTxId]', subTxId);
+    params.set('metadata[userId]', user.id);
+    params.set('metadata[plan]', plan);
+    params.set('metadata[expectedCentavos]', String(expectedCentavos));
+    if (promoRes.code) {
+      params.set('metadata[promoCode]', promoRes.code);
+    }
+
+    if (stripeConfigId.startsWith('pmc_')) {
+      params.set('payment_method_configuration', stripeConfigId);
+    } else {
+      params.set('payment_method_types[0]', 'card');
+    }
+
+    const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+    });
+    const stripeData = (await stripeRes.json().catch(() => ({}))) as {
+      id?: string;
+      url?: string;
+      error?: { message?: string };
+    };
+
+    if (!stripeRes.ok || typeof stripeData.url !== 'string' || !stripeData.url.startsWith('https://')) {
+      return res.status(502).json({
+        error: stripeData.error?.message || `Stripe Checkout failed (HTTP ${stripeRes.status}).`,
+      });
+    }
+
+    pendingStripeSubscriptions.set(subTxId, {
+      subTxId,
+      userId: user.id,
+      plan,
+      expectedCentavos,
+      promoCode: promoRes.code,
+      createdAtMs: Date.now(),
+    });
+
+    return res.json({
+      ok: true,
+      checkoutUrl: stripeData.url,
+      sessionId: stripeData.id || '',
+      subTxId,
+      amountPhp: chargePhp,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to start Stripe Subscription Checkout.',
+    });
+  }
+});
+
+app.post('/api/choy/subscription/verify-stripe', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const user = req.choyUser!;
+    const sessionId = String(req.body?.sessionId || '').trim();
+    const requestedSubTxId = String(req.body?.subTxId || '').trim();
+    if (!/^cs_(test|live)_[a-zA-Z0-9_]+$/.test(sessionId)) {
+      return res.status(400).json({ error: 'Valid Stripe Checkout Session ID is required.' });
+    }
+    const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+    if (!stripeKey) {
+      return res.status(503).json({ error: 'Stripe is not configured on the server.' });
+    }
+
+    const stripeRes = await fetch(
+      `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${stripeKey}` },
+      }
+    );
+    const sessionData = (await stripeRes.json().catch(() => ({}))) as {
+      id?: string;
+      payment_status?: string;
+      status?: string;
+      amount_total?: number;
+      currency?: string;
+      metadata?: Record<string, string>;
+      error?: { message?: string };
+    };
+
+    if (!stripeRes.ok) {
+      return res.status(502).json({
+        error: sessionData.error?.message || 'Could not retrieve Stripe Checkout Session status.',
+      });
+    }
+
+    const metaKind = String(sessionData.metadata?.kind || '').trim();
+    const metaSubTxId = String(sessionData.metadata?.subTxId || '').trim();
+    const metaUserId = String(sessionData.metadata?.userId || '').trim();
+    const metaPlan = String(sessionData.metadata?.plan || '').trim() as PaidSubscriptionPlan;
+    const metaExpectedCentavos = Number(sessionData.metadata?.expectedCentavos || -1);
+    const metaPromoCode = String(sessionData.metadata?.promoCode || '').trim() || undefined;
+    const currencyOk = String(sessionData.currency || '').toLowerCase() === 'php';
+
+    if (
+      metaKind !== 'choy_subscription' ||
+      metaUserId !== user.id ||
+      !currencyOk ||
+      (requestedSubTxId && metaSubTxId !== requestedSubTxId) ||
+      (metaPlan !== 'starter' &&
+        metaPlan !== 'choy_pro_monthly' &&
+        metaPlan !== 'choy_pro_annual' &&
+        metaPlan !== 'vip_supporter')
+    ) {
+      return res.status(400).json({ error: 'Stripe Checkout Session does not match your subscription.' });
+    }
+
+    const pending = metaSubTxId ? pendingStripeSubscriptions.get(metaSubTxId) : undefined;
+    if (pending && (pending.userId !== user.id || pending.plan !== metaPlan)) {
+      return res.status(403).json({ error: 'Subscription verification mismatch.' });
+    }
+    const expectedCentavos = pending ? pending.expectedCentavos : metaExpectedCentavos;
+
+    if (
+      sessionData.payment_status === 'paid' &&
+      Number.isFinite(expectedCentavos) &&
+      expectedCentavos > 0 &&
+      Number(sessionData.amount_total) === expectedCentavos
+    ) {
+      const result = await applyStripeSubscriptionActivation({
+        userId: user.id,
+        plan: metaPlan,
+        sessionId: sessionData.id || sessionId,
+        paidCentavos: expectedCentavos,
+        promoCode: pending?.promoCode || metaPromoCode,
+        actorLabel: 'Stripe Checkout',
+      });
+      if (metaSubTxId) pendingStripeSubscriptions.delete(metaSubTxId);
+      return res.json({
+        ok: true,
+        paid: true,
+        alreadyProcessed: result.alreadyProcessed,
+        userDashboard: sanitizeUserDashboardForClient(result.dash),
+      });
+    }
+
+    return res.json({
+      ok: true,
+      paid: false,
+      paymentStatus: sessionData.payment_status || sessionData.status || 'unpaid',
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to verify Stripe subscription payment.',
+    });
+  }
+});
+
 app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
@@ -4149,7 +4521,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       if (dash.walletBalance < amount) {
         return res.status(400).json({ error: 'Insufficient Wallet balance.' });
       }
-      const withdrawOtpCheck = verifyAndConsumePaymentOtp(user.id, 'withdrawal', req.body?.otpToken);
+      const withdrawOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'withdrawal', req.body?.otpToken);
       if (!withdrawOtpCheck.ok) {
         return res.status(403).json({ error: withdrawOtpCheck.error });
       }
@@ -4430,45 +4802,6 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
-    const resolvePromoDiscount = (
-      promos: Array<{
-        code: string;
-        discountType: 'percent' | 'fixed';
-        discountValue: number;
-        appliesTo: 'all' | 'marketplace' | 'subscription';
-        minSpend: number;
-        active: boolean;
-        expiresAt?: string;
-      }>,
-      rawCode: unknown,
-      scope: 'marketplace' | 'subscription',
-      baseAmount: number
-    ): { code?: string; discount: number; finalAmount: number; error?: string } => {
-      const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
-      if (!code) return { discount: 0, finalAmount: baseAmount };
-      const promo = promos.find((p) => p.code.toUpperCase() === code && p.active);
-      if (!promo) return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" is invalid or inactive.` };
-      if (promo.appliesTo !== 'all' && promo.appliesTo !== scope) {
-        return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" does not apply to ${scope}.` };
-      }
-      if (promo.expiresAt) {
-        const expMs = Date.parse(promo.expiresAt);
-        if (Number.isFinite(expMs) && expMs < Date.now()) {
-          return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" has expired.` };
-        }
-      }
-      if (baseAmount < promo.minSpend) {
-        return { discount: 0, finalAmount: baseAmount, error: `Promo "${code}" requires minimum spend of ${promo.minSpend}.` };
-      }
-      const rawDiscount =
-        promo.discountType === 'percent'
-          ? (baseAmount * promo.discountValue) / 100
-          : promo.discountValue;
-      const discount = Math.min(baseAmount, Math.max(0, Math.round(rawDiscount * 100) / 100));
-      const finalAmount = Math.max(0, Math.round((baseAmount - discount) * 100) / 100);
-      return { code: promo.code, discount, finalAmount };
-    };
-
     if (action === 'activate_choy_pro') {
       const programsCfg = await store.getChoyProgramsConfig();
       if (!programsCfg.choyPro.enabled && user.role !== 'admin') {
@@ -4479,7 +4812,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       if (dash.choyProActive) {
         return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(dash) });
       }
-      const proOtpCheck = verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
+      const proOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
       if (!proOtpCheck.ok) {
         return res.status(400).json({ error: proOtpCheck.error });
       }
@@ -4564,7 +4897,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
             error: 'Please enter your Stripe Card holder/last-4 or GCash number to start your free trial.',
           });
         }
-        const trialOtpCheck = verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
+        const trialOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
         if (!trialOtpCheck.ok) {
           return res.status(403).json({ error: trialOtpCheck.error });
         }
@@ -4605,17 +4938,11 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       }
       const paymentMethod: 'wallet' | 'choy_wallet' =
         req.body?.paymentMethod === 'choy_wallet' ? 'choy_wallet' : 'wallet';
-      const planTable: Record<SubPlan, { php: number; choy: number; days: number; label: string }> = {
-        free: { php: 0, choy: 0, days: 0, label: 'Free Starter' },
-        starter: { php: programsCfg.choyPro.starterPhp, choy: programsCfg.choyPro.starterChoy, days: 30, label: 'Starter Plan' },
-        choy_pro_monthly: { php: programsCfg.choyPro.monthlyPhp, choy: programsCfg.choyPro.monthlyChoy, days: 30, label: 'Pro Plan' },
-        choy_pro_annual: { php: programsCfg.choyPro.annualPhp, choy: programsCfg.choyPro.annualChoy, days: 365, label: 'Pro Annual' },
-        vip_supporter: { php: programsCfg.choyPro.vipPhp, choy: programsCfg.choyPro.vipChoy, days: 30, label: 'Enterprise Plan' },
-      };
+      const planTable = getSubscriptionPlanCatalog(programsCfg);
       const planMeta = planTable[plan];
 
       if (plan !== 'free') {
-        const subOtpCheck = verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
+        const subOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
         if (!subOtpCheck.ok) {
           return res.status(403).json({ error: subOtpCheck.error });
         }
@@ -9354,13 +9681,38 @@ app.post('/api/webhooks/stripe', express.raw({ type: 'application/json', limit: 
       evt.data?.object?.payment_status === 'paid'
     ) {
       const sessionObj = evt.data.object;
+      const metaKind = String(sessionObj.metadata?.kind || '').trim();
       const metaTxId = String(sessionObj.metadata?.txId || '').trim();
       const metaUserId = String(sessionObj.metadata?.userId || '').trim();
-      if (metaTxId) {
+      const paidAmount = Number(sessionObj.amount_total ?? -1);
+      const currencyOk = String(sessionObj.currency || '').toLowerCase() === 'php';
+
+      if (metaKind === 'choy_subscription' && metaUserId && currencyOk) {
+        const metaPlan = String(sessionObj.metadata?.plan || '').trim() as PaidSubscriptionPlan;
+        const expectedCentavos = Number(sessionObj.metadata?.expectedCentavos || -1);
+        const metaSubTxId = String(sessionObj.metadata?.subTxId || '').trim();
+        const metaPromo = String(sessionObj.metadata?.promoCode || '').trim() || undefined;
+        if (
+          (metaPlan === 'starter' ||
+            metaPlan === 'choy_pro_monthly' ||
+            metaPlan === 'choy_pro_annual' ||
+            metaPlan === 'vip_supporter') &&
+          expectedCentavos > 0 &&
+          paidAmount === expectedCentavos
+        ) {
+          await applyStripeSubscriptionActivation({
+            userId: metaUserId,
+            plan: metaPlan,
+            sessionId: String(sessionObj.id || metaSubTxId || evt.id || Date.now()),
+            paidCentavos: expectedCentavos,
+            promoCode: metaPromo,
+            actorLabel: 'Stripe Webhook',
+          });
+          if (metaSubTxId) pendingStripeSubscriptions.delete(metaSubTxId);
+        }
+      } else if (metaTxId) {
         const existing = await store.getPaymentTerminalTransactionById(metaTxId);
         const expectedAmountCentavos = existing ? Math.round(existing.totalPhp * 100) : -1;
-        const paidAmount = Number(sessionObj.amount_total ?? -1);
-        const currencyOk = String(sessionObj.currency || '').toLowerCase() === 'php';
         if (
           existing &&
           existing.status === 'pending' &&
@@ -11339,7 +11691,7 @@ app.post('/api/choy/payment-terminal/charge', requireAuth, async (req: AuthedReq
         error: 'Please enter your payment Reference Number or upload a payment receipt screenshot.',
       });
     }
-    const paymentOtpCheck = verifyAndConsumePaymentOtp(user.id, 'payment', req.body?.otpToken);
+    const paymentOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'payment', req.body?.otpToken);
     if (!paymentOtpCheck.ok) {
       return res.status(403).json({ error: paymentOtpCheck.error });
     }
@@ -11838,7 +12190,7 @@ app.post('/api/choy/dtr/subscription', requireAuth, async (req: AuthedRequest, r
         error: 'Please fill up your Card or GCash payment details before starting your 30-day free trial.',
       });
     }
-    const dtrOtpCheck = verifyAndConsumePaymentOtp(user.id, 'dtr_subscription', req.body?.otpToken);
+    const dtrOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'dtr_subscription', req.body?.otpToken);
     if (!dtrOtpCheck.ok) {
       return res.status(403).json({ error: dtrOtpCheck.error });
     }
@@ -12381,6 +12733,14 @@ app.get('/api/admin/project-code/env-guide', requireAuth, requireAdmin, async (_
         purpose:
           'Optional approved Semaphore Sender Name (default kay SEMAPHORE kung blanko).',
       },
+      {
+        key: 'RESEND_API_KEY / SMTP_USER + SMTP_PASS',
+        category: 'Email 6-Digit OTP Backup',
+        sample: 're_xxxx OR Gmail App Password',
+        isSet: isEmailOtpConfigured(),
+        purpose:
+          'Backup 6-digit Email OTP kung dili mo-function ang Semaphore SMS OTP. Gamita ang Resend API key o Gmail/SMTP App Password.',
+      },
     ];
 
     return res.json({
@@ -12404,9 +12764,12 @@ const ALLOWED_OTP_PURPOSES = new Set<PaymentOtpPurpose>([
   'withdrawal',
 ]);
 
+type OtpDeliveryChannel = 'sms' | 'email' | 'wallet_pin' | 'biometric';
+
 interface PendingOtpRecord {
   userId: string;
   purpose: PaymentOtpPurpose;
+  channel: 'sms' | 'email';
   phone: string;
   codeHashHex: string;
   expiresAt: number;
@@ -12417,6 +12780,7 @@ interface PendingOtpRecord {
 interface VerifiedOtpTokenRecord {
   userId: string;
   purpose: PaymentOtpPurpose;
+  channel: OtpDeliveryChannel;
   phone: string;
   expiresAt: number;
 }
@@ -12484,10 +12848,135 @@ function maskPhoneNumber(phone: string): string {
   return `${phone.slice(0, 4)}****${phone.slice(-3)}`;
 }
 
-function hashOtpCode(userId: string, purpose: PaymentOtpPurpose, phone: string, code: string): string {
+function normalizeEmailForOtp(raw: string): string | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s.length > 160) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s)) return null;
+  return s;
+}
+
+function maskEmailAddress(email: string): string {
+  const parts = email.split('@');
+  if (parts.length !== 2) return email;
+  const [local, domain] = parts;
+  if (local.length <= 2) return `${local[0] || '*'}***@${domain}`;
+  return `${local.slice(0, 2)}***${local.slice(-1)}@${domain}`;
+}
+
+function getEmailOtpConfig(): {
+  resendApiKey: string;
+  emailFrom: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpUser: string;
+  smtpPass: string;
+} {
+  const resendApiKey = stripEnvQuotes(process.env.RESEND_API_KEY);
+  const smtpUser = stripEnvQuotes(process.env.SMTP_USER);
+  const smtpPass = stripEnvQuotes(process.env.SMTP_PASS);
+  const rawHost = stripEnvQuotes(process.env.SMTP_HOST);
+  const smtpHost =
+    rawHost || (smtpUser.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
+  const parsedPort = Number(stripEnvQuotes(process.env.SMTP_PORT));
+  const smtpPort = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 587;
+  const emailFrom =
+    stripEnvQuotes(process.env.EMAIL_FROM) ||
+    (smtpUser ? `Choy Chat Security <${smtpUser}>` : 'Choy Chat Security <onboarding@resend.dev>');
+  return { resendApiKey, emailFrom, smtpHost, smtpPort, smtpUser, smtpPass };
+}
+
+function isEmailOtpConfigured(): boolean {
+  const cfg = getEmailOtpConfig();
+  return Boolean(cfg.resendApiKey) || Boolean(cfg.smtpHost && cfg.smtpUser && cfg.smtpPass);
+}
+
+async function dispatchEmailOtpCode(params: {
+  toEmail: string;
+  purposeTitle: string;
+  code: string;
+}): Promise<{ ok: true; provider: 'resend' | 'smtp' } | { ok: false; error: string }> {
+  const cfg = getEmailOtpConfig();
+  const subject = `${params.code} is your ${params.purposeTitle} Verification Code`;
+  const textBody = [
+    `Your Choy Chat ${params.purposeTitle} verification code is: ${params.code}`,
+    '',
+    'This 6-digit code expires in 5 minutes.',
+    'Never share this code with anyone.',
+  ].join('\n');
+  const htmlBody = `
+    <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #d1fae5;border-radius:16px;background:#f0fdf4;color:#064e3b;">
+      <h2 style="margin:0 0 8px;font-size:18px;">Choy Chat Security Verification</h2>
+      <p style="margin:0 0 16px;font-size:14px;">Use this 6-digit code to verify your <strong>${params.purposeTitle}</strong>:</p>
+      <div style="font-size:32px;font-weight:800;letter-spacing:8px;padding:16px;text-align:center;background:#ffffff;border:1px solid #a7f3d0;border-radius:12px;color:#065f46;">
+        ${params.code}
+      </div>
+      <p style="margin:16px 0 0;font-size:12px;color:#047857;">Valid for 5 minutes. Never share this code with anyone.</p>
+    </div>
+  `;
+
+  if (cfg.resendApiKey) {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.resendApiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: cfg.emailFrom,
+        to: [params.toEmail],
+        subject,
+        text: textBody,
+        html: htmlBody,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const body = (await res.json().catch(() => ({}))) as { message?: string; error?: { message?: string } };
+    if (res.ok) {
+      return { ok: true, provider: 'resend' };
+    }
+    const errDetail = body.message || body.error?.message || `Resend HTTP ${res.status}`;
+    if (!cfg.smtpHost || !cfg.smtpUser || !cfg.smtpPass) {
+      return { ok: false, error: `Email delivery failed: ${errDetail}` };
+    }
+  }
+
+  if (cfg.smtpHost && cfg.smtpUser && cfg.smtpPass) {
+    try {
+      const transporter = nodemailer.createTransport({
+        host: cfg.smtpHost,
+        port: cfg.smtpPort,
+        secure: cfg.smtpPort === 465,
+        auth: {
+          user: cfg.smtpUser,
+          pass: cfg.smtpPass,
+        },
+      });
+      await transporter.sendMail({
+        from: cfg.emailFrom,
+        to: params.toEmail,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      });
+      return { ok: true, provider: 'smtp' };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error: `SMTP email error: ${err instanceof Error ? err.message : 'Failed to send email'}`,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    error: 'Email OTP is not configured on the server. Set RESEND_API_KEY or SMTP_USER + SMTP_PASS.',
+  };
+}
+
+function hashOtpCode(userId: string, purpose: PaymentOtpPurpose, target: string, code: string): string {
   return crypto
     .createHmac('sha256', OTP_HMAC_KEY)
-    .update(`${userId}|${purpose}|${phone}|${code}`)
+    .update(`${userId}|${purpose}|${target}|${code}`)
     .digest('hex');
 }
 
@@ -12501,20 +12990,32 @@ function pruneExpiredOtpEntries(): void {
   }
 }
 
-function verifyAndConsumePaymentOtp(
+async function verifyAndConsumePaymentOtp(
   userId: string,
   purpose: PaymentOtpPurpose,
   rawToken: unknown
-): { ok: true; skipped?: boolean } | { ok: false; error: string } {
+): Promise<{ ok: true; skipped?: boolean } | { ok: false; error: string }> {
   pruneExpiredOtpEntries();
-  if (!isSemaphoreConfigured()) {
+  const programsCfg = await store.getChoyProgramsConfig();
+  const otpSettings = programsCfg.otpSettings || {
+    semaphoreRequired: true,
+    allowEmailOtpFallback: true,
+    allowPinBiometricFallback: true,
+  };
+  if (otpSettings.semaphoreRequired === false) {
     return { ok: true, skipped: true };
   }
+  const hasDeliveryChannel =
+    isSemaphoreConfigured() || (otpSettings.allowEmailOtpFallback !== false && isEmailOtpConfigured());
+  if (!hasDeliveryChannel) {
+    return { ok: true, skipped: true };
+  }
+
   const token = typeof rawToken === 'string' ? rawToken.trim() : '';
   if (!token) {
     return {
       ok: false,
-      error: 'Please complete Semaphore SMS OTP verification first before proceeding.',
+      error: 'Please complete OTP, Email OTP, or Wallet PIN / Biometric verification before proceeding.',
     };
   }
   const rec = verifiedOtpTokens.get(token);
@@ -12522,13 +13023,13 @@ function verifyAndConsumePaymentOtp(
     verifiedOtpTokens.delete(token);
     return {
       ok: false,
-      error: 'Your SMS OTP verification expired. Please request and verify a new OTP code.',
+      error: 'Your verification token expired. Please verify via SMS OTP, Email OTP, or Wallet PIN again.',
     };
   }
   if (rec.userId !== userId || rec.purpose !== purpose) {
     return {
       ok: false,
-      error: 'SMS OTP token does not match this transaction. Please verify a fresh OTP code.',
+      error: 'Verification token does not match this transaction. Please verify again.',
     };
   }
   verifiedOtpTokens.delete(token);
@@ -12785,6 +13286,9 @@ async function probeSemaphoreAccount(apiKey: string): Promise<SemaphoreProbeResu
 
 app.get('/api/otp/status', async (req: Request, res: Response) => {
   let defaultPhone = '';
+  let defaultEmail = '';
+  let hasWalletPin = false;
+  let hasWalletBiometric = false;
   try {
     const authHeader = req.headers.authorization || '';
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -12792,26 +13296,55 @@ app.get('/api/otp/status', async (req: Request, res: Response) => {
     if (token) {
       const session = verifySessionToken(token);
       if (session) {
-        const user = await store.getUserById(session.uid);
+        const [user, dash] = await Promise.all([
+          store.getUserById(session.uid),
+          store.getUserDashboard(session.uid),
+        ]);
         if (user?.phone) {
           defaultPhone = normalizePhoneForSemaphore(user.phone) || '';
+          defaultEmail = normalizeEmailForOtp(user.phone) || '';
         }
+        hasWalletPin = Boolean(dash.walletPinHash);
+        hasWalletBiometric = Boolean(
+          dash.walletBiometricEnabled && dash.walletBiometricCredentialId && dash.walletBiometricPublicKeySpki
+        );
       }
     }
   } catch {
     // non-fatal; status still reports server OTP configuration
   }
 
+  const programsCfg = await store.getChoyProgramsConfig();
+  const otpSettings = programsCfg.otpSettings || {
+    semaphoreRequired: true,
+    allowEmailOtpFallback: true,
+    allowPinBiometricFallback: true,
+  };
   const apiKey = getSemaphoreApiKey();
+  const emailConfigured = isEmailOtpConfigured();
+  const semaphoreRequired = otpSettings.semaphoreRequired !== false;
+  const allowEmailOtpFallback = otpSettings.allowEmailOtpFallback !== false;
+  const allowPinBiometricFallback = otpSettings.allowPinBiometricFallback !== false;
+  const hasDeliveryChannel = Boolean(apiKey) || (allowEmailOtpFallback && emailConfigured);
+  const configured = semaphoreRequired && hasDeliveryChannel;
+
   const wantsProbe = req.query.probe === '1' || req.query.probe === 'true';
   const probe = apiKey && wantsProbe ? await probeSemaphoreAccount(apiKey) : null;
 
   return res.json({
     ok: true,
     provider: 'semaphore',
-    configured: Boolean(apiKey),
+    configured,
+    semaphoreRequired,
+    semaphoreConfigured: Boolean(apiKey),
+    emailConfigured,
+    allowEmailOtpFallback,
+    allowPinBiometricFallback,
+    hasWalletPin,
+    hasWalletBiometric,
     senderNameConfigured: Boolean(getSemaphoreSenderName()),
     defaultPhone,
+    defaultEmail,
     ...(probe
       ? {
           keyValid: probe.keyValid,
@@ -12823,6 +13356,13 @@ app.get('/api/otp/status', async (req: Request, res: Response) => {
   });
 });
 
+const OTP_PURPOSE_TITLES: Record<PaymentOtpPurpose, string> = {
+  subscription: 'Choy Subscription',
+  dtr_subscription: 'Employee DTR Subscription',
+  payment: 'Choy Payment',
+  withdrawal: 'Choy Cash-Out Withdrawal',
+};
+
 app.post('/api/otp/send', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     if (!verifyCookieCsrf(req)) {
@@ -12833,7 +13373,7 @@ app.post('/api/otp/send', requireAuth, async (req: AuthedRequest, res: Response)
     const apiKey = getSemaphoreApiKey();
     if (!apiKey) {
       return res.status(503).json({
-        error: 'SEMAPHORE_API_KEY is not configured yet on the server. Add it in Environment Variables / Secrets.',
+        error: 'SEMAPHORE_API_KEY is not configured yet on the server. Use Email OTP or Wallet PIN / Biometric instead.',
       });
     }
 
@@ -12850,7 +13390,7 @@ app.post('/api/otp/send', requireAuth, async (req: AuthedRequest, res: Response)
     }
 
     const now = Date.now();
-    const pendingKey = `${user.id}:${rawPurpose}`;
+    const pendingKey = `${user.id}:${rawPurpose}:sms`;
     const existing = pendingOtpStore.get(pendingKey);
     if (existing && now - existing.lastSentAt < OTP_COOLDOWN_MS) {
       const retryAfterSeconds = Math.ceil((OTP_COOLDOWN_MS - (now - existing.lastSentAt)) / 1000);
@@ -12863,33 +13403,29 @@ app.post('/api/otp/send', requireAuth, async (req: AuthedRequest, res: Response)
     const prevHistory = (otpSendHistoryByUser.get(user.id) || []).filter((ts) => now - ts < OTP_RATE_WINDOW_MS);
     if (prevHistory.length >= OTP_MAX_SENDS_PER_WINDOW) {
       return res.status(429).json({
-        error: 'Too many OTP requests in the last 15 minutes. Please wait a few minutes and try again.',
+        error: 'Too many OTP requests in the last 15 minutes. Please wait a few minutes or use Wallet PIN / Biometric.',
       });
     }
 
     const code = String(crypto.randomInt(100000, 1000000));
-    const purposeTitles: Record<PaymentOtpPurpose, string> = {
-      subscription: 'Choy Subscription',
-      dtr_subscription: 'Employee DTR Subscription',
-      payment: 'Choy Payment',
-      withdrawal: 'Choy Cash-Out Withdrawal',
-    };
-
     const dispatch = await dispatchSemaphoreSmsOtp({
       apiKey,
       phone: normalizedPhone,
-      purposeTitle: purposeTitles[rawPurpose],
+      purposeTitle: OTP_PURPOSE_TITLES[rawPurpose],
       code,
       senderName: getSemaphoreSenderName(),
     });
 
     if (!dispatch.ok) {
-      return res.status(502).json({ error: `Semaphore could not send OTP: ${dispatch.error}` });
+      return res.status(502).json({
+        error: `Semaphore could not send OTP: ${dispatch.error}. Try Email OTP or Wallet PIN / Biometric.`,
+      });
     }
 
     pendingOtpStore.set(pendingKey, {
       userId: user.id,
       purpose: rawPurpose,
+      channel: 'sms',
       phone: normalizedPhone,
       codeHashHex: hashOtpCode(user.id, rawPurpose, normalizedPhone, dispatch.deliveredCode),
       expiresAt: now + OTP_EXPIRY_MS,
@@ -12900,6 +13436,7 @@ app.post('/api/otp/send', requireAuth, async (req: AuthedRequest, res: Response)
 
     return res.json({
       ok: true,
+      channel: 'sms',
       maskedPhone: maskPhoneNumber(normalizedPhone),
       codeLength: dispatch.deliveredCode.length,
       expiresInSeconds: Math.floor(OTP_EXPIRY_MS / 1000),
@@ -12908,6 +13445,91 @@ app.post('/api/otp/send', requireAuth, async (req: AuthedRequest, res: Response)
   } catch (err: unknown) {
     return res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to send Semaphore SMS OTP.',
+    });
+  }
+});
+
+app.post('/api/otp/send-email', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    pruneExpiredOtpEntries();
+    const user = req.choyUser!;
+    const programsCfg = await store.getChoyProgramsConfig();
+    if (programsCfg.otpSettings?.allowEmailOtpFallback === false) {
+      return res.status(403).json({ error: 'Email OTP backup is currently turned OFF by Admin.' });
+    }
+    if (!isEmailOtpConfigured()) {
+      return res.status(503).json({
+        error: 'Email OTP is not configured yet on the server (set RESEND_API_KEY or SMTP_USER + SMTP_PASS). Try Wallet PIN / Biometric instead.',
+      });
+    }
+
+    const rawPurpose = String(req.body?.purpose || '').trim() as PaymentOtpPurpose;
+    if (!ALLOWED_OTP_PURPOSES.has(rawPurpose)) {
+      return res.status(400).json({ error: 'Invalid OTP purpose.' });
+    }
+
+    const normalizedEmail = normalizeEmailForOtp(String(req.body?.email || user.phone || ''));
+    if (!normalizedEmail) {
+      return res.status(400).json({
+        error: 'Enter a valid email address (e.g., name@gmail.com) to receive the 6-digit OTP.',
+      });
+    }
+
+    const now = Date.now();
+    const pendingKey = `${user.id}:${rawPurpose}:email`;
+    const existing = pendingOtpStore.get(pendingKey);
+    if (existing && now - existing.lastSentAt < OTP_COOLDOWN_MS) {
+      const retryAfterSeconds = Math.ceil((OTP_COOLDOWN_MS - (now - existing.lastSentAt)) / 1000);
+      return res.status(429).json({
+        error: `Please wait ${retryAfterSeconds}s before requesting another Email OTP.`,
+        retryAfterSeconds,
+      });
+    }
+
+    const prevHistory = (otpSendHistoryByUser.get(user.id) || []).filter((ts) => now - ts < OTP_RATE_WINDOW_MS);
+    if (prevHistory.length >= OTP_MAX_SENDS_PER_WINDOW) {
+      return res.status(429).json({
+        error: 'Too many OTP requests in the last 15 minutes. Please wait a few minutes or use Wallet PIN / Biometric.',
+      });
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const dispatch = await dispatchEmailOtpCode({
+      toEmail: normalizedEmail,
+      purposeTitle: OTP_PURPOSE_TITLES[rawPurpose],
+      code,
+    });
+
+    if (!dispatch.ok) {
+      return res.status(502).json({ error: dispatch.error });
+    }
+
+    pendingOtpStore.set(pendingKey, {
+      userId: user.id,
+      purpose: rawPurpose,
+      channel: 'email',
+      phone: normalizedEmail,
+      codeHashHex: hashOtpCode(user.id, rawPurpose, normalizedEmail, code),
+      expiresAt: now + OTP_EXPIRY_MS,
+      attempts: 0,
+      lastSentAt: now,
+    });
+    otpSendHistoryByUser.set(user.id, [...prevHistory, now]);
+
+    return res.json({
+      ok: true,
+      channel: 'email',
+      maskedTarget: maskEmailAddress(normalizedEmail),
+      codeLength: 6,
+      expiresInSeconds: Math.floor(OTP_EXPIRY_MS / 1000),
+      cooldownSeconds: Math.floor(OTP_COOLDOWN_MS / 1000),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to send Email OTP.',
     });
   }
 });
@@ -12922,26 +13544,40 @@ app.post('/api/otp/verify', requireAuth, (req: AuthedRequest, res: Response) => 
   if (!ALLOWED_OTP_PURPOSES.has(rawPurpose)) {
     return res.status(400).json({ error: 'Invalid OTP purpose.' });
   }
+  const channel: 'sms' | 'email' = req.body?.channel === 'email' ? 'email' : 'sms';
   const code = String(req.body?.code || '').replace(/[^0-9]/g, '').trim();
   if (code.length < 4 || code.length > 8) {
-    return res.status(400).json({ error: 'Enter the SMS OTP code sent to your mobile number.' });
+    return res.status(400).json({
+      error: channel === 'email' ? 'Enter the 6-digit OTP sent to your email.' : 'Enter the SMS OTP code sent to your mobile number.',
+    });
   }
 
-  const pendingKey = `${user.id}:${rawPurpose}`;
+  const pendingKey = `${user.id}:${rawPurpose}:${channel}`;
   const rec = pendingOtpStore.get(pendingKey);
   if (!rec || rec.expiresAt <= Date.now()) {
     pendingOtpStore.delete(pendingKey);
-    return res.status(400).json({ error: 'OTP expired or not requested yet. Tap Send SMS OTP again.' });
+    return res.status(400).json({
+      error: channel === 'email'
+        ? 'Email OTP expired or not requested yet. Tap Send Email OTP again.'
+        : 'OTP expired or not requested yet. Tap Send SMS OTP again.',
+    });
   }
 
-  const submittedPhone = normalizePhoneForSemaphore(String(req.body?.phone || rec.phone));
-  if (!submittedPhone || submittedPhone !== rec.phone) {
-    return res.status(400).json({ error: 'Mobile number changed. Request a new SMS OTP for this number.' });
+  const submittedTarget =
+    channel === 'email'
+      ? normalizeEmailForOtp(String(req.body?.email || rec.phone))
+      : normalizePhoneForSemaphore(String(req.body?.phone || rec.phone));
+  if (!submittedTarget || submittedTarget !== rec.phone) {
+    return res.status(400).json({
+      error: channel === 'email'
+        ? 'Email address changed. Request a new Email OTP for this address.'
+        : 'Mobile number changed. Request a new SMS OTP for this number.',
+    });
   }
 
   if (rec.attempts >= OTP_MAX_ATTEMPTS) {
     pendingOtpStore.delete(pendingKey);
-    return res.status(429).json({ error: 'Too many wrong attempts. Please request a new SMS OTP.' });
+    return res.status(429).json({ error: 'Too many wrong attempts. Please request a new OTP.' });
   }
 
   const candidateHash = Buffer.from(hashOtpCode(user.id, rawPurpose, rec.phone, code), 'hex');
@@ -12953,7 +13589,7 @@ app.post('/api/otp/verify', requireAuth, (req: AuthedRequest, res: Response) => 
     rec.attempts += 1;
     if (rec.attempts >= OTP_MAX_ATTEMPTS) {
       pendingOtpStore.delete(pendingKey);
-      return res.status(400).json({ error: 'Too many wrong attempts. Request a new SMS OTP.' });
+      return res.status(400).json({ error: 'Too many wrong attempts. Request a new OTP.' });
     }
     return res.status(400).json({
       error: `Incorrect OTP code. ${OTP_MAX_ATTEMPTS - rec.attempts} attempt(s) remaining.`,
@@ -12965,16 +13601,188 @@ app.post('/api/otp/verify', requireAuth, (req: AuthedRequest, res: Response) => 
   verifiedOtpTokens.set(otpToken, {
     userId: user.id,
     purpose: rawPurpose,
+    channel,
     phone: rec.phone,
     expiresAt: Date.now() + OTP_TOKEN_TTL_MS,
   });
 
+  const maskedTarget = channel === 'email' ? maskEmailAddress(rec.phone) : maskPhoneNumber(rec.phone);
   return res.json({
     ok: true,
+    channel,
     otpToken,
-    maskedPhone: maskPhoneNumber(rec.phone),
+    maskedPhone: maskedTarget,
+    maskedTarget,
     expiresInSeconds: Math.floor(OTP_TOKEN_TTL_MS / 1000),
   });
+});
+
+app.post('/api/otp/verify-wallet-fallback', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    pruneExpiredOtpEntries();
+    const user = req.choyUser!;
+    const programsCfg = await store.getChoyProgramsConfig();
+    if (programsCfg.otpSettings?.allowPinBiometricFallback === false) {
+      return res.status(403).json({ error: 'Wallet PIN & Biometric verification fallback is turned OFF by Admin.' });
+    }
+
+    const rawPurpose = String(req.body?.purpose || '').trim() as PaymentOtpPurpose;
+    if (!ALLOWED_OTP_PURPOSES.has(rawPurpose)) {
+      return res.status(400).json({ error: 'Invalid OTP purpose.' });
+    }
+
+    const method: 'pin' | 'biometric' = req.body?.method === 'biometric' ? 'biometric' : 'pin';
+    const lockCheck = checkWalletPinRateLimit(user.id);
+    if (!lockCheck.allowed) {
+      return res.status(429).json({
+        error: `Too many failed verification attempts. Wait ${lockCheck.retryAfterSec}s.`,
+        retryAfterSec: lockCheck.retryAfterSec,
+      });
+    }
+
+    const dash = await store.getUserDashboard(user.id);
+
+    if (method === 'pin') {
+      if (!dash.walletPinHash) {
+        return res.status(400).json({
+          error: 'No Wallet PIN is set yet. Create a 4–6 digit Wallet PIN inside your Wallet first.',
+        });
+      }
+      const candidatePin = String(req.body?.walletPin || '').trim();
+      if (!/^\d{4,6}$/.test(candidatePin) || !verifyPin(candidatePin, dash.walletPinHash)) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error:
+            failState.retryAfterSec > 0
+              ? `Too many incorrect Wallet PIN attempts. Locked for ${failState.retryAfterSec}s.`
+              : `Incorrect Wallet PIN. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+      clearWalletPinFailures(user.id);
+      const otpToken = `otp_${crypto.randomBytes(24).toString('hex')}`;
+      verifiedOtpTokens.set(otpToken, {
+        userId: user.id,
+        purpose: rawPurpose,
+        channel: 'wallet_pin',
+        phone: 'Wallet PIN',
+        expiresAt: Date.now() + OTP_TOKEN_TTL_MS,
+      });
+      return res.json({
+        ok: true,
+        channel: 'wallet_pin',
+        otpToken,
+        maskedTarget: '4–6 Digit Wallet PIN',
+        expiresInSeconds: Math.floor(OTP_TOKEN_TTL_MS / 1000),
+      });
+    }
+
+    if (!dash.walletBiometricEnabled || !dash.walletBiometricCredentialId || !dash.walletBiometricPublicKeySpki) {
+      return res.status(400).json({
+        error: 'Biometric Unlock is not enabled on this account yet. Use Wallet PIN or enable Fingerprint/Face ID in Wallet.',
+      });
+    }
+    const challengeCheck = consumeBiometricChallenge(user.id, 'unlock');
+    if (!challengeCheck.ok) {
+      return res.status(400).json({ error: challengeCheck.error });
+    }
+    const credentialId = typeof req.body?.credentialId === 'string' ? req.body.credentialId.trim() : '';
+    const clientDataBuf = fromBase64UrlStrict(req.body?.clientDataJSON, 8192);
+    const authDataBuf = fromBase64UrlStrict(req.body?.authenticatorData, 4096);
+    const signatureBuf = fromBase64UrlStrict(req.body?.signature, 1024);
+
+    if (
+      !credentialId ||
+      !timingSafeStringEqual(credentialId, dash.walletBiometricCredentialId) ||
+      !clientDataBuf ||
+      !authDataBuf ||
+      !signatureBuf
+    ) {
+      const failState = recordWalletPinFailure(user.id);
+      return res.status(403).json({
+        error: 'Biometric verification failed. Try again or enter your Wallet PIN.',
+        retryAfterSec: failState.retryAfterSec,
+      });
+    }
+
+    let clientData: { type?: string; challenge?: string; origin?: string };
+    try {
+      clientData = JSON.parse(clientDataBuf.toString('utf8')) as {
+        type?: string;
+        challenge?: string;
+        origin?: string;
+      };
+    } catch {
+      const failState = recordWalletPinFailure(user.id);
+      return res.status(403).json({
+        error: 'Malformed biometric assertion payload.',
+        retryAfterSec: failState.retryAfterSec,
+      });
+    }
+
+    const originCheck = verifyWebAuthnOrigin(clientData.origin, req);
+    if (
+      clientData.type !== 'webauthn.get' ||
+      typeof clientData.challenge !== 'string' ||
+      !timingSafeStringEqual(clientData.challenge, challengeCheck.challenge) ||
+      !originCheck.ok ||
+      !verifyWebAuthnAuthenticatorData(authDataBuf, originCheck.hostname)
+    ) {
+      const failState = recordWalletPinFailure(user.id);
+      return res.status(403).json({
+        error: 'Biometric verification could not be confirmed on this device.',
+        retryAfterSec: failState.retryAfterSec,
+      });
+    }
+
+    let signatureValid = false;
+    try {
+      const spkiBuf = fromBase64UrlStrict(dash.walletBiometricPublicKeySpki, 2048);
+      if (spkiBuf) {
+        const publicKey = crypto.createPublicKey({ key: spkiBuf, format: 'der', type: 'spki' });
+        const clientDataHash = crypto.createHash('sha256').update(clientDataBuf).digest();
+        const signedPayload = Buffer.concat([authDataBuf, clientDataHash]);
+        signatureValid = crypto.verify('sha256', signedPayload, publicKey, signatureBuf);
+      }
+    } catch {
+      signatureValid = false;
+    }
+
+    if (!signatureValid) {
+      const failState = recordWalletPinFailure(user.id);
+      return res.status(403).json({
+        error:
+          failState.retryAfterSec > 0
+            ? `Too many failed attempts. Locked for ${failState.retryAfterSec}s.`
+            : 'Biometric signature check failed. Use your Wallet PIN instead.',
+        retryAfterSec: failState.retryAfterSec,
+      });
+    }
+
+    clearWalletPinFailures(user.id);
+    const otpToken = `otp_${crypto.randomBytes(24).toString('hex')}`;
+    verifiedOtpTokens.set(otpToken, {
+      userId: user.id,
+      purpose: rawPurpose,
+      channel: 'biometric',
+      phone: dash.walletBiometricDeviceLabel || 'Device Biometrics',
+      expiresAt: Date.now() + OTP_TOKEN_TTL_MS,
+    });
+    return res.json({
+      ok: true,
+      channel: 'biometric',
+      otpToken,
+      maskedTarget: dash.walletBiometricDeviceLabel || 'Fingerprint / Face ID',
+      expiresInSeconds: Math.floor(OTP_TOKEN_TTL_MS / 1000),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Wallet PIN / Biometric verification failed.',
+    });
+  }
 });
 
 startServer();

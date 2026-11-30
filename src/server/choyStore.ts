@@ -387,6 +387,11 @@ export interface StoredChoyProgramsConfig {
   };
   promos: ChoyPromoItem[];
   featureToggles: ChoyFeatureToggles;
+  otpSettings?: {
+    semaphoreRequired: boolean;
+    allowEmailOtpFallback: boolean;
+    allowPinBiometricFallback: boolean;
+  };
   updatedAt: string;
 }
 
@@ -1081,6 +1086,11 @@ export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
     swertresLive: true,
     nbaHub: true,
   },
+  otpSettings: {
+    semaphoreRequired: true,
+    allowEmailOtpFallback: true,
+    allowPinBiometricFallback: true,
+  },
   updatedAt: new Date(0).toISOString(),
 };
 
@@ -1156,6 +1166,7 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
   const rawPro = (input.choyPro && typeof input.choyPro === 'object' ? input.choyPro : {}) as Partial<StoredChoyProgramsConfig['choyPro']>;
   const rawWallet = (input.choyWallet && typeof input.choyWallet === 'object' ? input.choyWallet : {}) as Partial<StoredChoyProgramsConfig['choyWallet']>;
   const rawToggles = (input.featureToggles && typeof input.featureToggles === 'object' ? input.featureToggles : {}) as Partial<ChoyFeatureToggles>;
+  const rawOtp = (input.otpSettings && typeof input.otpSettings === 'object' ? input.otpSettings : {}) as Partial<NonNullable<StoredChoyProgramsConfig['otpSettings']>>;
 
   const perksList = Array.isArray(rawPro.perks)
     ? rawPro.perks
@@ -1287,6 +1298,11 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
       games: rawToggles.games !== false,
       swertresLive: rawToggles.swertresLive !== false,
       nbaHub: rawToggles.nbaHub !== false,
+    },
+    otpSettings: {
+      semaphoreRequired: rawOtp.semaphoreRequired !== false,
+      allowEmailOtpFallback: rawOtp.allowEmailOtpFallback !== false,
+      allowPinBiometricFallback: rawOtp.allowPinBiometricFallback !== false,
     },
     updatedAt: typeof input.updatedAt === 'string' ? input.updatedAt : new Date().toISOString(),
   };
@@ -4195,6 +4211,10 @@ export class ChoyStore {
       ...next,
       choyPro: { ...current.choyPro, ...(next.choyPro || {}) },
       choyWallet: { ...current.choyWallet, ...(next.choyWallet || {}) },
+      otpSettings: {
+        ...(current.otpSettings || DEFAULT_CHOY_PROGRAMS_CONFIG.otpSettings!),
+        ...(next.otpSettings || {}),
+      },
       promos: Array.isArray(next.promos) ? next.promos : current.promos,
       updatedAt: new Date().toISOString(),
     });

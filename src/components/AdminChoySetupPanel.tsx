@@ -106,6 +106,11 @@ export interface ChoyProgramsConfig {
   };
   promos: ChoyPromoItem[];
   featureToggles?: ChoyFeatureToggles;
+  otpSettings?: {
+    semaphoreRequired: boolean;
+    allowEmailOtpFallback: boolean;
+    allowPinBiometricFallback: boolean;
+  };
   updatedAt: string;
 }
 
@@ -139,6 +144,11 @@ export const DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG: ChoyProgramsConfig = {
   },
   promos: [],
   featureToggles: { ...DEFAULT_FEATURE_TOGGLES },
+  otpSettings: {
+    semaphoreRequired: true,
+    allowEmailOtpFallback: true,
+    allowPinBiometricFallback: true,
+  },
   updatedAt: '',
 };
 
@@ -338,6 +348,10 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
         ...DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.choyWallet,
         ...(config?.choyWallet || {}),
       },
+      otpSettings: {
+        ...DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.otpSettings!,
+        ...(config?.otpSettings || {}),
+      },
     });
     setPerksText((config?.choyPro?.perks || DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.choyPro.perks).join('\n'));
   }, [config]);
@@ -454,6 +468,32 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
       enabled
         ? 'All features are now ENABLED for users.'
         : 'All features set to DISABLED (Coming Soon) for users.'
+    );
+  };
+
+  const currentOtpSettings = {
+    semaphoreRequired: draft.otpSettings?.semaphoreRequired !== false,
+    allowEmailOtpFallback: draft.otpSettings?.allowEmailOtpFallback !== false,
+    allowPinBiometricFallback: draft.otpSettings?.allowPinBiometricFallback !== false,
+  };
+
+  const handleToggleOtpSetting = async (
+    key: 'semaphoreRequired' | 'allowEmailOtpFallback' | 'allowPinBiometricFallback',
+    label: string
+  ) => {
+    const nextValue = !currentOtpSettings[key];
+    const nextOtp = {
+      ...currentOtpSettings,
+      [key]: nextValue,
+    };
+    const nextConfig: ChoyProgramsConfig = {
+      ...draft,
+      otpSettings: nextOtp,
+    };
+    setDraft(nextConfig);
+    await persistConfig(
+      nextConfig,
+      `${label} is now ${nextValue ? 'ENABLED' : 'DISABLED'}.`
     );
   };
 
@@ -876,6 +916,77 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                 </div>
               );
             })}
+          </div>
+
+          <div className="pt-4 border-t border-emerald-200 dark:border-emerald-800 space-y-3">
+            <div>
+              <h4 className="text-xs sm:text-sm font-black text-emerald-950 dark:text-white flex items-center gap-2">
+                <Power className="w-4 h-4 text-amber-500" />
+                <span>Payment &amp; Subscription Verification Controls (Semaphore OTP ON/OFF &amp; Backups)</span>
+              </h4>
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                Turn Semaphore SMS OTP <strong>OFF</strong> anytime if SMS credits are low or unavailable, or keep Email 6-Digit OTP and Wallet PIN / Biometric (Fingerprint / Face ID) fallbacks enabled so users never get stuck.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {[
+                {
+                  key: 'semaphoreRequired' as const,
+                  label: 'Semaphore SMS OTP Required',
+                  desc: 'Require OTP verification before Wallet subscriptions, withdrawals & terminal orders (turn OFF to bypass when SMS is down).',
+                },
+                {
+                  key: 'allowEmailOtpFallback' as const,
+                  label: 'Email 6-Digit OTP Backup',
+                  desc: 'Allow users to verify using a 6-digit code sent to their email if Semaphore SMS fails.',
+                },
+                {
+                  key: 'allowPinBiometricFallback' as const,
+                  label: 'Wallet PIN & Biometric Fallback',
+                  desc: 'Allow instant verification using 4–6 digit Wallet PIN or Device Fingerprint / Face ID.',
+                },
+              ].map((ctrl) => {
+                const isOn = currentOtpSettings[ctrl.key];
+                return (
+                  <div
+                    key={ctrl.key}
+                    className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                      isOn
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800/70'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black text-emerald-950 dark:text-white">{ctrl.label}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase ${
+                            isOn ? 'bg-emerald-600 text-white' : 'bg-slate-600 text-white'
+                          }`}
+                        >
+                          {isOn ? 'ON' : 'OFF'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-700 dark:text-emerald-300/90 mt-1 leading-snug">
+                        {ctrl.desc}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleToggleOtpSetting(ctrl.key, ctrl.label)}
+                      className={`w-full py-2 rounded-xl text-xs font-extrabold transition disabled:opacity-50 ${
+                        isOn
+                          ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
+                    >
+                      {isOn ? 'Turn OFF' : 'Turn ON'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}

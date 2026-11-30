@@ -746,6 +746,7 @@ export default function App() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (params.has('stripe_tx') || params.has('choy_pay') || params.has('wallet_qr')) return 'payment_terminal';
+      if (params.has('stripe_sub') || params.has('stripe_sub_cancelled')) return 'subscription';
       const saved = readPersistedNavState();
       if (typeof saved.activeTab === 'string' && VALID_PERSISTED_TABS.has(saved.activeTab)) {
         return saved.activeTab as 'feed';
@@ -6234,6 +6235,74 @@ export default function App() {
     },
     [currentUser, isUserDashboardBusy, apiFetch]
   );
+
+  // Direct Stripe Subscription Checkout return verifier
+  const handledStripeSubReturnRef = useRef(false);
+  useEffect(() => {
+    if (handledStripeSubReturnRef.current || !currentUser?.id || !authToken || typeof window === 'undefined') {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const subTxId = params.get('stripe_sub');
+    const sessionId = params.get('stripe_session_id');
+    const cancelled = params.get('stripe_sub_cancelled');
+    if (!subTxId && cancelled !== '1') return;
+
+    handledStripeSubReturnRef.current = true;
+    params.delete('stripe_sub');
+    params.delete('stripe_session_id');
+    params.delete('stripe_sub_cancelled');
+    const nextQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+    setActiveTab('subscription');
+
+    if (cancelled === '1') {
+      setUserDashboardNotice('Stripe subscription checkout was cancelled. You can retry anytime.');
+      return;
+    }
+
+    if (!sessionId) return;
+    let active = true;
+    (async () => {
+      setIsUserDashboardBusy(true);
+      setUserDashboardError('');
+      try {
+        const res = (await apiFetch('/api/choy/subscription/verify-stripe', {
+          method: 'POST',
+          body: JSON.stringify({ subTxId, sessionId }),
+        })) as { paid?: boolean; paymentStatus?: string; userDashboard?: UserDashboardData };
+        if (!active) return;
+        if (res.userDashboard) {
+          setUserDashboardData(res.userDashboard);
+          setUserDashboardMeta((prev) => ({
+            ...prev,
+            [currentUser.id]: {
+              publicShowName: res.userDashboard!.publicShowName,
+              choyProActive: res.userDashboard!.choyProActive,
+              subscriptionPlan: res.userDashboard!.subscriptionPlan,
+              subscriptionStatus: res.userDashboard!.subscriptionStatus,
+            },
+          }));
+        }
+        if (res.paid) {
+          setUserDashboardNotice('Stripe subscription payment confirmed and plan activated!');
+          setTimeout(() => setUserDashboardNotice(''), 4500);
+        } else {
+          setUserDashboardError(`Stripe payment status: ${res.paymentStatus || 'pending'}. Please check again shortly.`);
+        }
+      } catch (err) {
+        if (!active) return;
+        setUserDashboardError(err instanceof Error ? err.message : 'Failed to verify Stripe subscription payment.');
+      } finally {
+        if (active) setIsUserDashboardBusy(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id, authToken, apiFetch]);
 
   // 30-Minute Usage Auto 5-Star Rating Prompt + My Rating Loader
   useEffect(() => {

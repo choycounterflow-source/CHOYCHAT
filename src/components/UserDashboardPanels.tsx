@@ -453,6 +453,42 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
     []
   );
 
+  const [stripeSubPlanBusy, setStripeSubPlanBusy] = useState<string | null>(null);
+  const [stripeSubError, setStripeSubError] = useState<string | null>(null);
+
+  const handleStartStripeSubscriptionCheckout = useCallback(
+    async (planId: string, promoCode?: string) => {
+      setStripeSubError(null);
+      setStripeSubPlanBusy(planId);
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const res = await fetch('/api/choy/subscription/stripe-checkout', {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({
+            plan: planId,
+            promoCode: promoCode?.trim() || undefined,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { checkoutUrl?: string; error?: string };
+        if (!res.ok || !data.checkoutUrl) {
+          throw new Error(data.error || 'Could not start Stripe Subscription Checkout.');
+        }
+        window.location.assign(data.checkoutUrl);
+      } catch (err: unknown) {
+        setStripeSubError(err instanceof Error ? err.message : 'Stripe Checkout failed.');
+      } finally {
+        setStripeSubPlanBusy(null);
+      }
+    },
+    [authToken]
+  );
+
   const [trialPlan, setTrialPlan] = useState<'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter'>('choy_pro_monthly');
   const [trialPayMethod, setTrialPayMethod] = useState<'stripe_card' | 'gcash'>('stripe_card');
   const [trialCardHolder, setTrialCardHolder] = useState(currentUser.name);
@@ -1710,7 +1746,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             purpose="withdrawal"
             authToken={authToken}
             defaultPhone={withdrawAccountNumber || currentUser.phone || ''}
-            label="Semaphore SMS OTP (Required for Cash-Out Withdrawal)"
+            label="Verification (SMS OTP, Email OTP, or Wallet PIN / Face ID)"
             resetTrigger={withdrawOtpReset}
             onStatusChange={handleWithdrawOtpStatus}
           />
@@ -2276,10 +2312,15 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                 purpose="subscription"
                 authToken={authToken}
                 defaultPhone={currentUser.phone || ''}
-                label="Semaphore SMS OTP (Required for Choy Pro Upgrade)"
+                label="Verification (SMS OTP, Email OTP, or Wallet PIN / Face ID)"
                 resetTrigger={subOtpReset}
                 onStatusChange={handleSubOtpStatus}
               />
+              {stripeSubError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700 text-xs font-bold text-rose-700 dark:text-rose-200">
+                  {stripeSubError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -2322,6 +2363,19 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                   <span>Activate via Choy Wallet ({proCfg.monthlyChoy} CHOY)</span>
                 </button>
               </div>
+              <button
+                type="button"
+                disabled={isBusy || stripeSubPlanBusy !== null || (!proCfg.enabled && currentUser.role !== 'admin')}
+                onClick={() => void handleStartStripeSubscriptionCheckout('choy_pro_monthly', promoCodeInput)}
+                className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black inline-flex items-center justify-center gap-2 shadow transition disabled:opacity-50"
+              >
+                {stripeSubPlanBusy === 'choy_pro_monthly' ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CreditCard className="w-4 h-4" />
+                )}
+                <span>Pay Direct with Stripe Card (₱{proCfg.monthlyPhp} • No SMS OTP Needed)</span>
+              </button>
             </div>
           ) : (
             <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2">
@@ -2546,7 +2600,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             purpose="subscription"
             authToken={authToken}
             defaultPhone={trialGcashNum || currentUser.phone || ''}
-            label="Semaphore SMS OTP (Required for Subscriptions & Paid Plans)"
+            label="Verification (SMS OTP, Email OTP, or Wallet PIN / Face ID)"
             resetTrigger={subOtpReset}
             onStatusChange={handleSubOtpStatus}
           />
@@ -2664,48 +2718,63 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                     {isCurrent ? 'Active Free Plan' : 'Switch to Free'}
                   </button>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin') || (subOtpRequired && !subOtpToken)}
+                        onClick={async () => {
+                          const ok = await onDashboardAction({
+                            action: 'update_subscription',
+                            plan: p.id,
+                            paymentMethod: 'wallet',
+                            subAction: 'subscribe',
+                            promoCode: promoCodeInput.trim() || undefined,
+                            otpToken: subOtpToken || undefined,
+                          });
+                          if (ok) {
+                            setSubOtpToken(null);
+                            setSubOtpReset((n) => n + 1);
+                          }
+                        }}
+                        className="py-2 px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
+                      >
+                        Pay Wallet ({p.priceLabel.split(' ')[0]})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin') || (subOtpRequired && !subOtpToken)}
+                        onClick={async () => {
+                          const ok = await onDashboardAction({
+                            action: 'update_subscription',
+                            plan: p.id,
+                            paymentMethod: 'choy_wallet',
+                            subAction: 'subscribe',
+                            promoCode: promoCodeInput.trim() || undefined,
+                            otpToken: subOtpToken || undefined,
+                          });
+                          if (ok) {
+                            setSubOtpToken(null);
+                            setSubOtpReset((n) => n + 1);
+                          }
+                        }}
+                        className="py-2 px-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
+                      >
+                        Pay {p.choyLabel}
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin') || (subOtpRequired && !subOtpToken)}
-                      onClick={async () => {
-                        const ok = await onDashboardAction({
-                          action: 'update_subscription',
-                          plan: p.id,
-                          paymentMethod: 'wallet',
-                          subAction: 'subscribe',
-                          promoCode: promoCodeInput.trim() || undefined,
-                          otpToken: subOtpToken || undefined,
-                        });
-                        if (ok) {
-                          setSubOtpToken(null);
-                          setSubOtpReset((n) => n + 1);
-                        }
-                      }}
-                      className="py-2 px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
+                      disabled={isBusy || stripeSubPlanBusy !== null || (!proCfg.enabled && currentUser.role !== 'admin')}
+                      onClick={() => void handleStartStripeSubscriptionCheckout(p.id, promoCodeInput)}
+                      className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
                     >
-                      Pay Wallet ({p.priceLabel.split(' ')[0]})
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin') || (subOtpRequired && !subOtpToken)}
-                      onClick={async () => {
-                        const ok = await onDashboardAction({
-                          action: 'update_subscription',
-                          plan: p.id,
-                          paymentMethod: 'choy_wallet',
-                          subAction: 'subscribe',
-                          promoCode: promoCodeInput.trim() || undefined,
-                          otpToken: subOtpToken || undefined,
-                        });
-                        if (ok) {
-                          setSubOtpToken(null);
-                          setSubOtpReset((n) => n + 1);
-                        }
-                      }}
-                      className="py-2 px-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
-                    >
-                      Pay {p.choyLabel}
+                      {stripeSubPlanBusy === p.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CreditCard className="w-3.5 h-3.5" />
+                      )}
+                      <span>Pay Direct with Stripe Card (No SMS OTP)</span>
                     </button>
                   </div>
                 )}
@@ -2713,6 +2782,11 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             );
           })}
         </div>
+        {stripeSubError && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700 text-xs font-bold text-rose-700 dark:text-rose-200">
+            {stripeSubError}
+          </div>
+        )}
       </div>
     );
   }

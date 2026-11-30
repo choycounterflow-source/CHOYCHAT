@@ -1707,7 +1707,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
                     purpose="payment"
                     authToken={authToken}
                     defaultPhone={customerContact || currentUser.phone || ''}
-                    label="Semaphore SMS OTP (Payment Verification)"
+                    label="Verification (SMS OTP, Email OTP, or Wallet PIN / Face ID)"
                     resetTrigger={paymentOtpReset}
                     onStatusChange={({ configured, verifiedToken }) => {
                       setPaymentOtpRequired(configured);
