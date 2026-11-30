@@ -141,9 +141,9 @@ const PURPOSE_META: Record<
   { label: string; short: string; desc: string; icon: React.ComponentType<{ className?: string }> }
 > = {
   wallet_topup: {
-    label: 'Cash Wallet Top-Up',
-    short: 'Wallet Top-Up',
-    desc: 'Credits your ₱ Cash Wallet once verified',
+    label: 'Choy Wallet Top-Up',
+    short: 'Choy Wallet Top-Up',
+    desc: 'Credits your ₱ Choy Wallet once verified',
     icon: Wallet,
   },
   choy_coins: {
@@ -852,7 +852,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
         nextStatus === 'approved'
           ? `Approved ${updated.referenceCode}${
               updated.purpose === 'wallet_topup'
-                ? ` — credited ${formatPhp(updated.amountPhp)} to ${updated.userName}'s Cash Wallet.`
+                ? ` — credited ${formatPhp(updated.amountPhp)} to ${updated.userName}'s Choy Wallet.`
                 : updated.purpose === 'choy_coins'
                 ? ` — credited ${updated.choyCoinsPreview.toLocaleString()} CHOY Coins to ${updated.userName}.`
                 : '.'
@@ -1093,7 +1093,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
                 </span>
               </div>
               <p className="text-xs text-emerald-100/80 mt-0.5">
-                Online Payment Terminal • Cash Wallet: <strong className="font-mono">{formatPhp(dashboard.walletBalance)}</strong> • CHOY Wallet:{' '}
+                Online Payment Terminal • Choy Wallet: <strong className="font-mono">{formatPhp(dashboard.walletBalance)}</strong> • Choy Coins:{' '}
                 <strong className="font-mono">{Number(dashboard.choyWalletBalance || 0).toLocaleString()} CHOY</strong>
               </p>
             </div>
@@ -2045,7 +2045,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
                     Pending Online Payments Queue ({pendingTransactions.length})
                   </h3>
                   <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                    Approving a Cash Wallet Top-Up or CHOY Coins payment automatically credits the member&apos;s balance once.
+                    Approving a Choy Wallet Top-Up or Choy Coins payment automatically credits the member&apos;s balance once.
                   </p>
                 </div>
               </div>

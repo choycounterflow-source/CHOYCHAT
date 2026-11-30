@@ -1193,7 +1193,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
     if (walletLockEnabled && !isWalletUnlocked) {
       return (
         <WalletPinLockGate
-          walletLabel="Wallet"
+          walletLabel="Choy Wallet"
           userName={currentUser.name}
           hasWalletPin={Boolean(dashboard.hasWalletPin)}
           hasWalletBiometric={Boolean(dashboard.hasWalletBiometric)}
@@ -1216,8 +1216,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
     return (
       <div className="max-w-4xl mx-auto space-y-4">
         {renderSectionBackBar(
-          'Wallet',
-          'Manage your Cash Wallet balance, cash-in/cash-out, and send money to members',
+          'Choy Wallet',
+          'Manage your Choy Wallet (PHP) balance, cash-in/cash-out, and send money to members',
           <Wallet className="w-5 h-5" />
         )}
         {renderFeedbackBanner()}
@@ -1237,7 +1237,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                 {walletBiometricActive
                   ? `Unlock with ${dashboard.walletBiometricDeviceLabel || 'Fingerprint / Face ID'} or your Wallet PIN.`
                   : walletLockEnabled
-                  ? 'PIN required whenever opening Wallet or Choy Wallet.'
+                  ? 'PIN required whenever opening Choy Wallet or Choy Coins.'
                   : 'Re-enable PIN Lock anytime to protect wallet access.'}
               </div>
             </div>
@@ -1450,7 +1450,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         <div className="bg-gradient-to-br from-[#0F2454] via-[#1D4ED8] to-[#0EA5E9] text-white rounded-2xl p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="text-[11px] font-bold uppercase tracking-wider text-sky-100">
-              Available Wallet Balance
+              Available Choy Wallet Balance
             </div>
             <div className="text-3xl font-black font-mono tabular-nums mt-1">
               ₱{dashboard.walletBalance.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -1465,7 +1465,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 shrink-0 shadow transition"
           >
             <Coins className="w-4 h-4" />
-            <span>Open Choy Wallet ({dashboard.choyWalletBalance} CHOY)</span>
+            <span>Open Choy Coins ({dashboard.choyWalletBalance} CHOY)</span>
           </button>
         </div>
 
@@ -1528,7 +1528,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
           {/* Send Money to Member */}
           <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/60 rounded-2xl p-4 space-y-3 shadow-xs">
             <h3 className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-white">
-              Send Wallet to Member
+              Send Choy Wallet to Member
             </h3>
             <select
               value={transferRecipientId}
@@ -1873,7 +1873,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
     if (walletLockEnabled && !isWalletUnlocked) {
       return (
         <WalletPinLockGate
-          walletLabel="Choy Wallet"
+          walletLabel="Choy Coins"
           userName={currentUser.name}
           hasWalletPin={Boolean(dashboard.hasWalletPin)}
           hasWalletBiometric={Boolean(dashboard.hasWalletBiometric)}
@@ -1897,8 +1897,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
     return (
       <div className="max-w-4xl mx-auto space-y-4">
         {renderSectionBackBar(
-          'Choy Wallet',
-          'Top up or convert Wallet funds to CHOY Coins for store purchases and tipping',
+          'Choy Coins',
+          'Top up or convert Choy Wallet funds to Choy Coins for store purchases, rewards, and tipping',
           <Coins className="w-5 h-5" />
         )}
         {renderFeedbackBanner()}
@@ -1931,7 +1931,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         <div className="bg-gradient-to-br from-amber-400 via-amber-500 to-orange-500 text-slate-950 rounded-2xl p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="text-[11px] font-black uppercase tracking-wider opacity-80">
-              Choy Wallet Balance
+              Choy Coins Balance
             </div>
             <div className="text-3xl font-black font-mono tabular-nums mt-1">
               {dashboard.choyWalletBalance.toLocaleString()} <span className="text-base">CHOY</span>
@@ -1947,7 +1947,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               className="px-4 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-900 text-amber-300 text-xs font-black inline-flex items-center gap-1.5 shadow shrink-0 transition"
             >
               <Settings2 className="w-4 h-4" />
-              <span>Admin Set Up Choy Wallet</span>
+              <span>Admin Set Up Choy Coins</span>
             </button>
           )}
         </div>
@@ -1995,11 +1995,11 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             <h3 className="text-sm font-black text-slate-950 dark:text-white flex items-center gap-2">
               <Award className="w-4 h-4 text-amber-500" />
               <span>
-                Choy Wallet Redemption Catalog (₱1.00 = {walletCfg.conversionRate} CHOY · {walletCfg.conversionRate} CHOY = ₱1.00)
+                Choy Coins Redemption Catalog (₱1.00 = {walletCfg.conversionRate} CHOY · {walletCfg.conversionRate} CHOY = ₱1.00)
               </span>
             </h3>
             <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 font-mono">
-              Wallet Value ≈ ₱{(dashboard.choyWalletBalance / (walletCfg.conversionRate || 10)).toFixed(2)}
+              Choy Wallet Value ≈ ₱{(dashboard.choyWalletBalance / (walletCfg.conversionRate || 10)).toFixed(2)}
             </span>
           </div>
           <div className="overflow-x-auto">
@@ -2013,12 +2013,12 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {[
-                  { id: 'voucher_50', title: '₱50 GCash / Wallet Reload Voucher', cost: Math.round(50 * (walletCfg.conversionRate || 10)) },
+                  { id: 'voucher_50', title: '₱50 GCash / Choy Wallet Reload Voucher', cost: Math.round(50 * (walletCfg.conversionRate || 10)) },
                   { id: 'voucher_100', title: '₱100 Shopping Store Voucher', cost: Math.round(100 * (walletCfg.conversionRate || 10)) },
                   { id: 'pass_starter', title: 'Starter Plan Pass (30 Days)', cost: programsCfg.choyPro.starterChoy ?? 990 },
                   { id: 'pass_pro', title: 'Pro Plan Pass (30 Days)', cost: programsCfg.choyPro.monthlyChoy },
                   { id: 'pass_enterprise', title: 'Enterprise VIP Pass (30 Days)', cost: programsCfg.choyPro.vipChoy },
-                  { id: 'voucher_500', title: '₱500 Cash Wallet Bonus Voucher', cost: Math.round(500 * (walletCfg.conversionRate || 10)) },
+                  { id: 'voucher_500', title: '₱500 Choy Wallet Bonus Voucher', cost: Math.round(500 * (walletCfg.conversionRate || 10)) },
                 ].map((item) => (
                   <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                     <td className="p-3 font-bold text-slate-950 dark:text-white">{item.title}</td>
@@ -2049,13 +2049,13 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {/* Convert Cash Wallet -> CHOY */}
+          {/* Convert Choy Wallet -> Choy Coins */}
           <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/60 rounded-2xl p-4 space-y-3 shadow-xs">
             <h3 className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-white">
-              Convert Wallet → CHOY (₱1 = {walletCfg.conversionRate} CHOY)
+              Convert Choy Wallet → Choy Coins (₱1 = {walletCfg.conversionRate} CHOY)
             </h3>
             <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-              Available Wallet: ₱{dashboard.walletBalance.toFixed(2)} · Limits: ₱{walletCfg.minConvertPhp}–₱{walletCfg.maxConvertPhp.toLocaleString()}
+              Available Choy Wallet: ₱{dashboard.walletBalance.toFixed(2)} · Limits: ₱{walletCfg.minConvertPhp}–₱{walletCfg.maxConvertPhp.toLocaleString()}
             </p>
             <input
               type="number"
@@ -2083,17 +2083,17 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               className="w-full py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>{walletCfg.allowConvert ? 'Convert to CHOY Coins' : 'Conversion Paused by Admin'}</span>
+              <span>{walletCfg.allowConvert ? 'Convert to Choy Coins' : 'Conversion Paused by Admin'}</span>
             </button>
           </div>
 
-          {/* Redeem CHOY -> Cash Wallet */}
+          {/* Redeem Choy Coins -> Choy Wallet */}
           <div className="bg-white dark:bg-emerald-900/60 border border-amber-300 dark:border-amber-700/70 rounded-2xl p-4 space-y-3 shadow-xs">
             <h3 className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-white">
-              Redeem CHOY → Wallet ({walletCfg.conversionRate} CHOY = ₱1)
+              Redeem Choy Coins → Choy Wallet ({walletCfg.conversionRate} CHOY = ₱1)
             </h3>
             <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-              Available CHOY: {dashboard.choyWalletBalance.toLocaleString()} CHOY · Min {walletCfg.conversionRate} CHOY (₱1)
+              Available Choy Coins: {dashboard.choyWalletBalance.toLocaleString()} CHOY · Min {walletCfg.conversionRate} CHOY (₱1)
             </p>
             <input
               type="number"
@@ -2105,7 +2105,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-amber-300 dark:border-amber-700 text-xs font-mono text-emerald-950 dark:text-white focus:outline-none focus:border-amber-500"
             />
             <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
-              You receive: ₱{(Math.round((Math.max(0, Number(redeemChoyAmount) || 0) / (walletCfg.conversionRate || 10)) * 100) / 100).toFixed(2)} Wallet
+              You receive: ₱{(Math.round((Math.max(0, Number(redeemChoyAmount) || 0) / (walletCfg.conversionRate || 10)) * 100) / 100).toFixed(2)} Choy Wallet
             </div>
             <button
               type="button"
@@ -2121,7 +2121,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               className="w-full py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <ArrowDownLeft className="w-3.5 h-3.5" />
-              <span>{walletCfg.allowConvert ? 'Redeem Choy Wallet' : 'Redemption Paused by Admin'}</span>
+              <span>{walletCfg.allowConvert ? 'Redeem Choy Coins' : 'Redemption Paused by Admin'}</span>
             </button>
           </div>
 
@@ -2171,10 +2171,10 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
           </div>
         </div>
 
-        {/* Choy Wallet Ledger */}
+        {/* Choy Coins Ledger */}
         <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/60 rounded-2xl p-4 space-y-2.5 shadow-xs">
           <div className="text-xs font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-200">
-            Choy Wallet History ({choyTxs.length})
+            Choy Coins History ({choyTxs.length})
           </div>
           <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
             {choyTxs.map((tx) => (
@@ -2249,7 +2249,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">
                   {dashboard.choyProActive && dashboard.choyProActivatedAt
                     ? `Activated on ${new Date(dashboard.choyProActivatedAt).toLocaleDateString()}`
-                    : 'One-tap upgrade using your Wallet or Choy Wallet'}
+                    : 'One-tap upgrade using your Choy Wallet or Choy Coins'}
                 </p>
               </div>
             </div>
@@ -2340,7 +2340,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                   className="py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow transition disabled:opacity-50"
                 >
                   <Wallet className="w-4 h-4" />
-                  <span>Activate via Wallet (₱{proCfg.monthlyPhp})</span>
+                  <span>Activate via Choy Wallet (₱{proCfg.monthlyPhp})</span>
                 </button>
                 <button
                   type="button"
@@ -2360,7 +2360,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                   className="py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow transition disabled:opacity-50"
                 >
                   <Coins className="w-4 h-4" />
-                  <span>Activate via Choy Wallet ({proCfg.monthlyChoy} CHOY)</span>
+                  <span>Activate via Choy Coins ({proCfg.monthlyChoy} CHOY)</span>
                 </button>
               </div>
               <button
@@ -2493,24 +2493,14 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => void onDashboardAction({ action: 'update_subscription', subAction: 'toggle_renew' })}
-              className="px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950 text-xs font-bold text-emerald-900 dark:text-emerald-100"
-            >
-              Auto-Deduct: {dashboard.subscriptionAutoRenew ? 'ON' : 'OFF'}
-            </button>
+            <span className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-800 dark:text-emerald-200 text-xs font-black">
+              Auto-Deduct: Always ON
+            </span>
             {dashboard.subscriptionPlan !== 'free' &&
               (dashboard.subscriptionStatus === 'active' || dashboard.subscriptionStatus === 'trialing') && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void onDashboardAction({ action: 'update_subscription', subAction: 'cancel' })}
-                  className="px-3 py-1.5 rounded-xl bg-rose-100 dark:bg-rose-950 border border-rose-300 dark:border-rose-700 text-xs font-bold text-rose-700 dark:text-rose-200"
-                >
-                  Cancel Anytime (₱0)
-                </button>
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 italic">
+                  Cancel or manage in Google Account settings
+                </span>
               )}
           </div>
         </div>
@@ -2520,7 +2510,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-xs font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
-                30-Day Free Trial · Auto-Deduct After Trial
+                14-Day Free Trial · Auto-Deduct After Trial
               </div>
               <h4 className="text-sm font-black text-emerald-950 dark:text-white">
                 Due Today: ₱0.00 — Fill Stripe Card or GCash to Activate Free Tier
@@ -2607,7 +2597,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
             <p className="text-[11px] text-emerald-800 dark:text-emerald-200">
-              Due today is <strong>₱0.00</strong>. After 30 days, your chosen plan auto-deducts unless you cancel before trial ends.
+              Due today is <strong>₱0.00</strong>. After 14 days, your chosen plan auto-deducts unless you cancel in your Google Account settings before trial ends.
             </p>
             <button
               type="button"
@@ -2641,7 +2631,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               }}
               className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shrink-0 shadow transition disabled:opacity-50"
             >
-              Start 30-Day Free Trial (₱0 Today)
+              Start 14-Day Free Trial (₱0 Today)
             </button>
           </div>
         </div>
@@ -3298,8 +3288,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                     onChange={(e) => setBuyPaymentMethod(e.target.value as any)}
                     className="w-full p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-950 dark:text-white"
                   >
-                    <option value="wallet">Cash Wallet (Balance: ₱{dashboard.walletBalance.toFixed(2)})</option>
-                    <option value="choy_wallet">Choy Wallet (Balance: {dashboard.choyWalletBalance} CHOY)</option>
+                    <option value="wallet">Choy Wallet (Balance: ₱{dashboard.walletBalance.toFixed(2)})</option>
+                    <option value="choy_wallet">Choy Coins (Balance: {dashboard.choyWalletBalance} CHOY)</option>
                   </select>
                 </div>
 
@@ -3660,8 +3650,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                       onChange={(e) => setCartPaymentMethod(e.target.value as any)}
                       className="w-full p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-950 dark:text-white"
                     >
-                      <option value="wallet">Cash Wallet (Balance: ₱{dashboard.walletBalance.toFixed(2)})</option>
-                      <option value="choy_wallet">Choy Wallet (Balance: {dashboard.choyWalletBalance} CHOY)</option>
+                      <option value="wallet">Choy Wallet (Balance: ₱{dashboard.walletBalance.toFixed(2)})</option>
+                      <option value="choy_wallet">Choy Coins (Balance: {dashboard.choyWalletBalance} CHOY)</option>
                     </select>
                   </div>
 
@@ -3784,8 +3774,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         body: 'Keep direct messages, VIP Group, and custom group chats respectful. Harassment, hate speech, or spam is strictly prohibited.',
       },
       {
-        title: '3. Safe Wallet & Choy Wallet Transfers',
-        body: 'Double-check recipient names before sending Wallet funds or CHOY Coins. All completed transfers are logged for safety.',
+        title: '3. Safe Choy Wallet & Choy Coins Transfers',
+        body: 'Double-check recipient names before sending Choy Wallet funds or Choy Coins. All completed transfers are logged for safety.',
       },
       {
         title: '4. Clean Media & Newsfeed Posts',
@@ -3859,7 +3849,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               <span>1. Data, Profile &amp; Admin Copy Privacy</span>
             </div>
             <p className="text-emerald-800 dark:text-emerald-200">
-              Your Created Name, phone contact, Newsfeed posts, messages, Wallet &amp; Choy Wallet ledgers are synced securely for account continuity and community verification.
+              Your Created Name, phone contact, Newsfeed posts, messages, Choy Wallet &amp; Choy Coins ledgers are synced securely for account continuity and community verification.
             </p>
           </div>
 

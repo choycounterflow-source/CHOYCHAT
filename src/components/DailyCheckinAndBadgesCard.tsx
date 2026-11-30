@@ -27,19 +27,19 @@ interface DailyCheckinCardProps {
 }
 
 const LEVEL_PASS_REWARDS = [
-  { level: 1, reward: 50 },
-  { level: 2, reward: 100 },
-  { level: 3, reward: 150 },
-  { level: 4, reward: 200 },
-  { level: 5, reward: 250 },
-  { level: 6, reward: 300 },
-  { level: 7, reward: 400 },
-  { level: 8, reward: 500 },
-  { level: 9, reward: 700 },
-  { level: 10, reward: 900 },
-  { level: 11, reward: 1000 },
-  { level: 12, reward: 1500 },
-  { level: 13, reward: 20000 },
+  { level: 1, reward: 25 },
+  { level: 2, reward: 50 },
+  { level: 3, reward: 75 },
+  { level: 4, reward: 100 },
+  { level: 5, reward: 125 },
+  { level: 6, reward: 150 },
+  { level: 7, reward: 200 },
+  { level: 8, reward: 250 },
+  { level: 9, reward: 350 },
+  { level: 10, reward: 450 },
+  { level: 11, reward: 500 },
+  { level: 12, reward: 750 },
+  { level: 13, reward: 10000 },
 ];
 
 const DAILY_REWARDS = [
@@ -134,7 +134,7 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
         coins: 75,
       });
       if (ok) {
-        setNotice('Profile reward claimed! +75 Choy Coins added to your Choy Wallet.');
+        setNotice('Profile reward claimed! +75 Choy Coins added to your Choy Coins balance.');
       }
     } catch {
       setNotice('Could not claim profile reward.');
@@ -186,21 +186,49 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
     }
   };
 
-  // Calculate user level & XP
-  const totalWalletVolume = Math.max(10, dashboard.walletBalance + dashboard.choyWalletBalance * 10);
+  // Calculate user level & XP:
+  // Level 1: Cash 1:1 (100 cash = 100 XP -> Level 2), Coins 1:10 (1,000 coins = 100 XP)
+  // Level 2: Cash 1:2 (200 cash = 100 XP -> Level 3), Coins 1:20 (2,000 coins = 100 XP)
+  // Level L: Cash 1:L (100*L cash = 100 XP), Coins 1:(10*L) (1,000*L coins = 100 XP), counting from 0 each level
+  const txList = Array.isArray(dashboard.transactions) ? dashboard.transactions : [];
+  let cashReceivedFromTxs = 0;
+  let coinsReceivedFromTxs = 0;
+  for (const tx of txList) {
+    const amt = Number(tx.amount || 0);
+    if (amt <= 0) continue;
+    if (tx.walletType === 'wallet' && ['topup', 'transfer_in', 'reward', 'convert'].includes(tx.kind)) {
+      cashReceivedFromTxs += amt;
+    } else if (tx.walletType === 'choy_wallet' && ['topup', 'transfer_in', 'reward', 'convert'].includes(tx.kind)) {
+      coinsReceivedFromTxs += amt;
+    }
+  }
+  const effectiveCashReceived = Math.max(cashReceivedFromTxs, Number(dashboard.walletBalance || 0));
+  const effectiveCoinsReceived = Math.max(coinsReceivedFromTxs, Number(dashboard.choyWalletBalance || 0));
+  const totalCashEquivalent = effectiveCashReceived + effectiveCoinsReceived / 10;
+
   let calculatedLevel = 1;
-  if (totalWalletVolume >= 20000) calculatedLevel = 13;
-  else if (totalWalletVolume >= 10000) calculatedLevel = 12;
-  else if (totalWalletVolume >= 5000) calculatedLevel = 11;
-  else if (totalWalletVolume >= 2500) calculatedLevel = 10;
-  else if (totalWalletVolume >= 1500) calculatedLevel = 9;
-  else if (totalWalletVolume >= 1000) calculatedLevel = 8;
-  else if (totalWalletVolume >= 700) calculatedLevel = 7;
-  else if (totalWalletVolume >= 500) calculatedLevel = 6;
-  else if (totalWalletVolume >= 350) calculatedLevel = 5;
-  else if (totalWalletVolume >= 250) calculatedLevel = 4;
-  else if (totalWalletVolume >= 150) calculatedLevel = 3;
-  else if (totalWalletVolume >= 80) calculatedLevel = 2;
+  let remainingCashEquiv = totalCashEquivalent;
+  const maxLevel = 13;
+  while (calculatedLevel < maxLevel) {
+    const cashNeededToPass = calculatedLevel * 100;
+    if (remainingCashEquiv >= cashNeededToPass) {
+      remainingCashEquiv -= cashNeededToPass;
+      calculatedLevel += 1;
+    } else {
+      break;
+    }
+  }
+  const currentCashRatio = calculatedLevel; // 1 XP per L Cash
+  const currentCoinsRatio = calculatedLevel * 10; // 1 XP per 10*L Coins
+  const cashNeededForNextLevel = calculatedLevel * 100;
+  const coinsNeededForNextLevel = calculatedLevel * 1000;
+  const currentLevelXp =
+    calculatedLevel >= maxLevel
+      ? 100
+      : Math.min(100, Math.floor((remainingCashEquiv / cashNeededForNextLevel) * 100));
+  const cashRemainingToNext =
+    calculatedLevel >= maxLevel ? 0 : Math.max(0, Math.ceil((cashNeededForNextLevel - remainingCashEquiv) * 100) / 100);
+  const coinsRemainingToNext = Math.ceil(cashRemainingToNext * 10);
 
   const claimedPasses = Array.isArray(dashboard.claimedLevelPasses) ? dashboard.claimedLevelPasses : [];
 
@@ -422,17 +450,47 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
             </div>
           </div>
           <div className="text-right">
-            <div className="text-xs font-bold text-slate-500">Wallet Activity XP</div>
+            <div className="text-xs font-bold text-slate-500">Level {calculatedLevel} EXP (Resets 0 → 100)</div>
             <div className="text-base font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {Math.round(totalWalletVolume).toLocaleString()} XP (Lvl {calculatedLevel})
+              {currentLevelXp} / 100 XP (Lvl {calculatedLevel})
             </div>
+          </div>
+        </div>
+
+        {/* EXP Progress Bar & Conversion Ratios */}
+        <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-slate-700 dark:text-slate-300">
+              Rate at Level {calculatedLevel}:{' '}
+              <span className="font-mono text-emerald-600 dark:text-emerald-400">Cash 1:{currentCashRatio}</span> ·{' '}
+              <span className="font-mono text-amber-600 dark:text-amber-400">Coins 1:{currentCoinsRatio}</span>
+            </span>
+            <span className="font-mono text-[11px] font-bold text-slate-500 dark:text-slate-400">
+              {calculatedLevel >= maxLevel
+                ? 'MAX LEVEL REACHED'
+                : `Need ₱${cashRemainingToNext.toLocaleString()} Cash or ${coinsRemainingToNext.toLocaleString()} Coins for Level ${calculatedLevel + 1}`}
+            </span>
+          </div>
+          <div className="w-full h-3 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-emerald-500 via-teal-400 to-amber-400 rounded-full transition-all duration-500"
+              style={{ width: `${currentLevelXp}%` }}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+            <span>
+              Pass Level {calculatedLevel}: ₱{cashNeededForNextLevel.toLocaleString()} Cash or {coinsNeededForNextLevel.toLocaleString()} Choy Coins
+            </span>
+            <span>
+              Received: ₱{Math.round(effectiveCashReceived).toLocaleString()} Cash · {Math.round(effectiveCoinsReceived).toLocaleString()} Coins
+            </span>
           </div>
         </div>
 
         {/* Level Pass Rewards Grid */}
         <div className="space-y-3">
           <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
-            Level Pass Rewards &amp; Milestone Bonuses
+            Level Pass Rewards &amp; Milestone Bonuses (Adjusted 50% Rate)
           </h4>
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
             {LEVEL_PASS_REWARDS.map((item) => {

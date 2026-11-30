@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import messagesIconImg from './assets/images/sidebar_icon_messages_1795937255298.jpg';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Home,
@@ -107,7 +108,9 @@ import {
   BookmarkCheck,
   Lock,
   Star,
-  StickyNote
+  StickyNote,
+  Mail,
+  MailOpen
 } from 'lucide-react';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -282,6 +285,8 @@ interface Post {
   content: string;
   mediaUrl?: string;
   mediaType?: 'text' | 'image' | 'video';
+  musicUrl?: string;
+  musicTitle?: string;
   timestamp: string;
   category: 'feed' | 'myday' | 'video';
   newsfeed?: PostNewsfeed;
@@ -1016,6 +1021,9 @@ export default function App() {
   const [newPostText, setNewPostText] = useState('');
   const [newPostMedia, setNewPostMedia] = useState('');
   const [newPostMediaName, setNewPostMediaName] = useState('');
+  const [newPostMusicUrl, setNewPostMusicUrl] = useState('');
+  const [newPostMusicTitle, setNewPostMusicTitle] = useState('');
+  const [activeStoryModalPost, setActiveStoryModalPost] = useState<Post | null>(null);
   const [newPostType, setNewPostType] = useState<'text' | 'image' | 'video'>('text');
   const [newPostCategory, setNewPostCategory] = useState<'feed' | 'myday' | 'video'>('feed');
   const [feedCategoryFilter, setFeedCategoryFilter] = useState<'all' | 'image' | 'video' | 'music' | 'people'>(() => {
@@ -1128,6 +1136,38 @@ export default function App() {
       return {};
     }
   });
+  const [manuallyUnreadRooms, setManuallyUnreadRooms] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem('choychat_manual_unread_rooms_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [isChatHeaderMenuOpen, setIsChatHeaderMenuOpen] = useState(false);
+  const chatHeaderMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isChatHeaderMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (chatHeaderMenuRef.current && !chatHeaderMenuRef.current.contains(e.target as Node)) {
+        setIsChatHeaderMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsChatHeaderMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isChatHeaderMenuOpen]);
+
+  useEffect(() => {
+    setIsChatHeaderMenuOpen(false);
+  }, [activeChat]);
 
   const queuedMessagesForUi: Message[] = currentUser
     ? offlineQueue
@@ -1164,16 +1204,59 @@ export default function App() {
     setSeenRoomMap((prev) => {
       if (prev[room] === latest.id) return prev;
       const next = { ...prev, [room]: latest.id };
-      localStorage.setItem('choychat_seen_rooms_v1', JSON.stringify(next));
+      try {
+        localStorage.setItem('choychat_seen_rooms_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
       return next;
     });
   }, [getLatestMessageForRoom]);
 
+  const markRoomUnread = useCallback((room: string) => {
+    setManuallyUnreadRooms((prev) => {
+      if (prev[room]) return prev;
+      const next = { ...prev, [room]: true };
+      try {
+        localStorage.setItem('choychat_manual_unread_rooms_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    setSeenRoomMap((prev) => {
+      if (!(room in prev)) return prev;
+      const next = { ...prev };
+      delete next[room];
+      try {
+        localStorage.setItem('choychat_seen_rooms_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const markRoomRead = useCallback((room: string) => {
+    setManuallyUnreadRooms((prev) => {
+      if (!prev[room]) return prev;
+      const next = { ...prev };
+      delete next[room];
+      try {
+        localStorage.setItem('choychat_manual_unread_rooms_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    markRoomSeen(room);
+  }, [markRoomSeen]);
+
   useEffect(() => {
-    if (activeChat) {
+    if (activeChat && !manuallyUnreadRooms[activeChat]) {
       markRoomSeen(activeChat);
     }
-  }, [activeChat, markRoomSeen]);
+  }, [activeChat, manuallyUnreadRooms, markRoomSeen]);
 
   useEffect(() => {
     const clampToViewport = () => {
@@ -1513,6 +1596,7 @@ export default function App() {
   const [ledgerSearchQuery, setLedgerSearchQuery] = useState('');
   const [ledgerColorFilter, setLedgerColorFilter] = useState<'all' | 'blue' | 'red'>('all');
   const [isAddInventoryExpanded, setIsAddInventoryExpanded] = useState(false);
+  const [ledgerFormError, setLedgerFormError] = useState<string | null>(null);
 
   const [isChoyAIPopupOpen, setIsChoyAIPopupOpen] = useState(false);
   const [askChoyPos, setAskChoyPos] = useState<{ x: number; y: number } | null>(() => {
@@ -2218,9 +2302,9 @@ export default function App() {
     if (tab === 'saved') return 'Saved Posts';
     if (tab === 'user_created_name') return 'Created Name';
     if (tab === 'groupchat') return 'Groupchat';
-    if (tab === 'wallet') return 'Wallet';
+    if (tab === 'wallet') return 'Choy Wallet';
     if (tab === 'choy_pro') return 'Choy Pro';
-    if (tab === 'choy_wallet') return 'Choy Wallet';
+    if (tab === 'choy_wallet') return 'Choy Coins';
     if (tab === 'subscription') return 'Subscription';
     if (tab === 'rules') return 'Rules';
     if (tab === 'acknowledgment') return 'Acknowledgment';
@@ -2320,8 +2404,7 @@ export default function App() {
       return;
     }
     if (showStarRatingModal) {
-      setRatingDismissedForSession(true);
-      setShowStarRatingModal(false);
+      handleDismissRating();
       return;
     }
     if (isChoyAIPopupOpen) {
@@ -6348,9 +6431,11 @@ export default function App() {
       const elapsedMs = Date.now() - loginSessionStartRef.current;
       const mins = Math.max(0, Math.floor(elapsedMs / 60000));
       setSessionMinutesElapsed(mins);
+      const alreadyDismissed = currentUser?.id ? window.localStorage.getItem(`choychat_rating_dismissed_${currentUser.id}`) === 'true' : false;
       if (
         !myAppRating &&
         !ratingDismissedForSession &&
+        !alreadyDismissed &&
         elapsedMs >= 30 * 60 * 1000
       ) {
         setShowStarRatingModal(true);
@@ -6360,6 +6445,16 @@ export default function App() {
     const timerId = window.setInterval(checkThirtyMinutes, 30000);
     return () => window.clearInterval(timerId);
   }, [currentUser?.id, myAppRating, ratingDismissedForSession]);
+
+  const handleDismissRating = useCallback(() => {
+    setRatingDismissedForSession(true);
+    if (currentUser?.id) {
+      try {
+        window.localStorage.setItem(`choychat_rating_dismissed_${currentUser.id}`, 'true');
+      } catch {}
+    }
+    setShowStarRatingModal(false);
+  }, [currentUser?.id]);
 
   const handleSubmitAppRating = useCallback(
     async (rating: number, comment: string) => {
@@ -6373,9 +6468,14 @@ export default function App() {
         comment: res?.myRating?.comment ?? comment,
       });
       setRatingDismissedForSession(true);
+      if (currentUser?.id) {
+        try {
+          window.localStorage.setItem(`choychat_rating_dismissed_${currentUser.id}`, 'true');
+        } catch {}
+      }
       showNotice(`Thank you for your ${rating}-star rating!`);
     },
-    [apiFetch]
+    [apiFetch, currentUser?.id]
   );
 
   const handleSaveProfileNote = useCallback(
@@ -6387,7 +6487,7 @@ export default function App() {
       if (res?.profileNotes) {
         setProfileNotes(res.profileNotes);
       }
-      showNotice('Profile icon note posted! Expires automatically in 24 hours.');
+      showNotice('Profile note saved.');
     },
     [apiFetch]
   );
@@ -6399,7 +6499,7 @@ export default function App() {
     if (res?.profileNotes) {
       setProfileNotes(res.profileNotes);
     }
-    showNotice('Profile icon note cleared.');
+    showNotice('Profile note cleared.');
   }, [apiFetch]);
 
   const handleWalletPinAction = useCallback(
@@ -6767,7 +6867,7 @@ export default function App() {
 
   const handleCreatePost = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPostText.trim() && !newPostMedia.trim()) return;
+    if (!newPostText.trim() && !newPostMedia.trim() && !newPostMusicUrl.trim()) return;
     try {
       await apiFetch('/api/choy/posts', {
         method: 'POST',
@@ -6775,6 +6875,8 @@ export default function App() {
           content: newPostText.trim(),
           mediaUrl: newPostMedia.trim() || undefined,
           mediaType: newPostMedia.trim() ? newPostType : 'text',
+          musicUrl: newPostMusicUrl.trim() || undefined,
+          musicTitle: newPostMusicTitle.trim() || undefined,
           category: newPostCategory,
           ...(isAdmin ? { newsfeed: newPostNewsfeed } : {}),
         }),
@@ -6782,6 +6884,8 @@ export default function App() {
       setNewPostText('');
       setNewPostMedia('');
       setNewPostMediaName('');
+      setNewPostMusicUrl('');
+      setNewPostMusicTitle('');
       setNewPostType('text');
       await fetchSyncedState();
     } catch (err) {
@@ -7638,7 +7742,23 @@ export default function App() {
 
   const handleAddLedgerRow = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !newLedgerName.trim()) return;
+    if (!isAdmin) return;
+    setLedgerFormError(null);
+    if (!newLedgerName.trim()) {
+      setLedgerFormError('Member or account name cannot be empty.');
+      return;
+    }
+    if (
+      newLedger5H < 0 ||
+      newLedgerBulig < 0 ||
+      newLedgerPoint5 < 0 ||
+      newLedgerHalfSack < 0 ||
+      newLedgerOneSack < 0 ||
+      newLedgerBal < 0
+    ) {
+      setLedgerFormError('Inventory quantities and balances cannot be negative numbers.');
+      return;
+    }
     try {
       await apiFetch('/api/choy/ledger', {
         method: 'POST',
@@ -7661,10 +7781,13 @@ export default function App() {
       setNewLedgerHalfSack(0);
       setNewLedgerOneSack(0);
       setNewLedgerBal(0);
+      setLedgerFormError(null);
       await fetchSyncedState();
       showNotice('Added new inventory record!');
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Failed to add row');
+      const msg = err instanceof Error ? err.message : 'Failed to add row';
+      setLedgerFormError(msg);
+      showNotice(msg);
     }
   };
 
@@ -7686,8 +7809,12 @@ export default function App() {
     }
   };
 
-  const handleDeleteLedgerRow = async (rowId: string) => {
+  const handleDeleteLedgerRow = async (rowId: string, rowName?: string) => {
     if (!isAdmin) return;
+    const msg = rowName
+      ? `Are you sure you want to delete the inventory record for "${rowName}"?`
+      : 'Are you sure you want to delete this inventory record?';
+    if (!window.confirm(msg)) return;
     try {
       await apiFetch(`/api/choy/ledger/${encodeURIComponent(rowId)}`, { method: 'DELETE' });
       await fetchSyncedState();
@@ -8052,6 +8179,38 @@ export default function App() {
     document.body.removeChild(link);
   };
 
+  const handleExportAccountingLedgerCSV = async () => {
+    try {
+      await fetchSyncedState(true);
+    } catch {}
+    const headers = ['Choy Chat Accounting Ledger Report', new Date().toISOString()];
+    const colHeaders = ['Record ID', 'Member Name', '5H Qty', '5H Type', 'Bulig Qty', 'Point 5 Qty', 'Half Sack Qty', 'One Sack Qty', 'Balance (PHP)', 'Calculated Total'];
+    const rows = ledgerRows.map((r) => [
+      r.id,
+      `"${r.name}"`,
+      r.fiveH,
+      r.fiveHType,
+      r.bulig,
+      r.point5,
+      r.halfSack,
+      r.oneSack,
+      r.bal,
+      calculateRowTotal(r)
+    ]);
+    const summaryRow = ['TOTALS', '', ledgerRows.reduce((s, r) => s + r.fiveH, 0), '', ledgerRows.reduce((s, r) => s + r.bulig, 0), ledgerRows.reduce((s, r) => s + r.point5, 0), ledgerRows.reduce((s, r) => s + r.halfSack, 0), ledgerRows.reduce((s, r) => s + r.oneSack, 0), ledgerRows.reduce((s, r) => s + r.bal, 0), ledgerRows.reduce((s, r) => s + calculateRowTotal(r), 0)];
+
+    const csvContent =
+      'data:text/csv;charset=utf-8,' + [headers.join(','), colHeaders.join(','), ...rows.map((e) => e.join(',')), summaryRow.join(',')].join('\n');
+    const encodedUri = encodeURI(csvContent);
+    const link = document.createElement('a');
+    link.setAttribute('href', encodedUri);
+    link.setAttribute('download', `choychat_accounting_ledger_export_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    showNotice('Full accounting ledger CSV exported successfully.');
+  };
+
   const handleDownloadLedgerPDF = () => {
     try {
       const doc = new jsPDF();
@@ -8320,6 +8479,12 @@ export default function App() {
         room.toLowerCase().includes(normalizedSearch)
       )
     : chatRoomsList;
+
+  const unreadChatRoomsCount = chatRoomsList.filter((room) => {
+    if (manuallyUnreadRooms[room]) return true;
+    const latestMsg = getLatestMessageForRoom(room);
+    return latestMsg ? seenRoomMap[room] !== latestMsg.id && room !== activeChat : false;
+  }).length;
 
   // Automatically record analytical views for visible Newsfeed posts once per session per post
   const visibleFeedPostIdsKey =
@@ -9135,10 +9300,10 @@ export default function App() {
                 { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
                 { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
                 { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
-                { id: 'choy_wallet', label: 'Choy Wallet', iconId: 'choy_wallet' },
+                { id: 'choy_wallet', label: 'Choy Coins', iconId: 'choy_wallet' },
                 { id: 'choy_pro', label: 'Choy Pro', iconId: 'choy_pro' },
                 { id: 'subscription', label: 'Subscription', iconId: 'subscription' },
-                { id: 'wallet', label: 'Wallet', iconId: 'wallet' },
+                { id: 'wallet', label: 'Choy Wallet', iconId: 'wallet' },
                 { id: 'invest', label: 'Invest', iconId: 'invest' },
                 { id: 'loan', label: 'Loan', iconId: 'loan' },
                 { id: 'acknowledgment', label: 'Acknowledgement', iconId: 'acknowledgment' },
@@ -9188,6 +9353,15 @@ export default function App() {
                           isActive ? 'text-amber-200' : 'text-amber-500 dark:text-amber-400'
                         }`}
                       />
+                    </span>
+                  )}
+                  {item.id === 'messages' && unreadChatRoomsCount > 0 && (
+                    <span
+                      className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+                        isActive ? 'text-white/95' : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {unreadChatRoomsCount}
                     </span>
                   )}
                   {item.id === 'saved' && (userDashboardData.bookmarkedPostIds?.length || 0) > 0 && (
@@ -9284,7 +9458,7 @@ export default function App() {
                     [
                       {
                         key: 'admin_dashboard',
-                        label: 'Admin Dashboard',
+                        label: 'Admin Dashboard & Choy Bank',
                         iconId: 'admin_dashboard' as SidebarIconId,
                         isActive: activeTab === 'admin_dashboard',
                         onClick: () => setActiveTab('admin_dashboard'),
@@ -9328,7 +9502,7 @@ export default function App() {
                       },
                       {
                         key: 'admin_choy_wallet',
-                        label: 'Set Up: Choy Wallet',
+                        label: 'Set Up: Choy Coins & Wallet',
                         iconId: 'admin_choy_wallet' as SidebarIconId,
                         isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet',
                         onClick: () => {
@@ -9848,6 +10022,58 @@ export default function App() {
                 );
               })() : null}
 
+              {/* My Day / Stories Tray */}
+              {(() => {
+                const storyPosts = filteredPosts.filter((p) => p.category === 'myday');
+                if (storyPosts.length === 0) return null;
+                return (
+                  <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-sm space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-800 dark:text-slate-200">
+                      <div className="flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 text-[#FF5A1F]" />
+                        <span>My Day &amp; Stories (Music &amp; Video Supported)</span>
+                      </div>
+                      <span className="text-[10px] text-slate-500">{storyPosts.length} active</span>
+                    </div>
+                    <div className="flex items-center gap-3 overflow-x-auto pb-1">
+                      {storyPosts.map((sp) => {
+                        const authorAvatar = getUserAvatar({ id: sp.authorId, name: sp.author.name, avatar: sp.author.avatar });
+                        return (
+                          <button
+                            key={sp.id}
+                            type="button"
+                            onClick={() => setActiveStoryModalPost(sp)}
+                            className="relative group shrink-0 w-20 h-28 rounded-xl overflow-hidden bg-emerald-950 border-2 border-emerald-500 hover:border-[#FF5A1F] shadow transition flex flex-col justify-end p-1.5 text-left"
+                          >
+                            {sp.mediaType === 'image' && sp.mediaUrl ? (
+                              <img src={sp.mediaUrl} alt="Story" className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition" />
+                            ) : sp.mediaType === 'video' && sp.mediaUrl ? (
+                              <div className="absolute inset-0 w-full h-full bg-black/60 flex items-center justify-center">
+                                <Video className="w-6 h-6 text-white animate-pulse" />
+                              </div>
+                            ) : (
+                              <div className="absolute inset-0 w-full h-full bg-gradient-to-br from-emerald-800 to-emerald-950 p-2 text-[10px] text-white font-bold line-clamp-3">
+                                {sp.content}
+                              </div>
+                            )}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30 pointer-events-none" />
+                            <div className="relative z-10 flex items-center gap-1">
+                              <img src={authorAvatar} alt="" className="w-5 h-5 rounded-full border border-white object-cover" />
+                              <span className="text-[10px] font-bold text-white truncate">{sp.author.name.split(' ')[0]}</span>
+                            </div>
+                            {(sp.musicUrl || sp.musicTitle) && (
+                              <div className="absolute top-1 right-1 z-10 bg-black/60 backdrop-blur-xs p-1 rounded-full text-emerald-400">
+                                <Music className="w-3 h-3" />
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs font-bold">
                   <div className="flex items-center gap-1.5">
@@ -9942,6 +10168,41 @@ export default function App() {
                       </div>
                     )}
 
+                    {/* Background Music Selector for Story / My Day */}
+                    <div className="px-2.5 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-emerald-50/50 dark:bg-emerald-950/30 flex items-center gap-2">
+                      <Music className="w-3.5 h-3.5 text-[#0D4F2B] dark:text-emerald-400 shrink-0" />
+                      <select
+                        value={newPostMusicUrl}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewPostMusicUrl(val);
+                          const found = mediaMusicTracks.find((t) => t.audioUrl === val);
+                          setNewPostMusicTitle(found ? found.title : val ? 'Custom Music' : '');
+                        }}
+                        className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-950 dark:text-white text-[11px] font-bold"
+                      >
+                        <option value="">No Background Music (Optional)</option>
+                        {mediaMusicTracks.map((trk) => (
+                          <option key={trk.id} value={trk.audioUrl}>
+                            ♪ {trk.title} ({trk.artist || 'Unknown Artist'})
+                          </option>
+                        ))}
+                      </select>
+                      {newPostMusicUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewPostMusicUrl('');
+                            setNewPostMusicTitle('');
+                          }}
+                          className="text-xs text-rose-600 font-bold px-1"
+                          title="Remove music"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+
                     <div className="px-2.5 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/60 flex items-center justify-between gap-2">
                       <button
                         type="button"
@@ -9961,7 +10222,7 @@ export default function App() {
                       </button>
                       <button
                         type="submit"
-                        disabled={isProcessingPostMedia || (!newPostText.trim() && !newPostMedia.trim())}
+                        disabled={isProcessingPostMedia || (!newPostText.trim() && !newPostMedia.trim() && !newPostMusicUrl.trim())}
                         className="px-4 py-1.5 bg-[#0D4F2B] hover:bg-[#0A3E22] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs rounded-lg shadow disabled:opacity-50 transition"
                       >
                         Publish
@@ -11177,7 +11438,7 @@ export default function App() {
               activeGroupCalls={activeGroupCalls}
               messages={messages}
               postsCount={posts.length}
-              unreadMessagesCount={0}
+              unreadMessagesCount={unreadChatRoomsCount}
               posts={posts}
               onToggleBookmarkPost={(postId, mode) => void handleToggleBookmarkPost(postId, mode)}
               onClearAllBookmarks={() => void handleClearAllBookmarks()}
@@ -11348,7 +11609,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => setShowProfileNoteModal(true)}
-                            title="Edit your 24h profile icon note"
+                            title="Edit profile note"
                             className="absolute -top-3 left-2 right-2 px-3 py-1.5 rounded-2xl bg-amber-100 dark:bg-slate-800 border-2 border-amber-400 text-slate-900 dark:text-amber-100 text-[11px] font-bold shadow-lg flex items-center justify-between gap-1.5 hover:scale-[1.02] transition"
                           >
                             <span className="truncate">
@@ -11442,7 +11703,7 @@ export default function App() {
                             className="px-3.5 py-2 rounded-xl border border-amber-400/70 bg-amber-100/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 hover:bg-amber-200 dark:hover:bg-amber-500/30 text-xs font-bold inline-flex items-center gap-1.5 transition"
                           >
                             <StickyNote className="w-3.5 h-3.5" />
-                            <span>{isProfileNoteActive(profileNotes[currentUser.id]) ? 'Edit 24h Note' : 'Add 24h Note'}</span>
+                            <span>{isProfileNoteActive(profileNotes[currentUser.id]) ? 'Edit Note' : 'Add Note'}</span>
                           </button>
                           <button
                             type="button"
@@ -11653,7 +11914,17 @@ export default function App() {
                 activeChatMobileView ? 'hidden md:flex' : 'flex'
               }`}>
                 <div className="flex items-center justify-between gap-2">
-                  <div className={`text-xs font-bold uppercase ${theme.sidebarMutedText}`}>Chats</div>
+                  <div className={`text-xs font-bold uppercase flex items-center gap-1.5 ${theme.sidebarMutedText}`}>
+                    <span>Chats</span>
+                    {unreadChatRoomsCount > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="normal-case text-amber-600 dark:text-amber-400 font-semibold tabular-nums">
+                          {unreadChatRoomsCount} unread
+                        </span>
+                      </>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1.5">
                     {msgSearchQuery.trim() && (
                       <button
@@ -11788,7 +12059,9 @@ export default function App() {
                         ? `${customGroup.memberIds.length} members`
                         : 'No messages yet';
                       const shortSnippet = snippet.length > 22 ? snippet.slice(0, 22) + '...' : snippet;
-                      const isUnread = latestMsg ? seenRoomMap[room] !== latestMsg.id : false;
+                      const isManuallyUnread = Boolean(manuallyUnreadRooms[room]);
+                      const isUnread = isManuallyUnread || (latestMsg ? seenRoomMap[room] !== latestMsg.id : false);
+                      const showUnreadHighlight = isManuallyUnread || (isUnread && !isActive);
 
                       return (
                         <button
@@ -11797,10 +12070,16 @@ export default function App() {
                           onClick={() => {
                             setActiveChat(room);
                             setActiveChatMobileView(true);
-                            markRoomSeen(room);
+                            if (!isManuallyUnread) {
+                              markRoomSeen(room);
+                            }
                           }}
                           className={`p-2.5 rounded-xl text-xs flex items-center justify-between gap-2 transition w-full text-left ${
-                            isActive ? theme.chatRoomActive : theme.chatRoomInactive
+                            isActive
+                              ? `${theme.chatRoomActive}${isManuallyUnread ? ' ring-2 ring-amber-400/80 dark:ring-amber-400/70' : ''}`
+                              : showUnreadHighlight
+                              ? 'bg-amber-50/95 dark:bg-amber-950/40 border border-amber-400/80 dark:border-amber-500/60 hover:bg-amber-100/90 dark:hover:bg-amber-900/45 shadow-xs'
+                              : theme.chatRoomInactive
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -11827,13 +12106,13 @@ export default function App() {
                               </div>
                             )}
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1">
+                              <div className="flex items-center justify-between gap-1.5">
                                 <span
                                   className={`truncate inline-flex items-center gap-1 ${
-                                    isActive
+                                    showUnreadHighlight
+                                      ? 'font-black text-amber-700 dark:text-amber-300'
+                                      : isActive
                                       ? 'font-black text-emerald-950 dark:text-white'
-                                      : isUnread
-                                      ? 'font-black text-amber-600 dark:text-amber-400'
                                       : 'font-bold text-emerald-950 dark:text-white'
                                   }`}
                                 >
@@ -11847,16 +12126,19 @@ export default function App() {
                                   <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 shrink-0">
                                     Live Call
                                   </span>
-                                ) : isUnread && !isActive ? (
-                                  <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0 animate-ping"></span>
+                                ) : showUnreadHighlight ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 shrink-0">
+                                    <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" aria-hidden="true" />
+                                    <span>Unread</span>
+                                  </span>
                                 ) : null}
                               </div>
                               <div
                                 className={`text-[10px] truncate ${
-                                  isActive
+                                  showUnreadHighlight
+                                    ? 'font-bold text-slate-900 dark:text-amber-100'
+                                    : isActive
                                     ? 'font-semibold text-emerald-900 dark:text-emerald-100'
-                                    : isUnread
-                                    ? 'font-bold text-emerald-950 dark:text-white'
                                     : 'text-emerald-700 dark:text-emerald-300'
                                 }`}
                               >
@@ -11886,9 +12168,12 @@ export default function App() {
                   const activeCustomGroup = chatGroups.find((g) => g.id === activeChat);
                   const isActiveGroup = activeChat === 'VIP Group' || Boolean(activeCustomGroup);
                   const activeRoomLabel = activeCustomGroup ? activeCustomGroup.name : activeChat;
+                  const isActiveChatManuallyUnread = Boolean(manuallyUnreadRooms[activeChat]);
                   const runningGroupCall = isActiveGroup
                     ? activeGroupCalls.find((c) => c.roomId === activeChat)
                     : undefined;
+                  const blockTargetUser = activeChat === 'VIP Group' ? 'Choy Admin' : activeChat;
+                  const isBlockTargetBlocked = blockedUsers.includes(blockTargetUser);
                   return (
                 <div
                   className={`p-3 border-b space-y-2 text-xs font-bold shrink-0 transition-colors ${
@@ -11938,8 +12223,14 @@ export default function App() {
                             >
                               {activeCustomGroup.name}
                             </div>
-                            <div className="text-[10px] font-semibold opacity-75">
-                              Group · {activeCustomGroup.memberIds.length} members
+                            <div className="text-[10px] font-semibold opacity-80 flex items-center gap-1.5">
+                              <span>Group · {activeCustomGroup.memberIds.length} members</span>
+                              {isActiveChatManuallyUnread && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-amber-600 dark:text-amber-400 font-bold">Marked Unread</span>
+                                </>
+                              )}
                             </div>
                           </div>
                         </button>
@@ -11956,8 +12247,14 @@ export default function App() {
                           >
                             {activeChat}
                           </span>
-                          <span className="text-[10px] font-semibold opacity-75">
-                            Group · {visibleUsersList.length} members
+                          <span className="text-[10px] font-semibold opacity-80 inline-flex items-center gap-1.5">
+                            <span>Group · {visibleUsersList.length} members</span>
+                            {isActiveChatManuallyUnread && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-600 dark:text-amber-400 font-bold">Marked Unread</span>
+                              </>
+                            )}
                           </span>
                         </div>
                       ) : (
@@ -11980,131 +12277,233 @@ export default function App() {
                               isCustomAvatar(getUserAvatar({ name: activeChat })) ? 'object-cover' : 'object-contain'
                             }`}
                           />
-                          <span
-                            className={`text-sm font-black truncate group-hover:underline inline-flex items-center gap-1.5 ${
-                              msgBgMode === 'black'
-                                ? 'text-white'
-                                : msgBgMode === 'white'
-                                ? 'text-black'
-                                : theme.sidebarTitleText
-                            }`}
-                          >
-                            <span className="truncate">{activeChat}</span>
-                            {(() => {
-                              const sub = getUserSubscriptionInfo({ name: activeChat });
-                              return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="sm" /> : null;
-                            })()}
-                          </span>
+                          <div className="min-w-0">
+                            <span
+                              className={`text-sm font-black truncate group-hover:underline inline-flex items-center gap-1.5 max-w-full ${
+                                msgBgMode === 'black'
+                                  ? 'text-white'
+                                  : msgBgMode === 'white'
+                                  ? 'text-black'
+                                  : theme.sidebarTitleText
+                              }`}
+                            >
+                              <span className="truncate">{activeChat}</span>
+                              {(() => {
+                                const sub = getUserSubscriptionInfo({ name: activeChat });
+                                return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="sm" /> : null;
+                              })()}
+                            </span>
+                            {isActiveChatManuallyUnread && (
+                              <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                                Marked Unread
+                              </div>
+                            )}
+                          </div>
                         </button>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 overflow-x-auto touch-pan-x overscroll-x-contain [-webkit-overflow-scrolling:touch] max-w-[68%] sm:max-w-none pb-0.5">
-                      {activeCustomGroup ? (
-                        <button
-                          type="button"
-                          onClick={() => setGroupMembersModalId(activeCustomGroup.id)}
-                          className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
-                          title="View or manage group members"
-                        >
-                          <Users className="w-3.5 h-3.5" /> Members ({activeCustomGroup.memberIds.length})
-                        </button>
-                      ) : (
+                    <div className="flex items-center gap-1.5 min-w-0 shrink-0 max-w-[68%] sm:max-w-none">
+                      <div className="flex items-center gap-1.5 overflow-x-auto touch-pan-x overscroll-x-contain [-webkit-overflow-scrolling:touch] pb-0.5">
+                        {activeCustomGroup ? (
+                          <button
+                            type="button"
+                            onClick={() => setGroupMembersModalId(activeCustomGroup.id)}
+                            className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
+                            title="View or manage group members"
+                          >
+                            <Users className="w-3.5 h-3.5" /> Members ({activeCustomGroup.memberIds.length})
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBlockUser(blockTargetUser)}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 whitespace-nowrap ${
+                              isBlockTargetBlocked
+                                ? 'bg-red-600 text-white'
+                                : 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-700'
+                            }`}
+                            title="Block / Unblock User"
+                          >
+                            {isBlockTargetBlocked ? 'Unblock' : 'Block'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
-                            const targetUser = activeChat === 'VIP Group' ? 'Choy Admin' : activeChat;
-                            handleToggleBlockUser(targetUser);
+                            setGalleryScope('chat');
+                            setGalleryFilter('video');
+                            setSelectedGalleryVideo(null);
+                            setIsMediaGalleryOpen(true);
                           }}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 whitespace-nowrap ${
-                            blockedUsers.includes(activeChat === 'VIP Group' ? 'Choy Admin' : activeChat)
-                              ? 'bg-red-600 text-white'
-                              : 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-700'
-                          }`}
-                          title="Block / Unblock User"
+                          className="px-2.5 py-1.5 bg-cyan-500/20 border border-cyan-400/50 text-cyan-800 dark:text-cyan-200 rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap hover:bg-cyan-400 hover:text-slate-950 text-[11px] transition"
+                          title="Shared Chat Videos (with Sound)"
                         >
-                          {blockedUsers.includes(activeChat === 'VIP Group' ? 'Choy Admin' : activeChat)
-                            ? 'Unblock'
-                            : 'Block'}
+                          <Video className="w-3.5 h-3.5" /> Videos
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setGalleryScope('chat');
-                          setGalleryFilter('video');
-                          setSelectedGalleryVideo(null);
-                          setIsMediaGalleryOpen(true);
-                        }}
-                        className="px-2.5 py-1.5 bg-cyan-500/20 border border-cyan-400/50 text-cyan-800 dark:text-cyan-200 rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap hover:bg-cyan-400 hover:text-slate-950 text-[11px] transition"
-                        title="Shared Chat Videos (with Sound)"
-                      >
-                        <Video className="w-3.5 h-3.5" /> Videos
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setGalleryScope('chat');
-                          setGalleryFilter('all');
-                          setSelectedGalleryVideo(null);
-                          setIsMediaGalleryOpen(true);
-                        }}
-                        className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
-                        title="Shared Media Gallery"
-                      >
-                        <ImageIcon className="w-3.5 h-3.5" /> Gallery
-                      </button>
-                      <div className="relative group/backup shrink-0">
                         <button
                           type="button"
-                          className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
-                          title="Download Chat Backup"
+                          onClick={() => {
+                            setGalleryScope('chat');
+                            setGalleryFilter('all');
+                            setSelectedGalleryVideo(null);
+                            setIsMediaGalleryOpen(true);
+                          }}
+                          className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
+                          title="Shared Media Gallery"
                         >
-                          <Download className="w-3.5 h-3.5" /> Backup
+                          <ImageIcon className="w-3.5 h-3.5" /> Gallery
                         </button>
-                        <div className={`absolute right-0 top-full mt-1 hidden group-hover/backup:flex flex-col ${theme.drawerAside} border rounded-xl shadow-xl z-30 p-1 min-w-[120px] space-y-1`}>
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadChatBackup('json')}
-                            className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold ${theme.drawerSegmentedInactive}`}
-                          >
-                            JSON File
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadChatBackup('txt')}
-                            className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold ${theme.drawerSegmentedInactive}`}
-                          >
-                            Text File (.txt)
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (runningGroupCall && !isInVideoCall) {
+                              void joinGroupVideoCall(runningGroupCall.callId, runningGroupCall.roomId, activeRoomLabel);
+                            } else {
+                              void startVideoCall(activeChat);
+                            }
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatAccentBtn}`}
+                        >
+                          {isActiveGroup ? <Video className="w-3.5 h-3.5" /> : <PhoneCall className="w-3.5 h-3.5" />}
+                          {runningGroupCall ? 'Join Call' : isActiveGroup ? 'Group Call' : 'Call'}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDeleteConvoTarget({
-                            room: activeChat,
-                            label: activeCustomGroup ? activeCustomGroup.name : activeChat,
-                          })
-                        }
-                        className="px-2.5 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 hover:text-white border border-rose-500/40 text-rose-700 dark:text-rose-300 flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] font-bold transition"
-                        title="Delete Conversation"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" /> Delete Convo
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (runningGroupCall && !isInVideoCall) {
-                            void joinGroupVideoCall(runningGroupCall.callId, runningGroupCall.roomId, activeRoomLabel);
-                          } else {
-                            void startVideoCall(activeChat);
-                          }
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatAccentBtn}`}
-                      >
-                        {isActiveGroup ? <Video className="w-3.5 h-3.5" /> : <PhoneCall className="w-3.5 h-3.5" />}
-                        {runningGroupCall ? 'Join Call' : isActiveGroup ? 'Group Call' : 'Call'}
-                      </button>
+
+                      {/* Chat Header Context Menu (kept outside overflow-x-auto so dropdown never clips) */}
+                      <div ref={chatHeaderMenuRef} className="relative shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setIsChatHeaderMenuOpen((open) => !open)}
+                          aria-label="Chat options"
+                          aria-haspopup="menu"
+                          aria-expanded={isChatHeaderMenuOpen}
+                          title="Chat options"
+                          className={`p-1.5 border rounded-lg flex items-center justify-center shadow transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                            isActiveChatManuallyUnread
+                              ? 'border-amber-400/80 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                              : theme.chatSecondaryBtn
+                          }`}
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
+
+                        {isChatHeaderMenuOpen && (
+                          <div
+                            role="menu"
+                            aria-label="Chat context menu"
+                            className={`absolute right-0 top-full mt-1.5 w-56 rounded-xl border shadow-xl z-40 p-1.5 space-y-1 ${theme.drawerAside}`}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                if (isActiveChatManuallyUnread) {
+                                  markRoomRead(activeChat);
+                                  showNotice(`Marked "${activeRoomLabel}" as read.`);
+                                } else {
+                                  markRoomUnread(activeChat);
+                                  showNotice(`Marked "${activeRoomLabel}" as unread.`);
+                                }
+                                setIsChatHeaderMenuOpen(false);
+                              }}
+                              className={`w-full text-left px-3 py-2 rounded-lg text-xs font-bold flex items-center gap-2.5 transition cursor-pointer ${
+                                isActiveChatManuallyUnread
+                                  ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+                                  : 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/10'
+                              }`}
+                            >
+                              {isActiveChatManuallyUnread ? (
+                                <MailOpen className="w-4 h-4 shrink-0" />
+                              ) : (
+                                <Mail className="w-4 h-4 shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="leading-tight">
+                                  {isActiveChatManuallyUnread ? 'Mark as Read' : 'Mark as Unread'}
+                                </div>
+                                <div className="text-[10px] font-medium opacity-75">
+                                  {isActiveChatManuallyUnread
+                                    ? 'Remove unread highlight'
+                                    : 'Keep chat highlighted'}
+                                </div>
+                              </div>
+                            </button>
+
+                            <div className="h-px bg-slate-200 dark:bg-slate-700/80 my-1" />
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                handleDownloadChatBackup('json');
+                                setIsChatHeaderMenuOpen(false);
+                              }}
+                              className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${theme.drawerSegmentedInactive}`}
+                            >
+                              <Download className="w-3.5 h-3.5 shrink-0" />
+                              <span>Download Backup (JSON)</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                handleDownloadChatBackup('txt');
+                                setIsChatHeaderMenuOpen(false);
+                              }}
+                              className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${theme.drawerSegmentedInactive}`}
+                            >
+                              <Download className="w-3.5 h-3.5 shrink-0" />
+                              <span>Download Backup (.txt)</span>
+                            </button>
+
+                            {activeCustomGroup ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setGroupMembersModalId(activeCustomGroup.id);
+                                  setIsChatHeaderMenuOpen(false);
+                                }}
+                                className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${theme.drawerSegmentedInactive}`}
+                              >
+                                <Users className="w-3.5 h-3.5 shrink-0" />
+                                <span>Manage Group Members</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  handleToggleBlockUser(blockTargetUser);
+                                  setIsChatHeaderMenuOpen(false);
+                                }}
+                                className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${theme.drawerSegmentedInactive}`}
+                              >
+                                <Ban className="w-3.5 h-3.5 shrink-0" />
+                                <span>{isBlockTargetBlocked ? 'Unblock User' : 'Block User'}</span>
+                              </button>
+                            )}
+
+                            <div className="h-px bg-slate-200 dark:bg-slate-700/80 my-1" />
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setDeleteConvoTarget({
+                                  room: activeChat,
+                                  label: activeRoomLabel,
+                                });
+                                setIsChatHeaderMenuOpen(false);
+                              }}
+                              className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 flex items-center gap-2.5 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>Delete Chat</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                   {runningGroupCall && !isInVideoCall && (
@@ -13215,12 +13614,43 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => void handleExportAccountingLedgerCSV()}
+                    className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 shadow transition"
+                    title="Fetch full ledger data and trigger an immediate accounting CSV download"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export Ledger
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleDownloadLedgerPDF}
                     className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow transition"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5" /> Download PDF
                   </button>
                 </div>
+              </div>
+
+              {/* Search Bar Above Ledger Panel */}
+              <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/50 rounded-2xl p-3.5 shadow-xs flex items-center gap-3">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-emerald-600 dark:text-emerald-400" />
+                  <input
+                    type="text"
+                    placeholder="Search inventory rows by Account or Member name..."
+                    value={ledgerSearchQuery}
+                    onChange={(e) => setLedgerSearchQuery(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2.5 text-xs bg-slate-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 rounded-xl text-emerald-950 dark:text-white font-semibold focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                {ledgerSearchQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setLedgerSearchQuery('')}
+                    className="px-3 py-2 bg-slate-200 dark:bg-emerald-800 hover:bg-slate-300 text-slate-800 dark:text-slate-200 text-xs font-bold rounded-xl transition"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
 
               {/* BLUE & RED VISIBLE SUMMARY CARDS (ADMIN ONLY) */}
@@ -13688,6 +14118,12 @@ export default function App() {
                       </div>
                     </div>
 
+                    {ledgerFormError && (
+                      <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-bold">
+                        {ledgerFormError}
+                      </div>
+                    )}
+
                     {/* Live Preview & Submit */}
                     <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-emerald-100/70 dark:bg-emerald-950/90 border border-emerald-300 dark:border-emerald-700">
                       <div className="text-xs">
@@ -13784,7 +14220,7 @@ export default function App() {
                         <th className="p-3">Half Sack (₱{unitPrices.halfSack})</th>
                         <th className="p-3">One Sack (₱{unitPrices.oneSack})</th>
                         <th className="p-3">Bal. (₱)</th>
-                        <th className="p-3 text-right">Row Total</th>
+                        <th className="p-3 text-right">Grand Total</th>
                         <th className="p-3 text-center">Action</th>
                       </tr>
                     </thead>
@@ -14778,7 +15214,7 @@ export default function App() {
                 setEmojiLinks(links);
                 setActiveEmojiLink(links.find((l) => l.pinnedToAppIcon) || links[0] || null);
               }}
-              defaultAppIcon={DEFAULT_AVATAR}
+              defaultAppIcon={messagesIconImg}
               syncTick={securitySyncTick}
               newsfeedConfig={newsfeedConfig}
               onNewsfeedConfigChanged={(cfg) => {
@@ -15823,10 +16259,10 @@ export default function App() {
                     { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
                     { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
                     { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
-                    { id: 'choy_wallet', label: 'Choy Wallet', iconId: 'choy_wallet' },
+                    { id: 'choy_wallet', label: 'Choy Coins', iconId: 'choy_wallet' },
                     { id: 'choy_pro', label: 'Choy Pro', iconId: 'choy_pro' },
                     { id: 'subscription', label: 'Subscription', iconId: 'subscription' },
-                    { id: 'wallet', label: 'Wallet', iconId: 'wallet' },
+                    { id: 'wallet', label: 'Choy Wallet', iconId: 'wallet' },
                     { id: 'invest', label: 'Invest', iconId: 'invest' },
                     { id: 'loan', label: 'Loan', iconId: 'loan' },
                     { id: 'acknowledgment', label: 'Acknowledgement', iconId: 'acknowledgment' },
@@ -15977,7 +16413,7 @@ export default function App() {
                         [
                           {
                             key: 'admin_dashboard',
-                            label: 'Admin Dashboard',
+                            label: 'Admin Dashboard & Choy Bank',
                             iconId: 'admin_dashboard' as SidebarIconId,
                             isActive: activeTab === 'admin_dashboard',
                             onClick: () => {
@@ -16030,7 +16466,7 @@ export default function App() {
                           },
                           {
                             key: 'admin_choy_wallet',
-                            label: 'Set Up: Choy Wallet',
+                            label: 'Set Up: Choy Coins & Wallet',
                             iconId: 'admin_choy_wallet' as SidebarIconId,
                             isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet',
                             onClick: () => {
@@ -16192,7 +16628,7 @@ export default function App() {
                         }}
                         className="px-3 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300/70 dark:border-amber-500/35 text-amber-900 dark:text-amber-200 hover:bg-amber-100 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
                       >
-                        <StickyNote className="w-3.5 h-3.5" /> 24h Icon Note
+                        <StickyNote className="w-3.5 h-3.5" /> Profile Note
                       </button>
                       <button
                         type="button"
@@ -17436,12 +17872,112 @@ export default function App() {
           sessionMinutes={sessionMinutesElapsed}
           initialRating={myAppRating?.rating || 5}
           initialComment={myAppRating?.comment || ''}
-          onClose={() => {
-            setRatingDismissedForSession(true);
-            setShowStarRatingModal(false);
-          }}
+          onClose={handleDismissRating}
           onSubmit={handleSubmitAppRating}
         />
+      )}
+
+      {/* MY DAY / STORY VIEWER MODAL WITH MUSIC & VIDEO PLAYBACK */}
+      {activeStoryModalPost && (
+        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 animate-in fade-in">
+          <div className="relative w-full max-w-lg bg-slate-900 border border-emerald-500/50 rounded-3xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+            {/* Header */}
+            <div className="p-4 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src={getUserAvatar({ id: activeStoryModalPost.authorId, name: activeStoryModalPost.author.name, avatar: activeStoryModalPost.author.avatar })}
+                  alt=""
+                  className="w-9 h-9 rounded-full border border-emerald-500 object-cover"
+                />
+                <div>
+                  <div className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                    <span>{activeStoryModalPost.author.name}</span>
+                    <span className="text-[10px] text-emerald-400 font-mono">My Day Story</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400">{activeStoryModalPost.timestamp}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveStoryModalPost(null)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center font-bold text-sm transition"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Media Viewer (Image or Video) */}
+            <div className="relative flex-1 bg-black flex items-center justify-center min-h-[300px] max-h-[55vh] overflow-hidden">
+              {activeStoryModalPost.mediaType === 'image' && activeStoryModalPost.mediaUrl ? (
+                <img src={activeStoryModalPost.mediaUrl} alt="Story media" className="max-h-full max-w-full object-contain" />
+              ) : activeStoryModalPost.mediaType === 'video' && activeStoryModalPost.mediaUrl ? (
+                <div className="w-full h-full flex items-center justify-center p-2">
+                  <ChatVideoPlayer src={activeStoryModalPost.mediaUrl} />
+                </div>
+              ) : (
+                <div className="p-8 text-center text-sm font-bold text-white bg-gradient-to-br from-emerald-900 to-slate-900 w-full h-full flex items-center justify-center">
+                  {activeStoryModalPost.content}
+                </div>
+              )}
+            </div>
+
+            {/* Caption & Background Music Player */}
+            <div className="p-4 bg-slate-950 border-t border-slate-800 space-y-3">
+              {activeStoryModalPost.mediaType !== 'text' && activeStoryModalPost.content && (
+                <p className="text-xs text-slate-200 leading-relaxed font-sans">{activeStoryModalPost.content}</p>
+              )}
+
+              {/* Background Music Widget */}
+              {activeStoryModalPost.musicUrl && (
+                <div className="rounded-2xl bg-emerald-950/80 border border-emerald-500/50 p-3 flex items-center justify-between gap-3 shadow-inner">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/50 flex items-center justify-center text-emerald-400 shrink-0 animate-pulse">
+                      <Music className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-emerald-300 font-semibold uppercase tracking-wider">Background Music</div>
+                      <div className="text-xs font-bold text-white truncate">
+                        {activeStoryModalPost.musicTitle || 'Attached Story Audio'}
+                      </div>
+                    </div>
+                  </div>
+                  <audio
+                    src={activeStoryModalPost.musicUrl}
+                    controls
+                    autoPlay
+                    className="h-9 w-44 sm:w-56 shrink-0 accent-emerald-500"
+                  />
+                </div>
+              )}
+
+              {/* Navigation Footer */}
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const storyPosts = filteredPosts.filter((p) => p.category === 'myday');
+                    const idx = storyPosts.findIndex((p) => p.id === activeStoryModalPost.id);
+                    if (idx > 0) setActiveStoryModalPost(storyPosts[idx - 1]);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition"
+                >
+                  ← Previous Story
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const storyPosts = filteredPosts.filter((p) => p.category === 'myday');
+                    const idx = storyPosts.findIndex((p) => p.id === activeStoryModalPost.id);
+                    if (idx >= 0 && idx < storyPosts.length - 1) setActiveStoryModalPost(storyPosts[idx + 1]);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition"
+                >
+                  Next Story →
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       <OfflineIndicator />

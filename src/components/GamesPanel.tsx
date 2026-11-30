@@ -5,6 +5,7 @@ import { TongitsGamePanel } from './TongitsGamePanel';
 import { SwertresBallRow, getSwertresDrawWindow, type SwertresDrawWindowInfo } from './SwertresBallRow';
 import { PhilippinesLottoBoard, type PcsoLiveSnapshot } from './PhilippinesLottoBoard';
 import { RoletaGameModal } from './RoletaGameModal';
+import { GamesDailyCheckInCard } from './GamesDailyCheckInCard';
 import type { UserDashboardData } from './UserDashboardPanels';
 
 interface GamesPanelProps {
@@ -263,6 +264,12 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
     };
     window.addEventListener('choy:reset-local-coins', handleResetLocalCoins);
     return () => window.removeEventListener('choy:reset-local-coins', handleResetLocalCoins);
+  }, []);
+
+  const handleDailyCheckInReward = React.useCallback((coins: number, tier: string) => {
+    setScore((prev) => prev + coins);
+    setNotice(`Daily Check-In Mystery Bonus: +${coins} Choy Coins (${tier}) added to your balance!`);
+    window.setTimeout(() => setNotice(null), 5000);
   }, []);
 
   // Real Betting Ledger State
@@ -846,6 +853,13 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
           <span>{notice}</span>
         </div>
       )}
+
+      {/* Daily Check-In Mystery Coin Bonus (24-hour localStorage cooldown) */}
+      <GamesDailyCheckInCard
+        userId={currentUser.id}
+        theme={theme}
+        onAwardCoins={handleDailyCheckInReward}
+      />
 
       {/* 18+ Age Reminder Checkbox Banner (Required before playing any game or placing bets) */}
       <div

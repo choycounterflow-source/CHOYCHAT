@@ -751,13 +751,13 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
         </div>
       )}
 
-      {serverWarning && !errorMsg && (
+      {activeTab === 'sms' && serverWarning && !errorMsg && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
           <span>{serverWarning}</span>
-          {activeTab === 'sms' && (allowEmailFallback || allowPinFallback) && (
+          {(allowEmailFallback || allowPinFallback) && (
             <button
               type="button"
-              onClick={() => switchTab(allowEmailFallback && emailConfigured ? 'email' : allowPinFallback ? 'wallet_pin' : 'email')}
+              onClick={() => switchTab(allowEmailFallback && emailConfigured && !emailWarning ? 'email' : allowPinFallback ? 'wallet_pin' : 'email')}
               className="underline font-extrabold text-amber-900 dark:text-amber-200 shrink-0"
             >
               Switch to Email OTP / Wallet PIN →

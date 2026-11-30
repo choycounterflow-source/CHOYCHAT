@@ -108,6 +108,8 @@ export interface StoredPost {
   content: string;
   mediaUrl?: string;
   mediaType: 'text' | 'image' | 'video';
+  musicUrl?: string;
+  musicTitle?: string;
   category: 'feed' | 'myday' | 'video';
   newsfeed: NewsfeedChannel;
   likes: string[];
@@ -730,6 +732,41 @@ export interface StoredAbandonedCart {
   itemCount: number;
   createdAt: string;
 }
+
+export interface StoredChoyBankLedgerEntry {
+  id: string;
+  asset: 'coins' | 'wallet';
+  direction: 'user_in' | 'user_out' | 'admin_deposit' | 'admin_withdraw';
+  amount: number;
+  userId?: string;
+  userName?: string;
+  source: string;
+  note: string;
+  balanceAfter: number;
+  createdAt: string;
+}
+
+export interface StoredChoyBank {
+  coinsAvailable: number;
+  walletAvailable: number;
+  totalCoinsIn: number;
+  totalCoinsOut: number;
+  totalWalletIn: number;
+  totalWalletOut: number;
+  ledger: StoredChoyBankLedgerEntry[];
+  updatedAt: string;
+}
+
+export const DEFAULT_CHOY_BANK: StoredChoyBank = {
+  coinsAvailable: 0,
+  walletAvailable: 0,
+  totalCoinsIn: 0,
+  totalCoinsOut: 0,
+  totalWalletIn: 0,
+  totalWalletOut: 0,
+  ledger: [],
+  updatedAt: new Date(0).toISOString(),
+};
 
 const EPHEMERAL_KYC_FALLBACK = crypto.randomBytes(32).toString('hex');
 
@@ -1730,6 +1767,7 @@ export class ChoyStore {
   private memUserDiaries: Record<string, StoredUserDiary> = {};
   private memAppRatings: StoredAppStarRating[] = [];
   private memProfileNotes: Record<string, StoredProfileNote> = {};
+  private memChoyBank: StoredChoyBank = { ...DEFAULT_CHOY_BANK, ledger: [] };
   private memMarketplaceItems: StoredMarketplaceItem[] = [
     {
       id: 'item_food_1',
@@ -1982,6 +2020,9 @@ export class ChoyStore {
       if (Array.isArray(data.abandonedCarts)) {
         this.memAbandonedCarts = data.abandonedCarts as StoredAbandonedCart[];
       }
+      if (data.choyBank && typeof data.choyBank === 'object') {
+        this.memChoyBank = this.normalizeChoyBank(data.choyBank as Partial<StoredChoyBank>);
+      }
       if (data.zeroStarterBalancesV1 === true) this.zeroStarterBalancesV1 = true;
       if (data.zeroAllUserCoinsV2 === true) this.zeroAllUserCoinsV2 = true;
       this.memSeeded = true;
@@ -2055,6 +2096,7 @@ export class ChoyStore {
           visitorStats: this.memVisitorStats,
           contactMessages: this.memContactMessages,
           abandonedCarts: this.memAbandonedCarts,
+          choyBank: this.memChoyBank,
           zeroStarterBalancesV1: this.zeroStarterBalancesV1,
           zeroAllUserCoinsV2: this.zeroAllUserCoinsV2,
         };
@@ -7032,6 +7074,132 @@ export class ChoyStore {
     this.memProfileNotes = next;
     await this.persistMemory();
     return next;
+  }
+
+  private normalizeChoyBank(raw: Partial<StoredChoyBank> | null | undefined): StoredChoyBank {
+    const safeNum = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+    };
+    const rawLedger = Array.isArray(raw?.ledger) ? raw.ledger : [];
+    const ledger: StoredChoyBankLedgerEntry[] = rawLedger
+      .filter((e) => e && typeof e === 'object')
+      .slice(0, 200)
+      .map((e, idx) => ({
+        id: typeof e.id === 'string' && e.id.trim() ? e.id.trim().slice(0, 80) : `bank_${Date.now()}_${idx}`,
+        asset: e.asset === 'coins' ? 'coins' : 'wallet',
+        direction:
+          e.direction === 'user_in' ||
+          e.direction === 'user_out' ||
+          e.direction === 'admin_deposit' ||
+          e.direction === 'admin_withdraw'
+            ? e.direction
+            : 'user_in',
+        amount: safeNum(e.amount),
+        userId: typeof e.userId === 'string' ? e.userId.slice(0, 80) : undefined,
+        userName: typeof e.userName === 'string' ? e.userName.slice(0, 100) : undefined,
+        source: typeof e.source === 'string' ? e.source.slice(0, 60) : 'system',
+        note: typeof e.note === 'string' ? e.note.slice(0, 220) : '',
+        balanceAfter: safeNum(e.balanceAfter),
+        createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date().toISOString(),
+      }));
+    return {
+      coinsAvailable: safeNum(raw?.coinsAvailable),
+      walletAvailable: safeNum(raw?.walletAvailable),
+      totalCoinsIn: safeNum(raw?.totalCoinsIn),
+      totalCoinsOut: safeNum(raw?.totalCoinsOut),
+      totalWalletIn: safeNum(raw?.totalWalletIn),
+      totalWalletOut: safeNum(raw?.totalWalletOut),
+      ledger,
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    };
+  }
+
+  public async getChoyBank(): Promise<StoredChoyBank> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['choy_bank']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeChoyBank(res.rows[0].data as Partial<StoredChoyBank>);
+      }
+      return this.normalizeChoyBank(DEFAULT_CHOY_BANK);
+    }
+    return this.normalizeChoyBank(this.memChoyBank);
+  }
+
+  public async saveChoyBank(bank: StoredChoyBank): Promise<StoredChoyBank> {
+    await this.ready();
+    const normalized = this.normalizeChoyBank({
+      ...bank,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['choy_bank', JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memChoyBank = normalized;
+    await this.persistMemory();
+    return normalized;
+  }
+
+  public async recordChoyBankFlow(params: {
+    asset: 'coins' | 'wallet';
+    direction: 'user_in' | 'user_out' | 'admin_deposit' | 'admin_withdraw';
+    amount: number;
+    userId?: string;
+    userName?: string;
+    source: string;
+    note: string;
+  }): Promise<StoredChoyBank> {
+    const cleanAmt = Math.round(Math.abs(Number(params.amount) || 0) * 100) / 100;
+    const bank = await this.getChoyBank();
+    if (!Number.isFinite(cleanAmt) || cleanAmt <= 0) return bank;
+
+    if (params.asset === 'coins') {
+      if (params.direction === 'admin_deposit') {
+        bank.coinsAvailable = Math.round((bank.coinsAvailable + cleanAmt) * 100) / 100;
+      } else if (params.direction === 'admin_withdraw') {
+        bank.coinsAvailable = Math.round(Math.max(0, bank.coinsAvailable - cleanAmt) * 100) / 100;
+      } else if (params.direction === 'user_in') {
+        bank.totalCoinsIn = Math.round((bank.totalCoinsIn + cleanAmt) * 100) / 100;
+        bank.coinsAvailable = Math.round(Math.max(0, bank.coinsAvailable - cleanAmt) * 100) / 100;
+      } else if (params.direction === 'user_out') {
+        bank.totalCoinsOut = Math.round((bank.totalCoinsOut + cleanAmt) * 100) / 100;
+        bank.coinsAvailable = Math.round((bank.coinsAvailable + cleanAmt) * 100) / 100;
+      }
+    } else {
+      if (params.direction === 'admin_deposit') {
+        bank.walletAvailable = Math.round((bank.walletAvailable + cleanAmt) * 100) / 100;
+      } else if (params.direction === 'admin_withdraw') {
+        bank.walletAvailable = Math.round(Math.max(0, bank.walletAvailable - cleanAmt) * 100) / 100;
+      } else if (params.direction === 'user_in') {
+        bank.totalWalletIn = Math.round((bank.totalWalletIn + cleanAmt) * 100) / 100;
+        bank.walletAvailable = Math.round(Math.max(0, bank.walletAvailable - cleanAmt) * 100) / 100;
+      } else if (params.direction === 'user_out') {
+        bank.totalWalletOut = Math.round((bank.totalWalletOut + cleanAmt) * 100) / 100;
+        bank.walletAvailable = Math.round((bank.walletAvailable + cleanAmt) * 100) / 100;
+      }
+    }
+
+    const entry: StoredChoyBankLedgerEntry = {
+      id: `cbk_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      asset: params.asset,
+      direction: params.direction,
+      amount: cleanAmt,
+      userId: params.userId,
+      userName: params.userName,
+      source: params.source,
+      note: params.note,
+      balanceAfter: params.asset === 'coins' ? bank.coinsAvailable : bank.walletAvailable,
+      createdAt: new Date().toISOString(),
+    };
+    bank.ledger = [entry, ...bank.ledger].slice(0, 200);
+    return this.saveChoyBank(bank);
   }
 }
 

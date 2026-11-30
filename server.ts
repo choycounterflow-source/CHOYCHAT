@@ -2895,6 +2895,8 @@ app.post('/api/choy/posts', requireAuth, async (req: AuthedRequest, res: Respons
       postNewsfeed = userNf;
     }
 
+    const musicUrl = typeof req.body?.musicUrl === 'string' ? req.body.musicUrl.trim() : undefined;
+    const musicTitle = typeof req.body?.musicTitle === 'string' ? req.body.musicTitle.trim() : undefined;
     const safeHandle = user.name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 18) || 'member';
     const post = await store.createPost({
       authorId: user.id,
@@ -2904,6 +2906,8 @@ app.post('/api/choy/posts', requireAuth, async (req: AuthedRequest, res: Respons
       content,
       mediaUrl: safeUrl,
       mediaType: safeUrl ? mediaType : 'text',
+      musicUrl: musicUrl || undefined,
+      musicTitle: musicTitle || undefined,
       category,
       newsfeed: postNewsfeed,
     });
@@ -4426,6 +4430,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'wallet',
+        direction: 'user_in',
+        amount,
+        userId: user.id,
+        userName: user.name,
+        source: 'wallet_topup',
+        note: note || `User Choy Wallet Cash-In by ${user.name}`,
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
@@ -4552,6 +4565,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'wallet',
+        direction: 'user_out',
+        amount,
+        userId: user.id,
+        userName: user.name,
+        source: 'wallet_withdraw',
+        note: `User Choy Wallet Cash-Out (${walletType} • ${accountNumber} • ${receiverName})`,
+      });
       broadcastSync('users');
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved), withdrawalId: reqId });
     }
@@ -4660,6 +4682,24 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         ...dash.transactions,
       ].slice(0, 60);
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'wallet',
+        direction: 'user_out',
+        amount: phpAmount,
+        userId: user.id,
+        userName: user.name,
+        source: 'convert_to_coins',
+        note: `Converted ₱${phpAmount.toFixed(2)} Choy Wallet → ${choyCoins} Choy Coins`,
+      });
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: choyCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'convert_to_coins',
+        note: `Issued ${choyCoins} Choy Coins from ₱${phpAmount.toFixed(2)} Choy Wallet`,
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
@@ -4708,6 +4748,24 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
           ...dash.transactions,
         ].slice(0, 60);
         const saved = await store.saveUserDashboard(dash);
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_out',
+          amount: choyAmount,
+          userId: user.id,
+          userName: user.name,
+          source: 'redeem_coins',
+          note: `Redeemed ${choyAmount} Choy Coins → ₱${phpAmount.toFixed(2)} Choy Wallet`,
+        });
+        await store.recordChoyBankFlow({
+          asset: 'wallet',
+          direction: 'user_in',
+          amount: phpAmount,
+          userId: user.id,
+          userName: user.name,
+          source: 'redeem_coins',
+          note: `Credited ₱${phpAmount.toFixed(2)} Choy Wallet from ${choyAmount} Choy Coins`,
+        });
         return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
 
@@ -4901,7 +4959,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         if (!trialOtpCheck.ok) {
           return res.status(403).json({ error: trialOtpCheck.error });
         }
-        const trialEndIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const trialEndIso = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
         dash.subscriptionPlan = trialPlan;
         dash.subscriptionStatus = 'trialing';
         dash.subscriptionAutoRenew = true;
@@ -4916,7 +4974,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
           walletType: 'wallet',
           kind: 'subscription',
           amount: 0,
-          note: `Started 30-Day Free Trial (${trialPlan}, Due Today ₱0, Auto-Deduct via ${pm === 'gcash' ? 'GCash' : 'Stripe Card'})`,
+          note: `Started 14-Day Free Trial (${trialPlan}, Due Today ₱0, Auto-Deduct via ${pm === 'gcash' ? 'GCash' : 'Stripe Card'})`,
           createdAt: now,
         });
         const saved = await store.saveUserDashboard(dash);
@@ -5037,6 +5095,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'daily_checkin',
+        note: `Daily Check-in Reward (+${addCoins} Choy Coins)`,
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
@@ -5060,6 +5127,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'mystery_bonus',
+        note: '7-Day Mystery Code Bonus (+500 Choy Coins)',
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
@@ -5083,15 +5159,71 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'profile_reward',
+        note: 'Profile Completion Reward (+75 Choy Coins)',
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'claim_level_pass') {
-      const levelNum = Number(req.body?.level) || 1;
-      const addCoins = Number(req.body?.coins) || 50;
+      const LEVEL_PASS_REWARDS_MAP: Record<number, number> = {
+        1: 25,
+        2: 50,
+        3: 75,
+        4: 100,
+        5: 125,
+        6: 150,
+        7: 200,
+        8: 250,
+        9: 350,
+        10: 450,
+        11: 500,
+        12: 750,
+        13: 10000,
+      };
+      const levelNum = Math.round(Number(req.body?.level) || 1);
+      const addCoins = LEVEL_PASS_REWARDS_MAP[levelNum];
+      if (!addCoins) {
+        return res.status(400).json({ error: 'Invalid level pass tier.' });
+      }
       const claimedList = Array.isArray(dash.claimedLevelPasses) ? dash.claimedLevelPasses : [];
       if (claimedList.includes(levelNum)) {
         return res.status(400).json({ error: 'Level pass reward already claimed.' });
+      }
+      // Compute user level using exact 1:L (Cash) & 1:10L (Coins) progression starting from 0 each level
+      const txs = Array.isArray(dash.transactions) ? dash.transactions : [];
+      let cashReceivedFromTxs = 0;
+      let coinsReceivedFromTxs = 0;
+      for (const tx of txs) {
+        const amt = Number(tx.amount || 0);
+        if (amt <= 0) continue;
+        if (tx.walletType === 'wallet' && ['topup', 'transfer_in', 'reward', 'convert'].includes(tx.kind)) {
+          cashReceivedFromTxs += amt;
+        } else if (tx.walletType === 'choy_wallet' && ['topup', 'transfer_in', 'reward', 'convert'].includes(tx.kind)) {
+          coinsReceivedFromTxs += amt;
+        }
+      }
+      const effectiveCashReceived = Math.max(cashReceivedFromTxs, Number(dash.walletBalance || 0));
+      const effectiveCoinsReceived = Math.max(coinsReceivedFromTxs, Number(dash.choyWalletBalance || 0));
+      let remainingCashEquiv = effectiveCashReceived + effectiveCoinsReceived / 10;
+      let unlockedLevel = 1;
+      while (unlockedLevel < 13) {
+        const needed = unlockedLevel * 100;
+        if (remainingCashEquiv >= needed) {
+          remainingCashEquiv -= needed;
+          unlockedLevel += 1;
+        } else {
+          break;
+        }
+      }
+      if (unlockedLevel < levelNum) {
+        return res.status(400).json({ error: `Reach Level ${levelNum} first before claiming this Level Pass.` });
       }
       dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
       dash.claimedLevelPasses = [...claimedList, levelNum];
@@ -5104,6 +5236,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'level_pass',
+        note: `Level ${levelNum} Pass Reward (+${addCoins} Choy Coins)`,
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
@@ -5128,6 +5269,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'first_food_order',
+        note: 'First Food Order Bonus (+250 Choy Coins)',
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
@@ -5152,6 +5302,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'first_invest',
+        note: 'First Investment Bonus (+350 Choy Coins)',
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
@@ -5176,6 +5335,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'first_loan',
+        note: 'First Loan Bonus (+200 Choy Coins)',
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
@@ -5200,6 +5368,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'first_add_music',
+        note: 'First Add Music Bonus (+20 Choy Coins)',
+      });
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
@@ -5846,6 +6023,19 @@ app.post('/api/choy/admin/wallet-topup', requireAuth, requireAdmin, async (req: 
     };
     targetDash.transactions = [tx, ...targetDash.transactions].slice(0, 60);
     const savedTarget = await store.saveUserDashboard(targetDash);
+    await store.recordChoyBankFlow({
+      asset: walletType === 'choy_wallet' ? 'coins' : 'wallet',
+      direction: mode === 'debit' ? 'user_out' : 'user_in',
+      amount,
+      userId: targetUser.id,
+      userName: targetUser.name,
+      source: mode === 'debit' ? 'admin_member_debit' : 'admin_member_credit',
+      note:
+        note ||
+        (mode === 'debit'
+          ? `Admin ${adminUser.name} deducted ${amount} from ${targetUser.name}`
+          : `Admin ${adminUser.name} issued ${amount} to ${targetUser.name}`),
+    });
     broadcastSync('users');
 
     const safeTarget = sanitizeUserDashboardForClient(savedTarget);
@@ -9469,10 +9659,30 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
     const supaStatus = getSupabaseStorageStatus();
     const supaPrivate = getSupabasePrivateKycStatus();
     const stripeConfigured = Boolean((process.env.STRIPE_SECRET_KEY || '').trim());
+    const persistedBank = await store.getChoyBank();
+
+    let memberCoinsHeld = 0;
+    let memberWalletHeld = 0;
+    for (const d of allDashboards) {
+      memberCoinsHeld += Number(d.choyWalletBalance || 0);
+      memberWalletHeld += Number(d.walletBalance || 0);
+    }
 
     return res.json({
       ok: true,
       generatedAt: new Date().toISOString(),
+      choyBank: {
+        coinsAvailable: Math.round(persistedBank.coinsAvailable * 100) / 100,
+        walletAvailable: Math.round(persistedBank.walletAvailable * 100) / 100,
+        totalCoinsIn: Math.round(persistedBank.totalCoinsIn * 100) / 100,
+        totalCoinsOut: Math.round(persistedBank.totalCoinsOut * 100) / 100,
+        totalWalletIn: Math.round(persistedBank.totalWalletIn * 100) / 100,
+        totalWalletOut: Math.round(persistedBank.totalWalletOut * 100) / 100,
+        memberCoinsHeld: Math.round(memberCoinsHeld * 100) / 100,
+        memberWalletHeld: Math.round(memberWalletHeld * 100) / 100,
+        ledger: persistedBank.ledger.slice(0, 50),
+        updatedAt: persistedBank.updatedAt,
+      },
       analytics: {
         totalEarningsPhp,
         approvedTerminalPhp: Math.round(approvedTerminalPhp * 100) / 100,
@@ -9549,6 +9759,74 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Admin Dashboard.' });
+  }
+});
+
+app.get('/api/admin/choy-bank', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [bank, allDashboards] = await Promise.all([
+      store.getChoyBank(),
+      store.listAllUserDashboards(),
+    ]);
+    let memberCoinsHeld = 0;
+    let memberWalletHeld = 0;
+    for (const d of allDashboards) {
+      memberCoinsHeld += Number(d.choyWalletBalance || 0);
+      memberWalletHeld += Number(d.walletBalance || 0);
+    }
+    return res.json({
+      ok: true,
+      choyBank: {
+        ...bank,
+        memberCoinsHeld: Math.round(memberCoinsHeld * 100) / 100,
+        memberWalletHeld: Math.round(memberWalletHeld * 100) / 100,
+      },
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Choy Bank.' });
+  }
+});
+
+app.post('/api/admin/choy-bank/adjust', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    const admin = req.choyUser!;
+    const asset: 'coins' | 'wallet' = req.body?.asset === 'coins' ? 'coins' : 'wallet';
+    const mode: 'deposit' | 'withdraw' = req.body?.mode === 'withdraw' ? 'withdraw' : 'deposit';
+    const amount = Math.round(Number(req.body?.amount) * 100) / 100;
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 180) : '';
+
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100_000_000) {
+      return res.status(400).json({ error: 'Enter a valid positive amount.' });
+    }
+
+    const updated = await store.recordChoyBankFlow({
+      asset,
+      direction: mode === 'withdraw' ? 'admin_withdraw' : 'admin_deposit',
+      amount,
+      userId: admin.id,
+      userName: admin.name,
+      source: mode === 'withdraw' ? 'admin_bank_withdraw' : 'admin_bank_deposit',
+      note:
+        note ||
+        (mode === 'withdraw'
+          ? `Admin ${admin.name} deducted ${asset === 'coins' ? `${amount} CHOY` : `₱${amount.toFixed(2)}`} from Choy Bank`
+          : `Admin ${admin.name} deposited ${asset === 'coins' ? `${amount} CHOY` : `₱${amount.toFixed(2)}`} stock into Choy Bank`),
+    });
+
+    await store.appendActivityLog({
+      category: 'payment',
+      actor: admin.name,
+      message: `Choy Bank ${mode === 'withdraw' ? 'deducted' : 'deposited'} ${
+        asset === 'coins' ? `${amount.toLocaleString()} CHOY Coins` : `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}`
+      }${note ? ` (${note})` : ''}`,
+    });
+
+    return res.json({ ok: true, choyBank: updated });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update Choy Bank.' });
   }
 });
 
@@ -11250,6 +11528,32 @@ async function finalizePaymentTerminalTransaction(
       }
 
       const savedDash = await store.saveUserDashboard(targetDash);
+      if (existing.purpose === 'wallet_topup') {
+        await store.recordChoyBankFlow({
+          asset: 'wallet',
+          direction: 'user_in',
+          amount: existing.amountPhp,
+          userId: existing.userId,
+          userName: existing.userName,
+          source: 'payment_terminal',
+          note: `Payment Terminal Choy Wallet Cash-In (${existing.referenceCode})`,
+        });
+      } else if (existing.purpose === 'choy_coins') {
+        const programs = await store.getChoyProgramsConfig();
+        const coinsToCredit =
+          existing.choyCoinsPreview > 0
+            ? existing.choyCoinsPreview
+            : Math.round(existing.amountPhp * (programs.choyWallet?.conversionRate || 10) * 100) / 100;
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_in',
+          amount: coinsToCredit,
+          userId: existing.userId,
+          userName: existing.userName,
+          source: 'payment_terminal',
+          note: `Payment Terminal Choy Coins Cash-In (${existing.referenceCode})`,
+        });
+      }
       updatedTx.creditedAt = now;
       if (requestingUserId && existing.userId === requestingUserId) {
         updatedOwnDashboard = savedDash;
@@ -12123,7 +12427,7 @@ async function processDueTrialAutoDeduct(userId: string) {
     }
   }
 
-  // Check Employee DTR 30-day free trial auto-deduct
+  // Check Employee DTR 31-day free trial auto-deduct
   const dtrSub = dash.dtrSubscription;
   if (
     dtrSub &&
@@ -12139,7 +12443,7 @@ async function processDueTrialAutoDeduct(userId: string) {
         ...dtrSub,
         status: 'active',
         lastBilledAt: nowIso,
-        nextBillingAt: new Date(nowMs + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        nextBillingAt: new Date(nowMs + 31 * 24 * 60 * 60 * 1000).toISOString(),
       };
       dash.transactions = [
         {
@@ -12147,7 +12451,7 @@ async function processDueTrialAutoDeduct(userId: string) {
           walletType: 'wallet' as const,
           kind: 'subscription' as const,
           amount: -meta.pricePhp,
-          note: `Employee DTR Auto-Deduct after 30-Day Free Trial (${meta.label})`,
+          note: `Employee DTR Auto-Deduct after 31-Day Free Trial (${meta.label})`,
           createdAt: nowIso,
         },
         ...dash.transactions,
@@ -12187,7 +12491,7 @@ app.post('/api/choy/dtr/subscription', requireAuth, async (req: AuthedRequest, r
     const paymentDetails = String(req.body?.paymentDetails || '').trim().slice(0, 100);
     if (!paymentDetails) {
       return res.status(400).json({
-        error: 'Please fill up your Card or GCash payment details before starting your 30-day free trial.',
+        error: 'Please fill up your Card or GCash payment details before starting your 31-day free trial.',
       });
     }
     const dtrOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'dtr_subscription', req.body?.otpToken);
@@ -12198,7 +12502,7 @@ app.post('/api/choy/dtr/subscription', requireAuth, async (req: AuthedRequest, r
     const dash = await store.getUserDashboard(user.id);
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const trialEndsIso = new Date(nowMs + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const trialEndsIso = new Date(nowMs + 31 * 24 * 60 * 60 * 1000).toISOString();
     const meta = DTR_PLAN_CATALOG[plan];
 
     dash.dtrSubscription = {
@@ -12217,7 +12521,7 @@ app.post('/api/choy/dtr/subscription', requireAuth, async (req: AuthedRequest, r
         walletType: 'wallet' as const,
         kind: 'subscription' as const,
         amount: 0,
-        note: `Employee DTR ${meta.label} 30-Day Free Trial (Due Today ₱0 • ₱${meta.pricePhp}/mo after trial via ${paymentMethod === 'gcash' ? 'GCash' : 'Stripe Card'})`,
+        note: `Employee DTR ${meta.label} 31-Day Free Trial (Due Today ₱0 • ₱${meta.pricePhp}/mo after trial via ${paymentMethod === 'gcash' ? 'GCash' : 'Stripe Card'})`,
         createdAt: nowIso,
       },
       ...dash.transactions,
@@ -12265,7 +12569,7 @@ app.post('/api/choy/dtr/save', requireAuth, async (req: AuthedRequest, res: Resp
     const sub = dash.dtrSubscription;
     const isAllowed = user.role === 'admin' || (sub && (sub.status === 'trialing' || sub.status === 'active'));
     if (!isAllowed) {
-      return res.status(403).json({ error: 'Start your 30-day Employee DTR free trial first to save records.' });
+      return res.status(403).json({ error: 'Start your 31-day Employee DTR free trial first to save records.' });
     }
     const rawEmployees = Array.isArray(req.body?.employees) ? req.body.employees : [];
     const maxAllowed =
@@ -12890,13 +13194,16 @@ function getEmailOtpConfig(): {
   return { resendApiKey, brevoApiKey, emailFrom, smtpHost, smtpPort, smtpUser, smtpPass };
 }
 
-function isEmailOtpConfigured(): boolean {
+function getActiveEmailOtpProvider(): 'resend' | 'brevo' | 'smtp' | 'none' {
   const cfg = getEmailOtpConfig();
-  return (
-    Boolean(cfg.resendApiKey) ||
-    Boolean(cfg.brevoApiKey) ||
-    Boolean(cfg.smtpHost && cfg.smtpUser && cfg.smtpPass)
-  );
+  if (cfg.resendApiKey) return 'resend';
+  if (cfg.brevoApiKey) return 'brevo';
+  if (cfg.smtpHost && cfg.smtpUser && cfg.smtpPass) return 'smtp';
+  return 'none';
+}
+
+function isEmailOtpConfigured(): boolean {
+  return getActiveEmailOtpProvider() !== 'none';
 }
 
 function explainSmtpError(err: unknown): string {
@@ -13484,6 +13791,7 @@ app.get('/api/otp/status', async (req: Request, res: Response) => {
     semaphoreRequired,
     semaphoreConfigured: Boolean(apiKey),
     emailConfigured,
+    emailProvider: getActiveEmailOtpProvider(),
     allowEmailOtpFallback,
     allowPinBiometricFallback,
     hasWalletPin,
@@ -13674,6 +13982,7 @@ app.post('/api/otp/send-email', requireAuth, async (req: AuthedRequest, res: Res
     return res.json({
       ok: true,
       channel: 'email',
+      provider: dispatch.provider,
       maskedTarget: maskEmailAddress(normalizedEmail),
       codeLength: 6,
       expiresInSeconds: Math.floor(OTP_EXPIRY_MS / 1000),
@@ -13682,6 +13991,46 @@ app.post('/api/otp/send-email', requireAuth, async (req: AuthedRequest, res: Res
   } catch (err: unknown) {
     return res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to send Email OTP.',
+    });
+  }
+});
+
+app.post('/api/admin/otp/test-email', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    if (!isEmailOtpConfigured()) {
+      return res.status(503).json({
+        error: 'Email OTP is not configured on the server. Set BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER + SMTP_PASS.',
+      });
+    }
+    const targetEmail = normalizeEmailForOtp(String(req.body?.email || ''));
+    if (!targetEmail) {
+      return res.status(400).json({ error: 'Enter a valid recipient email address (e.g., choyjiez07@gmail.com).' });
+    }
+    const testCode = String(crypto.randomInt(100000, 1000000));
+    const dispatch = await dispatchEmailOtpCode({
+      toEmail: targetEmail,
+      purposeTitle: 'Choy Chat Admin Email OTP Test',
+      code: testCode,
+    });
+    if (!dispatch.ok) {
+      await store.appendErrorLog({
+        source: 'backend',
+        severity: 'error',
+        message: `Admin Email OTP test failed for ${maskEmailAddress(targetEmail)}: ${dispatch.error}`,
+      });
+      return res.status(502).json({ error: dispatch.error });
+    }
+    return res.json({
+      ok: true,
+      provider: dispatch.provider,
+      maskedTarget: maskEmailAddress(targetEmail),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to run Email OTP test.',
     });
   }
 });

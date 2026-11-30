@@ -339,7 +339,7 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Failed to activate 30-day free trial.');
+      if (!res.ok) throw new Error(data.error || 'Failed to activate 31-day free trial.');
       setSubscription(data.dtrSubscription || null);
       setShowPlanModalView(false);
       setDtrOtpToken(null);
@@ -348,7 +348,7 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
         onOwnDashboardUpdatedRef.current(data.ownDashboard);
       }
       setNotice(
-        `30-Day Free Trial activated for ${selectedPlanMeta.name}! Due today: ₱0.00. You can cancel anytime before trial ends.`
+        `31-Day Free Trial activated for ${selectedPlanMeta.name}! Due today: ₱0.00. You can cancel anytime before trial ends.`
       );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not activate free trial.');
@@ -570,13 +570,13 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
             31-Day All-Category Manhour &amp; Payroll Sheet
           </h2>
           <p className="text-xs text-emerald-200/90 mt-0.5">
-            Alphabetical Employee Roster · Caraga Rate Auto-Compute · 30-Day Free Trial (₱0 Due Today)
+            Alphabetical Employee Roster · Caraga Rate Auto-Compute · 31-Day Free Trial (₱0 Due Today)
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {subscription && (subscription.status === 'trialing' || subscription.status === 'active') && (
             <div className="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-mono">
-              {currentPlanMeta.name} ({subscription.status === 'trialing' ? '30-Day Free Trial' : 'Active'}) ·{' '}
+              {currentPlanMeta.name} ({subscription.status === 'trialing' ? '31-Day Free Trial' : 'Active'}) ·{' '}
               {employees.length}/{currentPlanMeta.maxEmployees === Infinity ? '∞' : currentPlanMeta.maxEmployees}
             </div>
           )}
@@ -586,7 +586,7 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
               onClick={() => setShowPlanModalView((v) => !v)}
               className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold"
             >
-              {showPlanModalView ? 'Back to DTR Sheet' : 'Plans & 30-Day Trial'}
+              {showPlanModalView ? 'Back to DTR Sheet' : 'Plans & 31-Day Trial'}
             </button>
           )}
           {subscription && (subscription.status === 'trialing' || subscription.status === 'active') && (
@@ -619,7 +619,7 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
         </div>
       )}
 
-      {/* SUBSCRIPTION & 30-DAY FREE TRIAL GATE */}
+      {/* SUBSCRIPTION & 31-DAY FREE TRIAL GATE */}
       {(!hasActiveAccess || showPlanModalView) && (
         <div className="space-y-5">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -640,7 +640,7 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
                   <div className="text-lg font-extrabold mt-1">{plan.name}</div>
                   <div className="font-mono text-2xl font-black mt-2 tabular-nums">
                     ₱{plan.pricePhp.toLocaleString()}
-                    <span className="text-xs font-normal opacity-80"> / month after 30-day trial</span>
+                    <span className="text-xs font-normal opacity-80"> / month after 31-day trial</span>
                   </div>
                   <div className="mt-3 pt-3 border-t border-current/15 text-xs font-bold flex items-center gap-1.5">
                     <Users className="w-4 h-4 text-[#FF5A1F]" />
@@ -658,7 +658,7 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 dark:border-emerald-800 pb-3">
               <div>
                 <h3 className="text-base font-extrabold text-emerald-950 dark:text-white">
-                  Start 30-Day Free Trial — {selectedPlanMeta.name}
+                  Start 31-Day Free Trial — {selectedPlanMeta.name}
                 </h3>
                 <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
                   Fill up your Card or GCash payment method first. Due today is <strong>₱0.00</strong>.
@@ -733,7 +733,7 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
 
             <div className="rounded-xl bg-emerald-50 dark:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800 p-3 text-xs text-emerald-800 dark:text-emerald-200 leading-relaxed">
               <ShieldCheck className="w-4 h-4 inline mr-1 text-emerald-600 dark:text-emerald-400" />
-              <strong>Due today is ₱0.00.</strong> After your 30-day free trial ends, you will be billed{' '}
+              <strong>Due today is ₱0.00.</strong> After your 31-day free trial ends, you will be billed{' '}
               <strong>₱{selectedPlanMeta.pricePhp.toLocaleString()}/month</strong> automatically unless you cancel.{' '}
               <strong>You can cancel anytime — no payment needed if you cancel before trial ends.</strong>
             </div>
@@ -755,7 +755,7 @@ export const EmployeeDtrPanel: React.FC<EmployeeDtrPanelProps> = ({
               className="w-full py-3 rounded-xl bg-[#FF5A1F] hover:bg-[#e54f18] text-white font-extrabold text-sm flex items-center justify-center gap-2 shadow disabled:opacity-50"
             >
               {startingTrial ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
-              Proceed to 30-Day Free Trial (Due Today ₱0.00)
+              Proceed to 31-Day Free Trial (Due Today ₱0.00)
             </button>
           </form>
         </div>

@@ -400,7 +400,7 @@ export const WalletQrPaymentSection: React.FC<WalletQrPaymentSectionProps> = ({
     }
     if (!hasSufficientBalance) {
       setLookupError(
-        `Insufficient ${targetReq.walletType === 'choy_wallet' ? 'CHOY Wallet' : 'Cash Wallet'} balance.`
+        `Insufficient ${targetReq.walletType === 'choy_wallet' ? 'Choy Coins' : 'Choy Wallet'} balance.`
       );
       return;
     }
@@ -520,8 +520,8 @@ export const WalletQrPaymentSection: React.FC<WalletQrPaymentSectionProps> = ({
                 </div>
               </div>
               <div className="text-right text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                <div>Cash: {formatWalletValue(dashboard.walletBalance, 'wallet')}</div>
-                <div>CHOY: {formatWalletValue(dashboard.choyWalletBalance, 'choy_wallet')}</div>
+                <div>Choy Wallet: {formatWalletValue(dashboard.walletBalance, 'wallet')}</div>
+                <div>Choy Coins: {formatWalletValue(dashboard.choyWalletBalance, 'choy_wallet')}</div>
               </div>
             </div>
 
@@ -550,7 +550,7 @@ export const WalletQrPaymentSection: React.FC<WalletQrPaymentSectionProps> = ({
                     <Wallet className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-extrabold truncate">Cash Wallet</div>
+                    <div className="text-xs font-extrabold truncate">Choy Wallet</div>
                     <div className="text-[11px] opacity-75 truncate">PHP (₱)</div>
                   </div>
                 </button>
@@ -574,8 +574,8 @@ export const WalletQrPaymentSection: React.FC<WalletQrPaymentSectionProps> = ({
                     <Coins className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <div className="text-xs font-extrabold truncate">CHOY Wallet</div>
-                    <div className="text-[11px] opacity-75 truncate">CHOY Coins</div>
+                    <div className="text-xs font-extrabold truncate">Choy Coins</div>
+                    <div className="text-[11px] opacity-75 truncate">CHOY</div>
                   </div>
                 </button>
               </div>
@@ -701,7 +701,7 @@ export const WalletQrPaymentSection: React.FC<WalletQrPaymentSectionProps> = ({
                   Ready to Accept App Wallet Payments
                 </div>
                 <p className="text-xs text-slate-600 dark:text-slate-300 max-w-sm mx-auto leading-relaxed">
-                  Choose Cash Wallet or CHOY Wallet, set a fixed or open amount, and tap{' '}
+                  Choose Choy Wallet or Choy Coins, set a fixed or open amount, and tap{' '}
                   <strong>Generate Wallet Payment QR</strong>. Other users can scan the QR or enter the code to pay you instantly with zero manual verification wait.
                 </p>
               </div>
@@ -722,7 +722,7 @@ export const WalletQrPaymentSection: React.FC<WalletQrPaymentSectionProps> = ({
                   </div>
                   <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
                     Paid by <strong className="text-slate-900 dark:text-white">{activeReceiveReq.payerName}</strong> · Credited directly to your{' '}
-                    {activeReceiveReq.walletType === 'choy_wallet' ? 'CHOY Wallet' : 'Cash Wallet'}.
+                    {activeReceiveReq.walletType === 'choy_wallet' ? 'Choy Coins' : 'Choy Wallet'}.
                   </p>
                 </div>
 
@@ -774,7 +774,7 @@ export const WalletQrPaymentSection: React.FC<WalletQrPaymentSectionProps> = ({
                   </div>
                   <div className="text-right">
                     <div className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                      {activeReceiveReq.walletType === 'choy_wallet' ? 'CHOY Wallet' : 'Cash Wallet'}
+                      {activeReceiveReq.walletType === 'choy_wallet' ? 'Choy Coins' : 'Choy Wallet'}
                     </div>
                     <div className="font-mono text-xs font-black text-slate-900 dark:text-white mt-0.5">
                       {activeReceiveReq.code}
@@ -1040,7 +1040,7 @@ export const WalletQrPaymentSection: React.FC<WalletQrPaymentSectionProps> = ({
                     {targetReq.recipientName}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                    {targetReq.code} · {targetReq.walletType === 'choy_wallet' ? 'CHOY Wallet' : 'Cash Wallet'}
+                    {targetReq.code} · {targetReq.walletType === 'choy_wallet' ? 'Choy Coins' : 'Choy Wallet'}
                   </div>
                 </div>
                 <span
@@ -1094,7 +1094,7 @@ export const WalletQrPaymentSection: React.FC<WalletQrPaymentSectionProps> = ({
               {/* Payer Available Balance */}
               <div className="flex items-center justify-between text-xs px-1">
                 <span className="text-slate-600 dark:text-slate-400">
-                  Your {targetReq.walletType === 'choy_wallet' ? 'CHOY Wallet' : 'Cash Wallet'} Balance
+                  Your {targetReq.walletType === 'choy_wallet' ? 'Choy Coins' : 'Choy Wallet'} Balance
                 </span>
                 <span
                   className={`font-mono font-black tabular-nums ${

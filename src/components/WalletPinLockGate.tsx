@@ -17,7 +17,7 @@ import {
 } from '../utils/walletBiometrics';
 
 interface WalletPinLockGateProps {
-  walletLabel: 'Wallet' | 'Choy Wallet';
+  walletLabel: 'Wallet' | 'Choy Wallet' | 'Choy Coins';
   userName: string;
   hasWalletPin: boolean;
   hasWalletBiometric?: boolean;
@@ -263,7 +263,7 @@ export const WalletPinLockGate: React.FC<WalletPinLockGateProps> = ({
       ? `Unlock with ${walletBiometricDeviceLabel || 'Fingerprint / Face ID'} or enter your 4–6 digit Wallet PIN for ${userName}.`
       : `Enter your 4–6 digit Wallet PIN to view balances and transactions for ${userName}.`
     : setupStage === 'create'
-    ? 'Protect your Wallet and Choy Wallet with a 4–6 digit PIN required each time you open them.'
+    ? 'Protect your Choy Wallet and Choy Coins with a 4–6 digit PIN required each time you open them.'
     : 'Re-enter your new Wallet PIN to confirm and unlock your wallet.';
 
   return (

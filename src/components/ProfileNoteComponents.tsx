@@ -10,6 +10,8 @@ export interface ProfileNoteRecord {
   expiresAt: string;
 }
 
+const DEFAULT_NOTE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 export function formatNoteTimeLeft(expiresAt: string): string {
   const diffMs = Date.parse(expiresAt) - Date.now();
   if (!Number.isFinite(diffMs) || diffMs <= 0) return 'Expired';
@@ -18,6 +20,15 @@ export function formatNoteTimeLeft(expiresAt: string): string {
   const hrs = Math.floor(totalMins / 60);
   const mins = totalMins % 60;
   return mins > 0 ? `${hrs}h ${mins}m left` : `${hrs}h left`;
+}
+
+function formatCountdownClock(remainingMs: number): string {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return '00:00:00';
+  const totalSec = Math.floor(remainingMs / 1000);
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
 export function isProfileNoteActive(note?: ProfileNoteRecord | null): note is ProfileNoteRecord {
@@ -43,22 +54,49 @@ export const ProfileNoteComposerModal: React.FC<ProfileNoteComposerModalProps> =
   onSave,
   onClear,
 }) => {
-  const activeCurrent = isProfileNoteActive(currentNote) ? currentNote : null;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const activeCurrent =
+    currentNote && currentNote.text && Number.isFinite(Date.parse(currentNote.expiresAt)) && Date.parse(currentNote.expiresAt) > nowMs
+      ? currentNote
+      : null;
+
   const [text, setText] = useState(activeCurrent?.text || '');
   const [emoji, setEmoji] = useState(activeCurrent?.emoji || '💬');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (open) {
-      const next = isProfileNoteActive(currentNote) ? currentNote : null;
-      setText(next?.text || '');
-      setEmoji(next?.emoji || '💬');
-      setError(null);
-    }
+    if (!open) return;
+    setNowMs(Date.now());
+    const next = isProfileNoteActive(currentNote) ? currentNote : null;
+    setText(next?.text || '');
+    setEmoji(next?.emoji || '💬');
+    setError(null);
+
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
   }, [open, currentNote]);
 
   if (!open) return null;
+
+  const expMs = activeCurrent ? Date.parse(activeCurrent.expiresAt) : 0;
+  const createdMs = activeCurrent ? Date.parse(activeCurrent.createdAt) : 0;
+  const totalWindowMs =
+    activeCurrent && Number.isFinite(createdMs) && expMs > createdMs
+      ? expMs - createdMs
+      : DEFAULT_NOTE_WINDOW_MS;
+  const remainingMs = activeCurrent ? Math.max(0, expMs - nowMs) : 0;
+  const progressPct = activeCurrent
+    ? Math.max(0, Math.min(100, (remainingMs / Math.max(1, totalWindowMs)) * 100))
+    : 0;
+  const barToneClass =
+    remainingMs <= 60 * 60 * 1000
+      ? 'bg-rose-500'
+      : remainingMs <= 4 * 60 * 60 * 1000
+      ? 'bg-orange-500'
+      : 'bg-amber-500';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -94,12 +132,7 @@ export const ProfileNoteComposerModal: React.FC<ProfileNoteComposerModalProps> =
     <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-md w-full shadow-2xl space-y-4">
         <div className="flex items-center justify-between">
-          <div>
-            <h3 className="text-base font-black text-slate-950 dark:text-white">Profile Icon Note (24h)</h3>
-            <p className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
-              <Clock className="w-3 h-3 text-amber-500" /> Visible on your profile icon — expires in 24 hours like My Day
-            </p>
-          </div>
+          <h3 className="text-base font-black text-slate-950 dark:text-white">Profile Note</h3>
           <button
             type="button"
             onClick={onClose}
@@ -108,6 +141,33 @@ export const ProfileNoteComposerModal: React.FC<ProfileNoteComposerModalProps> =
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {activeCurrent && (
+          <div className="rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-bold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
+                <Clock className="w-3.5 h-3.5 text-amber-500" />
+                <span>Time Remaining</span>
+              </span>
+              <span className="font-mono font-black tabular-nums text-slate-950 dark:text-amber-300">
+                {formatCountdownClock(remainingMs)}
+              </span>
+            </div>
+            <div
+              className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
+              role="progressbar"
+              aria-valuenow={Math.round(progressPct)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="Profile note remaining time"
+            >
+              <div
+                className={`h-full rounded-full transition-all duration-700 ${barToneClass}`}
+                style={{ width: `${progressPct.toFixed(2)}%` }}
+              />
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="flex flex-wrap gap-1.5">
@@ -133,7 +193,7 @@ export const ProfileNoteComposerModal: React.FC<ProfileNoteComposerModalProps> =
               maxLength={100}
               value={text}
               onChange={(e) => setText(e.target.value)}
-              placeholder="Share a quick thought on your profile icon..."
+              placeholder="Write a note..."
               className="w-full px-3.5 py-2.5 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-950 dark:text-white focus:outline-none focus:border-amber-500 resize-none"
             />
             <div className="text-[10px] text-slate-400 text-right mt-1">{text.length}/100</div>
@@ -168,7 +228,7 @@ export const ProfileNoteComposerModal: React.FC<ProfileNoteComposerModalProps> =
               disabled={busy || !text.trim()}
               className="flex-1 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black shadow disabled:opacity-50"
             >
-              {busy ? 'Sharing...' : activeCurrent ? 'Update 24h Note' : 'Share 24h Note'}
+              {busy ? 'Sharing...' : activeCurrent ? 'Update Note' : 'Share Note'}
             </button>
           </div>
         </form>
@@ -209,16 +269,15 @@ export const ProfileNotesStrip: React.FC<ProfileNotesStripProps> = ({
   return (
     <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 shadow-xs space-y-2">
       <div className="flex items-center justify-between">
-        <div className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-          <Clock className="w-3.5 h-3.5 text-amber-500" />
-          <span>Profile Notes (Expires in 24h · My Day Style)</span>
+        <div className="text-[11px] font-black uppercase tracking-wider text-slate-700 dark:text-slate-300">
+          Notes
         </div>
         <button
           type="button"
           onClick={onOpenMyNoteEditor}
           className="text-[11px] font-bold text-amber-600 dark:text-amber-400 hover:underline"
         >
-          {myNote ? 'Edit My Note' : '+ Add Note'}
+          {myNote ? 'Edit Note' : '+ Add Note'}
         </button>
       </div>
 
@@ -278,7 +337,7 @@ export const ProfileNotesStrip: React.FC<ProfileNotesStripProps> = ({
         })}
       </div>
 
-      {/* Inspect Another Member's 24h Note */}
+      {/* Inspect Another Member's Note */}
       {inspectNote && (
         <div className="fixed inset-0 z-[120] bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4 text-center">
