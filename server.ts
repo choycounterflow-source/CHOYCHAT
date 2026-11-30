@@ -71,6 +71,7 @@ import {
   getR2VaultBackupStatus,
   inferMediaContentTypeFromPath,
   isR2DiaryConfigured,
+  isR2VaultAuthSuspended,
   isR2VaultConfigured,
   loadEncryptedDiaryFromR2,
   loadEncryptedVaultFromR2,
@@ -537,13 +538,13 @@ let r2VaultBackupInFlight = false;
 let r2VaultLastAutoSavedAt: string | null = null;
 
 function scheduleR2VaultAutoBackup(reason: string) {
-  if (!isR2VaultConfigured()) return;
+  if (!isR2VaultConfigured() || isR2VaultAuthSuspended()) return;
   if (r2VaultBackupTimer) {
     clearTimeout(r2VaultBackupTimer);
   }
   r2VaultBackupTimer = setTimeout(async () => {
     r2VaultBackupTimer = null;
-    if (r2VaultBackupInFlight) return;
+    if (r2VaultBackupInFlight || isR2VaultAuthSuspended()) return;
     r2VaultBackupInFlight = true;
     try {
       const snapshot = await store.exportCloudBackup();
@@ -553,7 +554,9 @@ function scheduleR2VaultAutoBackup(reason: string) {
         `[R2Vault] Auto-backed up ${snapshot.users.length} account(s) to encrypted R2 vault (${reason}, ${saved.sizeBytes} bytes).`
       );
     } catch (err: unknown) {
-      console.warn('[R2Vault] Auto-backup skipped/failed:', err instanceof Error ? err.message : err);
+      if (!isR2VaultAuthSuspended()) {
+        console.warn('[R2Vault] Auto-backup skipped/failed:', err instanceof Error ? err.message : err);
+      }
     } finally {
       r2VaultBackupInFlight = false;
     }
@@ -8416,7 +8419,9 @@ async function startServer() {
     if (store.storageMode !== 'postgres' && isR2VaultConfigured()) {
       const current = await store.exportCloudBackup();
       if (current.users.length <= 1) {
-        const loaded = await loadEncryptedVaultFromR2<Awaited<ReturnType<typeof store.exportCloudBackup>>>();
+        const loaded = await loadEncryptedVaultFromR2<Awaited<ReturnType<typeof store.exportCloudBackup>>>({
+          silentOnAuthError: true,
+        });
         if (loaded?.snapshot && Array.isArray(loaded.snapshot.users) && loaded.snapshot.users.length > 0) {
           const restored = await store.restoreCloudBackup({
             users: loaded.snapshot.users,
@@ -8429,11 +8434,15 @@ async function startServer() {
           console.log(
             `[R2Vault] Auto-restored ${restored.restoredUsersCount} user account(s) from encrypted Cloudflare R2 vault (saved ${loaded.savedAt}).`
           );
+        } else if (isR2VaultAuthSuspended()) {
+          console.log(
+            '[R2Vault] Cloud auto-restore paused (R2 credentials not accepted by endpoint); continuing with local storage.'
+          );
         }
       }
     }
   } catch (err: unknown) {
-    console.warn('[R2Vault] Startup auto-restore check skipped:', err instanceof Error ? err.message : err);
+    console.log('[R2Vault] Startup auto-restore check skipped:', err instanceof Error ? err.message : err);
   }
 
   const candidateDistPaths = [

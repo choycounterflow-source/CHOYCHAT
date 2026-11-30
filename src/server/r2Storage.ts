@@ -56,7 +56,7 @@ const R2_ALLOWED_MIME_MAP: Record<string, MimeSpec> = {
 };
 
 function stripOuterQuotes(val: string): string {
-  const t = val.trim();
+  const t = val.replace(/[\r\n]+/g, '').trim();
   if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
     return t.slice(1, -1).trim();
   }
@@ -176,6 +176,80 @@ function hmacSha256(key: Buffer, data: string): Buffer {
   return crypto.createHmac('sha256', key).update(data, 'utf8').digest();
 }
 
+function encodeRfc3986Segment(segment: string): string {
+  return encodeURIComponent(segment).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+function normalizeCanonicalUri(uri: string): string {
+  const withLeadingSlash = uri.startsWith('/') ? uri : `/${uri}`;
+  return withLeadingSlash
+    .split('/')
+    .map((segment) => encodeRfc3986Segment(decodeURIComponentSafe(segment)))
+    .join('/');
+}
+
+function decodeURIComponentSafe(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+let cachedDerivedSecretKeySource = '';
+let cachedDerivedSecretKeyValue = '';
+let r2VaultAuthSuspendedReason: string | null = null;
+
+export function isR2VaultAuthSuspended(): boolean {
+  return r2VaultAuthSuspendedReason !== null;
+}
+
+export function getR2VaultAuthSuspendedReason(): string | null {
+  return r2VaultAuthSuspendedReason;
+}
+
+function resolveSigningSecret(rawSecret: string): string {
+  if (cachedDerivedSecretKeySource && cachedDerivedSecretKeySource === rawSecret && cachedDerivedSecretKeyValue) {
+    return cachedDerivedSecretKeyValue;
+  }
+  return rawSecret;
+}
+
+function formatR2ErrorDetail(prefix: string, status: number, bodyText: string): {
+  message: string;
+  code: string;
+  isAuthError: boolean;
+} {
+  const codeMatch = bodyText.match(/<Code>([\s\S]*?)<\/Code>/i);
+  const msgMatch = bodyText.match(/<Message>([\s\S]*?)<\/Message>/i);
+  const code = codeMatch ? codeMatch[1].trim() : '';
+  const msg = msgMatch ? msgMatch[1].trim() : '';
+  const isAuthError =
+    status === 401 ||
+    status === 403 ||
+    code === 'SignatureDoesNotMatch' ||
+    code === 'InvalidAccessKeyId' ||
+    code === 'AccessDenied';
+
+  if (code) {
+    const cleanMsg = msg ? `: ${msg.slice(0, 140)}` : '';
+    return {
+      message: `${prefix} (HTTP ${status} ${code})${cleanMsg}`,
+      code,
+      isAuthError,
+    };
+  }
+  const cleanFallback = bodyText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return {
+    message: `${prefix} (HTTP ${status})${cleanFallback ? `: ${cleanFallback.slice(0, 140)}` : ''}`,
+    code,
+    isAuthError,
+  };
+}
+
 interface SignedR2RequestOptions {
   method: 'GET' | 'HEAD' | 'PUT' | 'DELETE';
   accountId: string;
@@ -193,6 +267,7 @@ function signR2Request(opts: SignedR2RequestOptions): {
 } {
   const now = new Date();
   const host = `${opts.accountId}.r2.cloudflarestorage.com`;
+  const canonicalUri = normalizeCanonicalUri(opts.canonicalUri);
   const payloadHash = sha256Hex(opts.payload ?? Buffer.alloc(0));
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
   const dateStamp = amzDate.slice(0, 8);
@@ -225,7 +300,7 @@ function signR2Request(opts: SignedR2RequestOptions): {
 
   const canonicalRequest = [
     opts.method,
-    opts.canonicalUri,
+    canonicalUri,
     query,
     canonicalHeaders,
     '',
@@ -248,8 +323,50 @@ function signR2Request(opts: SignedR2RequestOptions): {
 
   outgoingHeaders.Authorization = `AWS4-HMAC-SHA256 Credential=${opts.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
-  const url = `https://${host}${opts.canonicalUri}${query ? `?${query}` : ''}`;
+  const url = `https://${host}${canonicalUri}${query ? `?${query}` : ''}`;
   return { url, headers: outgoingHeaders };
+}
+
+async function fetchSignedR2Request(
+  opts: SignedR2RequestOptions,
+  timeoutMs = 15000
+): Promise<Response> {
+  const effectiveSecret = resolveSigningSecret(opts.secretAccessKey);
+  const body = opts.payload ? new Uint8Array(opts.payload) : undefined;
+  const firstSigned = signR2Request({ ...opts, secretAccessKey: effectiveSecret });
+  const firstRes = await fetch(firstSigned.url, {
+    method: opts.method,
+    headers: firstSigned.headers,
+    body,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  // Cloudflare R2 Secret Access Keys are 64-char hex (SHA-256 of the R2 API Token value).
+  // If a user pasted the raw API Token value into R2_SECRET_ACCESS_KEY, R2 returns 403
+  // SignatureDoesNotMatch; retry once with SHA-256(secret) to recover automatically.
+  const isHex64 = /^[a-f0-9]{64}$/i.test(opts.secretAccessKey);
+  if (firstRes.status === 403 && !isHex64 && effectiveSecret === opts.secretAccessKey) {
+    const derivedSecret = sha256Hex(opts.secretAccessKey);
+    const retrySigned = signR2Request({ ...opts, secretAccessKey: derivedSecret });
+    const retryRes = await fetch(retrySigned.url, {
+      method: opts.method,
+      headers: retrySigned.headers,
+      body,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (retryRes.status !== 403 && retryRes.status !== 401) {
+      cachedDerivedSecretKeySource = opts.secretAccessKey;
+      cachedDerivedSecretKeyValue = derivedSecret;
+      r2VaultAuthSuspendedReason = null;
+      return retryRes;
+    }
+    return retryRes;
+  }
+
+  if (firstRes.status !== 403 && firstRes.status !== 401) {
+    r2VaultAuthSuspendedReason = null;
+  }
+  return firstRes;
 }
 
 export async function uploadToR2Storage(
@@ -296,28 +413,26 @@ export async function uploadToR2Storage(
       : mimeType;
   const cacheControl = 'public, max-age=31536000, immutable';
 
-  const signed = signR2Request({
-    method: 'PUT',
-    accountId,
-    accessKeyId,
-    secretAccessKey,
-    canonicalUri,
-    payload: buffer,
-    extraHeaders: {
-      'Content-Type': contentType,
-      'Cache-Control': cacheControl,
+  const uploadRes = await fetchSignedR2Request(
+    {
+      method: 'PUT',
+      accountId,
+      accessKeyId,
+      secretAccessKey,
+      canonicalUri,
+      payload: buffer,
+      extraHeaders: {
+        'Content-Type': contentType,
+        'Cache-Control': cacheControl,
+      },
     },
-  });
-
-  const uploadRes = await fetch(signed.url, {
-    method: 'PUT',
-    headers: signed.headers,
-    body: new Uint8Array(buffer),
-  });
+    30000
+  );
 
   if (!uploadRes.ok) {
     const detail = await uploadRes.text().catch(() => '');
-    throw new Error(`Cloudflare R2 upload failed (HTTP ${uploadRes.status})${detail ? `: ${detail.slice(0, 140)}` : ''}`);
+    const parsedErr = formatR2ErrorDetail('Cloudflare R2 upload failed', uploadRes.status, detail);
+    throw new Error(parsedErr.message);
   }
 
   return {
@@ -934,20 +1049,18 @@ export async function getR2VaultBackupStatus(): Promise<R2VaultStatus> {
   }
 
   const canonicalUri = `/${coords.bucket}/${coords.objectKey}`;
-  const signed = signR2Request({
-    method: 'HEAD',
-    accountId: coords.accountId,
-    accessKeyId: coords.accessKeyId,
-    secretAccessKey: coords.secretAccessKey,
-    canonicalUri,
-  });
 
   try {
-    const res = await fetch(signed.url, {
-      method: 'HEAD',
-      headers: signed.headers,
-      signal: AbortSignal.timeout(10000),
-    });
+    const res = await fetchSignedR2Request(
+      {
+        method: 'HEAD',
+        accountId: coords.accountId,
+        accessKeyId: coords.accessKeyId,
+        secretAccessKey: coords.secretAccessKey,
+        canonicalUri,
+      },
+      10000
+    );
     if (res.status === 404) {
       return {
         configured: true,
@@ -960,6 +1073,10 @@ export async function getR2VaultBackupStatus(): Promise<R2VaultStatus> {
       };
     }
     if (!res.ok) {
+      const detailText =
+        res.status === 403 || res.status === 401
+          ? 'Cloudflare R2 rejected credentials (HTTP 403). Verify R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY (use S3 Access Key + Secret Access Key).'
+          : `Cloudflare R2 returned HTTP ${res.status} while checking vault status.`;
       return {
         configured: true,
         bucket: coords.bucket,
@@ -967,7 +1084,7 @@ export async function getR2VaultBackupStatus(): Promise<R2VaultStatus> {
         lastModified: null,
         sizeBytes: null,
         encrypted: true,
-        detail: `Cloudflare R2 returned HTTP ${res.status} while checking vault status.`,
+        detail: detailText,
       };
     }
     const lastModHeader = res.headers.get('last-modified');
@@ -1020,29 +1137,29 @@ export async function saveEncryptedVaultToR2<T>(snapshot: T): Promise<R2VaultSav
   const payloadBuf = Buffer.from(JSON.stringify(envelope), 'utf8');
 
   const canonicalUri = `/${coords.bucket}/${coords.objectKey}`;
-  const signed = signR2Request({
-    method: 'PUT',
-    accountId: coords.accountId,
-    accessKeyId: coords.accessKeyId,
-    secretAccessKey: coords.secretAccessKey,
-    canonicalUri,
-    payload: payloadBuf,
-    extraHeaders: {
-      'Content-Type': 'application/octet-stream',
-      'Cache-Control': 'no-store',
+  const res = await fetchSignedR2Request(
+    {
+      method: 'PUT',
+      accountId: coords.accountId,
+      accessKeyId: coords.accessKeyId,
+      secretAccessKey: coords.secretAccessKey,
+      canonicalUri,
+      payload: payloadBuf,
+      extraHeaders: {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      },
     },
-  });
-
-  const res = await fetch(signed.url, {
-    method: 'PUT',
-    headers: signed.headers,
-    body: new Uint8Array(payloadBuf),
-    signal: AbortSignal.timeout(15000),
-  });
+    15000
+  );
 
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
-    throw new Error(`Cloudflare R2 vault save failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+    const parsedErr = formatR2ErrorDetail('Cloudflare R2 vault save failed', res.status, detail);
+    if (parsedErr.isAuthError) {
+      r2VaultAuthSuspendedReason = parsedErr.code || `HTTP ${res.status}`;
+    }
+    throw new Error(parsedErr.message);
   }
 
   return {
@@ -1053,33 +1170,39 @@ export async function saveEncryptedVaultToR2<T>(snapshot: T): Promise<R2VaultSav
   };
 }
 
-export async function loadEncryptedVaultFromR2<T>(): Promise<R2VaultLoadResult<T> | null> {
+export async function loadEncryptedVaultFromR2<T>(options?: {
+  silentOnAuthError?: boolean;
+}): Promise<R2VaultLoadResult<T> | null> {
   const coords = getR2VaultCoordinates();
   if (!coords) {
     return null;
   }
 
   const canonicalUri = `/${coords.bucket}/${coords.objectKey}`;
-  const signed = signR2Request({
-    method: 'GET',
-    accountId: coords.accountId,
-    accessKeyId: coords.accessKeyId,
-    secretAccessKey: coords.secretAccessKey,
-    canonicalUri,
-  });
-
-  const res = await fetch(signed.url, {
-    method: 'GET',
-    headers: signed.headers,
-    signal: AbortSignal.timeout(15000),
-  });
+  const res = await fetchSignedR2Request(
+    {
+      method: 'GET',
+      accountId: coords.accountId,
+      accessKeyId: coords.accessKeyId,
+      secretAccessKey: coords.secretAccessKey,
+      canonicalUri,
+    },
+    15000
+  );
 
   if (res.status === 404) {
     return null;
   }
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
-    throw new Error(`Cloudflare R2 vault load failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+    const parsedErr = formatR2ErrorDetail('Cloudflare R2 vault load failed', res.status, detail);
+    if (parsedErr.isAuthError) {
+      r2VaultAuthSuspendedReason = parsedErr.code || `HTTP ${res.status}`;
+      if (options?.silentOnAuthError) {
+        return null;
+      }
+    }
+    throw new Error(parsedErr.message);
   }
 
   const rawText = await res.text();

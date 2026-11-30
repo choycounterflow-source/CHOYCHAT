@@ -1,11 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Gamepad2, Trophy, RotateCcw, Sparkles, Star, Award, Zap, Heart, Coins, Ticket, Flame, RefreshCw, CheckCircle2, History, Activity, BarChart3, ShieldAlert, TrendingUp, Clock, Megaphone, Delete, Layers } from 'lucide-react';
+import { Gamepad2, Trophy, RotateCcw, Sparkles, Star, Award, Zap, Heart, Coins, Ticket, Flame, RefreshCw, CheckCircle2, History, Activity, BarChart3, ShieldAlert, TrendingUp, Clock, Megaphone, Delete, Layers, Gift } from 'lucide-react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { TongitsGamePanel } from './TongitsGamePanel';
 import { SwertresBallRow, getSwertresDrawWindow, type SwertresDrawWindowInfo } from './SwertresBallRow';
 import { PhilippinesLottoBoard, type PcsoLiveSnapshot } from './PhilippinesLottoBoard';
 import { RoletaGameModal } from './RoletaGameModal';
-import { GamesDailyCheckInCard } from './GamesDailyCheckInCard';
+import {
+  GamesDailyCheckInCard,
+  formatCountdown,
+  getCheckInStatusSnapshot,
+  readLastCheckInTimestamp,
+  type GamesCheckInStatusSnapshot,
+} from './GamesDailyCheckInCard';
 import type { UserDashboardData } from './UserDashboardPanels';
 
 interface GamesPanelProps {
@@ -265,6 +271,11 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
     window.addEventListener('choy:reset-local-coins', handleResetLocalCoins);
     return () => window.removeEventListener('choy:reset-local-coins', handleResetLocalCoins);
   }, []);
+
+  const checkInSectionRef = React.useRef<HTMLElement | null>(null);
+  const [checkInStatus, setCheckInStatus] = useState<GamesCheckInStatusSnapshot>(() =>
+    getCheckInStatusSnapshot(readLastCheckInTimestamp(currentUser.id))
+  );
 
   const handleDailyCheckInReward = React.useCallback((coins: number, tier: string) => {
     setScore((prev) => prev + coins);
@@ -841,9 +852,41 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
             <p className={`text-sm ${theme.textMuted}`}>Play arcade games, Swertres live (1₱=400₱ win), and NBA Live match scores & team topups!</p>
           </div>
         </div>
-        <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/20 px-4 py-2 rounded-xl text-amber-600 dark:text-amber-400 font-bold text-sm">
-          <Coins className="w-4 h-4" />
-          <span>{score} Choy Coins</span>
+        <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              checkInSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+            }
+            aria-live="polite"
+            className={`min-h-[40px] px-4 py-2 rounded-xl font-bold text-sm inline-flex items-center gap-2 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+              checkInStatus.canClaim
+                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm'
+                : 'border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-mono tabular-nums hover:bg-emerald-500/15'
+            }`}
+            title={
+              checkInStatus.canClaim
+                ? 'Daily 24-hour mystery coin bonus is ready to claim'
+                : 'Time remaining until next 24-hour mystery coin bonus'
+            }
+          >
+            {checkInStatus.canClaim ? (
+              <>
+                <Gift className="w-4 h-4 shrink-0" />
+                <span>Mystery Bonus Ready</span>
+              </>
+            ) : (
+              <>
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>Next Bonus: {formatCountdown(checkInStatus.msRemaining)}</span>
+              </>
+            )}
+          </button>
+
+          <div className="min-h-[40px] flex items-center gap-2 bg-amber-500/10 border border-amber-500/20 px-4 py-2 rounded-xl text-amber-600 dark:text-amber-400 font-bold text-sm whitespace-nowrap shrink-0 tabular-nums">
+            <Coins className="w-4 h-4 shrink-0" />
+            <span>{score.toLocaleString()} Choy Coins</span>
+          </div>
         </div>
       </div>
 
@@ -859,6 +902,8 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
         userId={currentUser.id}
         theme={theme}
         onAwardCoins={handleDailyCheckInReward}
+        onStatusChange={setCheckInStatus}
+        sectionRef={checkInSectionRef}
       />
 
       {/* 18+ Age Reminder Checkbox Banner (Required before playing any game or placing bets) */}

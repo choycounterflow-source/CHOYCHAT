@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Clock, Coins, Gift } from 'lucide-react';
 
-const CHECKIN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+export const CHECKIN_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const STREAK_WINDOW_MS = 48 * 60 * 60 * 1000;
 
 interface MysteryRewardOption {
@@ -27,6 +27,13 @@ interface CheckInMeta {
   totalCoinsWon: number;
 }
 
+export interface GamesCheckInStatusSnapshot {
+  lastCheckInTs: number | null;
+  msRemaining: number;
+  canClaim: boolean;
+  progressPercent: number;
+}
+
 interface GamesDailyCheckInCardProps {
   userId: string;
   theme: {
@@ -36,9 +43,11 @@ interface GamesDailyCheckInCardProps {
     textMuted: string;
   };
   onAwardCoins: (coins: number, tier: MysteryRewardOption['tier']) => void;
+  onStatusChange?: (status: GamesCheckInStatusSnapshot) => void;
+  sectionRef?: React.RefObject<HTMLElement | null>;
 }
 
-function getTimestampStorageKey(userId: string): string {
+export function getTimestampStorageKey(userId: string): string {
   return `choy_games_daily_checkin_ts_${userId}`;
 }
 
@@ -46,7 +55,7 @@ function getMetaStorageKey(userId: string): string {
   return `choy_games_daily_checkin_meta_${userId}`;
 }
 
-function readLastCheckInTimestamp(userId: string): number | null {
+export function readLastCheckInTimestamp(userId: string): number | null {
   try {
     const raw = localStorage.getItem(getTimestampStorageKey(userId));
     if (!raw) return null;
@@ -55,6 +64,29 @@ function readLastCheckInTimestamp(userId: string): number | null {
   } catch {
     return null;
   }
+}
+
+export function getCheckInStatusSnapshot(
+  lastCheckInTs: number | null,
+  nowMs: number = Date.now()
+): GamesCheckInStatusSnapshot {
+  if (lastCheckInTs === null) {
+    return {
+      lastCheckInTs: null,
+      msRemaining: 0,
+      canClaim: true,
+      progressPercent: 100,
+    };
+  }
+  const elapsed = Math.max(0, nowMs - lastCheckInTs);
+  const msRemaining = Math.max(0, CHECKIN_COOLDOWN_MS - elapsed);
+  const progressPercent = Math.min(100, Math.max(0, (elapsed / CHECKIN_COOLDOWN_MS) * 100));
+  return {
+    lastCheckInTs,
+    msRemaining,
+    canClaim: msRemaining === 0,
+    progressPercent,
+  };
 }
 
 function readCheckInMeta(userId: string): CheckInMeta | null {
@@ -93,12 +125,29 @@ function pickMysteryReward(): MysteryRewardOption {
   return MYSTERY_REWARD_POOL[0];
 }
 
-function formatCountdown(msRemaining: number): string {
+export function formatCountdownParts(msRemaining: number): {
+  hours: string;
+  minutes: string;
+  seconds: string;
+  formatted: string;
+} {
   const totalSec = Math.max(0, Math.ceil(msRemaining / 1000));
-  const hours = Math.floor(totalSec / 3600);
-  const minutes = Math.floor((totalSec % 3600) / 60);
-  const seconds = totalSec % 60;
-  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const hours = String(h).padStart(2, '0');
+  const minutes = String(m).padStart(2, '0');
+  const seconds = String(s).padStart(2, '0');
+  return {
+    hours,
+    minutes,
+    seconds,
+    formatted: `${hours}:${minutes}:${seconds}`,
+  };
+}
+
+export function formatCountdown(msRemaining: number): string {
+  return formatCountdownParts(msRemaining).formatted;
 }
 
 function playCoinChime(isHighTier: boolean): void {
@@ -135,6 +184,8 @@ export const GamesDailyCheckInCard: React.FC<GamesDailyCheckInCardProps> = ({
   userId,
   theme,
   onAwardCoins,
+  onStatusChange,
+  sectionRef,
 }) => {
   const [lastCheckInTs, setLastCheckInTs] = useState<number | null>(() =>
     readLastCheckInTimestamp(userId)
@@ -178,9 +229,15 @@ export const GamesDailyCheckInCard: React.FC<GamesDailyCheckInCardProps> = ({
     };
   }, []);
 
-  const msRemaining =
-    lastCheckInTs !== null ? Math.max(0, lastCheckInTs + CHECKIN_COOLDOWN_MS - nowMs) : 0;
-  const canClaim = msRemaining === 0 && !revealing;
+  const statusSnapshot = getCheckInStatusSnapshot(lastCheckInTs, nowMs);
+  const { msRemaining, progressPercent } = statusSnapshot;
+  const canClaim = statusSnapshot.canClaim && !revealing;
+  const countdown = formatCountdownParts(msRemaining);
+
+  // Sync live status snapshot back to GamesPanel header indicator
+  useEffect(() => {
+    onStatusChange?.(statusSnapshot);
+  }, [onStatusChange, lastCheckInTs, msRemaining, progressPercent, statusSnapshot.canClaim]);
 
   const handleClaim = useCallback(() => {
     const currentNow = Date.now();
@@ -223,6 +280,14 @@ export const GamesDailyCheckInCard: React.FC<GamesDailyCheckInCardProps> = ({
     }, 320);
   }, [userId, onAwardCoins]);
 
+  const lastClaimedLabel =
+    lastCheckInTs !== null
+      ? new Date(lastCheckInTs).toLocaleTimeString([], {
+          hour: 'numeric',
+          minute: '2-digit',
+        })
+      : null;
+
   const nextAvailableLabel =
     lastCheckInTs !== null && msRemaining > 0
       ? new Date(lastCheckInTs + CHECKIN_COOLDOWN_MS).toLocaleTimeString([], {
@@ -231,11 +296,15 @@ export const GamesDailyCheckInCard: React.FC<GamesDailyCheckInCardProps> = ({
         })
       : null;
 
+  const roundedProgress = Math.round(progressPercent);
+
   return (
     <section
+      ref={sectionRef}
       aria-label="Daily Mystery Coin Check-In"
-      className={`p-5 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} shadow-sm transition-colors`}
+      className={`p-5 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} shadow-sm transition-colors space-y-4`}
     >
+      {/* Top Row: Mystery Bonus Info + Action Button */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5 min-w-0">
           <div
@@ -255,9 +324,25 @@ export const GamesDailyCheckInCard: React.FC<GamesDailyCheckInCardProps> = ({
           </div>
 
           <div className="min-w-0 space-y-1">
-            <h2 className={`text-base font-bold tracking-tight ${theme.textMain}`}>
-              Daily Games Check-In
-            </h2>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <h2 className={`text-base font-bold tracking-tight ${theme.textMain}`}>
+                Daily Games Check-In
+              </h2>
+              <span aria-hidden="true" className={theme.textMuted}>·</span>
+              <span
+                className={`text-xs font-semibold ${
+                  canClaim
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-emerald-600 dark:text-emerald-400'
+                }`}
+              >
+                {revealing
+                  ? 'Opening Mystery Chest'
+                  : canClaim
+                  ? 'Mystery Bonus Ready'
+                  : 'Cooldown Active'}
+              </span>
+            </div>
 
             {justClaimed ? (
               <p className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
@@ -269,8 +354,8 @@ export const GamesDailyCheckInCard: React.FC<GamesDailyCheckInCardProps> = ({
               </p>
             ) : (
               <p className={`text-sm ${theme.textMuted}`}>
-                Today&apos;s mystery coin bonus is claimed. Come back at{' '}
-                <span className={`font-semibold ${theme.textMain}`}>{nextAvailableLabel}</span> for your next drop.
+                Today&apos;s mystery coin bonus is claimed. Your next chest unlocks at{' '}
+                <span className={`font-semibold ${theme.textMain}`}>{nextAvailableLabel}</span>.
               </p>
             )}
 
@@ -315,9 +400,102 @@ export const GamesDailyCheckInCard: React.FC<GamesDailyCheckInCardProps> = ({
               className="w-full md:w-auto min-h-[44px] px-5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-not-allowed font-mono tabular-nums"
             >
               <Clock className="w-4 h-4 shrink-0 text-slate-500 dark:text-slate-400" />
-              <span>Next bonus in {formatCountdown(msRemaining)}</span>
+              <span>Next bonus in {countdown.formatted}</span>
             </button>
           )}
+        </div>
+      </div>
+
+      {/* Prominent 24-Hour Mystery Coin Bonus Countdown & Status Meter */}
+      <div
+        role="status"
+        aria-live="polite"
+        className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className={`text-xs font-semibold ${theme.textMuted}`}>
+              24-Hour Mystery Coin Bonus Status
+            </div>
+            {canClaim ? (
+              <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+                <Gift className="w-5 h-5 shrink-0" />
+                <span className="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums">
+                  Ready to Claim · 25–500 Coins
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-baseline gap-3 font-mono tabular-nums">
+                <div className="flex items-baseline gap-1">
+                  <span className={`text-2xl sm:text-3xl font-extrabold tracking-tight ${theme.textMain}`}>
+                    {countdown.hours}
+                  </span>
+                  <span className={`text-xs font-sans font-semibold ${theme.textMuted}`}>hrs</span>
+                </div>
+                <span className={`text-xl font-bold ${theme.textMuted}`} aria-hidden="true">:</span>
+                <div className="flex items-baseline gap-1">
+                  <span className={`text-2xl sm:text-3xl font-extrabold tracking-tight ${theme.textMain}`}>
+                    {countdown.minutes}
+                  </span>
+                  <span className={`text-xs font-sans font-semibold ${theme.textMuted}`}>min</span>
+                </div>
+                <span className={`text-xl font-bold ${theme.textMuted}`} aria-hidden="true">:</span>
+                <div className="flex items-baseline gap-1">
+                  <span className={`text-2xl sm:text-3xl font-extrabold tracking-tight ${theme.textMain}`}>
+                    {countdown.seconds}
+                  </span>
+                  <span className={`text-xs font-sans font-semibold ${theme.textMuted}`}>sec</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className={`text-xs font-medium tabular-nums sm:text-right ${theme.textMuted}`}>
+            {canClaim ? (
+              <span className="font-semibold text-amber-600 dark:text-amber-400">
+                100% charged · Tap Claim Mystery Bonus
+              </span>
+            ) : (
+              <span>
+                Cycle recharge: <strong className={theme.textMain}>{roundedProgress}%</strong>
+                {lastClaimedLabel && (
+                  <>
+                    {' '}· Claimed at <strong className={theme.textMain}>{lastClaimedLabel}</strong>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* 24-Hour Cycle Progress Track */}
+        <div
+          className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
+          role="progressbar"
+          aria-label="24-hour mystery coin bonus cooldown progress"
+          aria-valuenow={roundedProgress}
+          aria-valuemin={0}
+          aria-valuemax={100}
+        >
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${
+              canClaim
+                ? 'bg-amber-500'
+                : 'bg-emerald-500 dark:bg-emerald-400'
+            }`}
+            style={{ width: `${Math.max(canClaim ? 100 : 2, roundedProgress)}%` }}
+          />
+        </div>
+
+        <div className={`flex items-center justify-between text-[11px] font-medium tabular-nums ${theme.textMuted}`}>
+          <span>{lastClaimedLabel ? `Last check-in: ${lastClaimedLabel}` : 'No previous check-in'}</span>
+          <span>
+            {canClaim
+              ? 'Available now'
+              : nextAvailableLabel
+              ? `Next drop: ${nextAvailableLabel}`
+              : 'Recharging (24h)'}
+          </span>
         </div>
       </div>
     </section>
