@@ -73,6 +73,7 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [serverWarning, setServerWarning] = useState<string | null>(null);
+  const [emailWarning, setEmailWarning] = useState<string | null>(null);
 
   const onStatusChangeRef = useRef(onStatusChange);
   useEffect(() => {
@@ -115,6 +116,7 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
       const hasPin = Boolean(data?.hasWalletPin);
       const hasBio = Boolean(data?.hasWalletBiometric);
       const warn = typeof data?.warning === 'string' && data.warning.trim() ? data.warning.trim() : null;
+      const eWarn = typeof data?.emailWarning === 'string' && data.emailWarning.trim() ? data.emailWarning.trim() : null;
 
       setConfigured(isReq);
       setSemaphoreRequired(isSemReq);
@@ -125,6 +127,7 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
       setHasWalletPin(hasPin);
       setHasWalletBiometric(hasBio);
       setServerWarning(warn);
+      setEmailWarning(eWarn);
 
       const validServerPhone = extractValidMobileDefault(data?.defaultPhone);
       if (validServerPhone) setPhone((prev) => prev || validServerPhone);
@@ -132,14 +135,17 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
       if (validServerEmail) setEmail((prev) => prev || validServerEmail);
 
       // Automatically prefer working fallback tab when Semaphore is unconfigured or reports low credits/warning
-      if ((!isSemCfg || warn) && allowEmail && isEmailCfg) {
+      if ((!isSemCfg || warn) && allowEmail && isEmailCfg && !eWarn) {
         setActiveTab((prev) => (prev === 'sms' ? 'email' : prev));
       } else if ((!isSemCfg || warn) && allowPin && (hasPin || hasBio)) {
         setActiveTab((prev) => (prev === 'sms' ? 'wallet_pin' : prev));
+      } else if ((!isSemCfg || warn) && allowEmail && isEmailCfg) {
+        setActiveTab((prev) => (prev === 'sms' ? 'email' : prev));
       }
     } catch {
       setConfigured(false);
       setServerWarning(null);
+      setEmailWarning(null);
     } finally {
       setLoadingStatus(false);
     }
@@ -237,20 +243,32 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
         headers: buildHeaders(true),
         body: JSON.stringify({ email: cleanEmail, purpose }),
       });
-      const data = await res.json().catch(() => ({}));
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = {};
+      }
       if (!res.ok) {
         if (typeof data?.retryAfterSeconds === 'number' && data.retryAfterSeconds > 0) {
           setCooldownSec(data.retryAfterSeconds);
         }
-        throw new Error(data.error || 'Could not send Email OTP.');
+        throw new Error(
+          typeof data?.error === 'string' && data.error
+            ? data.error
+            : `Email OTP request failed (HTTP ${res.status}). Check server email keys or use Wallet PIN / Face ID.`
+        );
       }
       setExpectedCodeLen(6);
       setCodeSentChannel('email');
       setVerifiedToken(null);
       setOtpCode('');
       setCooldownSec(typeof data.cooldownSeconds === 'number' ? data.cooldownSeconds : 45);
-      setMaskedTarget(data.maskedTarget || cleanEmail);
-      setNotice(`6-digit OTP sent to ${data.maskedTarget || cleanEmail}. Check Inbox / Spam. Valid for 5 minutes.`);
+      setMaskedTarget(typeof data.maskedTarget === 'string' && data.maskedTarget ? data.maskedTarget : cleanEmail);
+      setNotice(
+        `6-digit OTP sent to ${typeof data.maskedTarget === 'string' && data.maskedTarget ? data.maskedTarget : cleanEmail}. Check Inbox / Spam. Valid for 5 minutes.`
+      );
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not send Email OTP.');
     } finally {
@@ -597,7 +615,8 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
             <div className="space-y-2">
               {!emailConfigured && (
                 <div className="rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
-                  Add <code className="font-mono font-bold">RESEND_API_KEY</code> or{' '}
+                  Add <code className="font-mono font-bold">RESEND_API_KEY</code>,{' '}
+                  <code className="font-mono font-bold">BREVO_API_KEY</code>, or{' '}
                   <code className="font-mono font-bold">SMTP_USER + SMTP_PASS</code> (Gmail App Password) in Environment Variables to send Email OTPs. Meanwhile you can use{' '}
                   <button
                     type="button"
@@ -609,11 +628,34 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
                 </div>
               )}
 
+              {emailConfigured && emailWarning && (
+                <div className="rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-3 py-2 text-[11px] text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>{emailWarning}</span>
+                  {allowPinFallback && (
+                    <button
+                      type="button"
+                      onClick={() => switchTab('wallet_pin')}
+                      className="underline font-extrabold shrink-0"
+                    >
+                      Use Wallet PIN / Face ID →
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      if (emailConfigured && !sending && cooldownSec === 0 && email.trim()) {
+                        void handleSendEmailOtp();
+                      }
+                    }
+                  }}
                   placeholder="Your email (e.g. name@gmail.com)"
                   className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-white dark:bg-emerald-950 border border-sky-300 dark:border-sky-700 text-xs font-mono text-emerald-950 dark:text-white"
                 />
@@ -636,6 +678,14 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
                     maxLength={6}
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (!verifying && otpCode.replace(/[^0-9]/g, '').length >= 6) {
+                          void handleVerifyCode('email');
+                        }
+                      }
+                    }}
                     placeholder="Enter 6-digit Email OTP"
                     className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-white dark:bg-emerald-950 border border-sky-300 dark:border-sky-700 text-xs font-mono tracking-widest text-emerald-950 dark:text-white"
                   />
@@ -721,13 +771,21 @@ export const SemaphoreOtpBox: React.FC<SemaphoreOtpBoxProps> = ({
       {errorMsg && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-rose-600 dark:text-rose-400">
           <span>{errorMsg}</span>
-          {activeTab === 'sms' && (allowEmailFallback || allowPinFallback) && (
+          {(activeTab === 'sms' || activeTab === 'email') && allowPinFallback && (
             <button
               type="button"
-              onClick={() => switchTab(allowEmailFallback && emailConfigured ? 'email' : allowPinFallback ? 'wallet_pin' : 'email')}
+              onClick={() =>
+                switchTab(
+                  activeTab === 'sms' && allowEmailFallback && emailConfigured && !emailWarning
+                    ? 'email'
+                    : 'wallet_pin'
+                )
+              }
               className="underline font-extrabold text-rose-700 dark:text-rose-300 shrink-0"
             >
-              Try Email OTP / Wallet PIN →
+              {activeTab === 'sms' && allowEmailFallback && emailConfigured && !emailWarning
+                ? 'Try Email OTP / Wallet PIN →'
+                : 'Try Wallet PIN / Face ID →'}
             </button>
           )}
         </div>

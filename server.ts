@@ -12734,12 +12734,12 @@ app.get('/api/admin/project-code/env-guide', requireAuth, requireAdmin, async (_
           'Optional approved Semaphore Sender Name (default kay SEMAPHORE kung blanko).',
       },
       {
-        key: 'RESEND_API_KEY / SMTP_USER + SMTP_PASS',
+        key: 'RESEND_API_KEY / BREVO_API_KEY / SMTP_USER + SMTP_PASS',
         category: 'Email 6-Digit OTP Backup',
-        sample: 're_xxxx OR Gmail App Password',
+        sample: 're_xxxx OR xkeysib-xxxx OR Gmail App Password',
         isSet: isEmailOtpConfigured(),
         purpose:
-          'Backup 6-digit Email OTP kung dili mo-function ang Semaphore SMS OTP. Gamita ang Resend API key o Gmail/SMTP App Password.',
+          'Backup 6-digit Email OTP kung dili mo-function ang Semaphore SMS OTP. Note: Sa Render Free tier, naka-block ang SMTP ports (465/587), maong gamita ang RESEND_API_KEY o BREVO_API_KEY (HTTPS port 443).',
       },
     ];
 
@@ -12865,6 +12865,7 @@ function maskEmailAddress(email: string): string {
 
 function getEmailOtpConfig(): {
   resendApiKey: string;
+  brevoApiKey: string;
   emailFrom: string;
   smtpHost: string;
   smtpPort: number;
@@ -12872,29 +12873,68 @@ function getEmailOtpConfig(): {
   smtpPass: string;
 } {
   const resendApiKey = stripEnvQuotes(process.env.RESEND_API_KEY);
+  const brevoApiKey = stripEnvQuotes(process.env.BREVO_API_KEY);
   const smtpUser = stripEnvQuotes(process.env.SMTP_USER);
-  const smtpPass = stripEnvQuotes(process.env.SMTP_PASS);
+  const rawPass = stripEnvQuotes(process.env.SMTP_PASS);
   const rawHost = stripEnvQuotes(process.env.SMTP_HOST);
   const smtpHost =
     rawHost || (smtpUser.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
+  const isGmailSmtp =
+    smtpHost.toLowerCase().includes('gmail') || smtpUser.toLowerCase().endsWith('@gmail.com');
+  const smtpPass = isGmailSmtp ? rawPass.replace(/\s+/g, '') : rawPass;
   const parsedPort = Number(stripEnvQuotes(process.env.SMTP_PORT));
   const smtpPort = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 587;
   const emailFrom =
     stripEnvQuotes(process.env.EMAIL_FROM) ||
     (smtpUser ? `Choy Chat Security <${smtpUser}>` : 'Choy Chat Security <onboarding@resend.dev>');
-  return { resendApiKey, emailFrom, smtpHost, smtpPort, smtpUser, smtpPass };
+  return { resendApiKey, brevoApiKey, emailFrom, smtpHost, smtpPort, smtpUser, smtpPass };
 }
 
 function isEmailOtpConfigured(): boolean {
   const cfg = getEmailOtpConfig();
-  return Boolean(cfg.resendApiKey) || Boolean(cfg.smtpHost && cfg.smtpUser && cfg.smtpPass);
+  return (
+    Boolean(cfg.resendApiKey) ||
+    Boolean(cfg.brevoApiKey) ||
+    Boolean(cfg.smtpHost && cfg.smtpUser && cfg.smtpPass)
+  );
+}
+
+function explainSmtpError(err: unknown): string {
+  const rec = err && typeof err === 'object' ? (err as { code?: unknown; responseCode?: unknown; message?: unknown }) : {};
+  const code = String(rec.code || '').toUpperCase();
+  const respCode = Number(rec.responseCode || 0);
+  const rawMsg = err instanceof Error ? err.message : String(rec.message || 'SMTP connection error');
+  const lower = rawMsg.toLowerCase();
+
+  if (code === 'EAUTH' || respCode === 535 || lower.includes('username and password not accepted') || lower.includes('invalid login')) {
+    return 'Gmail/SMTP login rejected (535). Make sure SMTP_PASS is a 16-letter Google App Password with 2-Step Verification ON — NOT your regular Gmail password.';
+  }
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ENETUNREACH' ||
+    code === 'ESOCKET' ||
+    lower.includes('timeout') ||
+    lower.includes('econnrefused')
+  ) {
+    return 'SMTP port timed out or blocked (Render Free blocks outbound SMTP ports 465/587). Use RESEND_API_KEY or BREVO_API_KEY (HTTPS port 443), or verify using Wallet PIN / Face ID.';
+  }
+  return `SMTP email error: ${rawMsg}`;
+}
+
+function parseDisplayNameAndEmail(rawFrom: string): { name: string; email: string } {
+  const m = rawFrom.match(/^(.*)<([^>]+)>$/);
+  if (m) {
+    return { name: m[1].trim().replace(/^"|"$/g, '') || 'Choy Chat Security', email: m[2].trim() };
+  }
+  return { name: 'Choy Chat Security', email: rawFrom.trim() };
 }
 
 async function dispatchEmailOtpCode(params: {
   toEmail: string;
   purposeTitle: string;
   code: string;
-}): Promise<{ ok: true; provider: 'resend' | 'smtp' } | { ok: false; error: string }> {
+}): Promise<{ ok: true; provider: 'resend' | 'brevo' | 'smtp' } | { ok: false; error: string }> {
   const cfg = getEmailOtpConfig();
   const subject = `${params.code} is your ${params.purposeTitle} Verification Code`;
   const textBody = [
@@ -12914,63 +12954,166 @@ async function dispatchEmailOtpCode(params: {
     </div>
   `;
 
+  const providerErrors: string[] = [];
+
   if (cfg.resendApiKey) {
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${cfg.resendApiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: cfg.emailFrom,
-        to: [params.toEmail],
-        subject,
-        text: textBody,
-        html: htmlBody,
-      }),
-      signal: AbortSignal.timeout(15000),
-    });
-    const body = (await res.json().catch(() => ({}))) as { message?: string; error?: { message?: string } };
-    if (res.ok) {
-      return { ok: true, provider: 'resend' };
+    try {
+      const fromParsed = parseDisplayNameAndEmail(cfg.emailFrom);
+      const isPublicWebmail = /@(gmail|yahoo|hotmail|outlook|live)\./i.test(fromParsed.email);
+      const resendFrom = isPublicWebmail
+        ? 'Choy Chat Security <onboarding@resend.dev>'
+        : cfg.emailFrom;
+
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: resendFrom,
+          to: [params.toEmail],
+          subject,
+          text: textBody,
+          html: htmlBody,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const body = (await res.json().catch(() => ({}))) as { message?: string; error?: { message?: string } };
+      if (res.ok) {
+        return { ok: true, provider: 'resend' };
+      }
+      const errDetail = body.message || body.error?.message || `Resend HTTP ${res.status}`;
+      providerErrors.push(`Resend: ${errDetail}`);
+    } catch (err: unknown) {
+      providerErrors.push(`Resend: ${err instanceof Error ? err.message : 'Network error'}`);
     }
-    const errDetail = body.message || body.error?.message || `Resend HTTP ${res.status}`;
-    if (!cfg.smtpHost || !cfg.smtpUser || !cfg.smtpPass) {
-      return { ok: false, error: `Email delivery failed: ${errDetail}` };
+  }
+
+  if (cfg.brevoApiKey) {
+    try {
+      const sender = parseDisplayNameAndEmail(cfg.emailFrom);
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': cfg.brevoApiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: {
+            name: sender.name,
+            email: sender.email.includes('@') && sender.email !== 'onboarding@resend.dev' ? sender.email : cfg.smtpUser || 'choyjiez07@gmail.com',
+          },
+          to: [{ email: params.toEmail }],
+          subject,
+          textContent: textBody,
+          htmlContent: htmlBody,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const body = (await res.json().catch(() => ({}))) as { message?: string };
+      if (res.ok) {
+        return { ok: true, provider: 'brevo' };
+      }
+      providerErrors.push(`Brevo: ${body.message || `HTTP ${res.status}`}`);
+    } catch (err: unknown) {
+      providerErrors.push(`Brevo: ${err instanceof Error ? err.message : 'Network error'}`);
     }
   }
 
   if (cfg.smtpHost && cfg.smtpUser && cfg.smtpPass) {
-    try {
-      const transporter = nodemailer.createTransport({
-        host: cfg.smtpHost,
-        port: cfg.smtpPort,
-        secure: cfg.smtpPort === 465,
-        auth: {
-          user: cfg.smtpUser,
-          pass: cfg.smtpPass,
-        },
-      });
-      await transporter.sendMail({
-        from: cfg.emailFrom,
-        to: params.toEmail,
-        subject,
-        text: textBody,
-        html: htmlBody,
-      });
-      return { ok: true, provider: 'smtp' };
-    } catch (err: unknown) {
-      return {
-        ok: false,
-        error: `SMTP email error: ${err instanceof Error ? err.message : 'Failed to send email'}`,
-      };
+    const tryPorts =
+      cfg.smtpHost.toLowerCase().includes('gmail') && cfg.smtpPort === 587
+        ? [587, 465]
+        : [cfg.smtpPort];
+
+    let lastSmtpErr: unknown = null;
+    for (const port of tryPorts) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: cfg.smtpHost,
+          port,
+          secure: port === 465,
+          auth: {
+            user: cfg.smtpUser,
+            pass: cfg.smtpPass,
+          },
+          connectionTimeout: 8000,
+          greetingTimeout: 8000,
+          socketTimeout: 12000,
+        });
+        await transporter.sendMail({
+          from: cfg.emailFrom,
+          to: params.toEmail,
+          subject,
+          text: textBody,
+          html: htmlBody,
+        });
+        return { ok: true, provider: 'smtp' };
+      } catch (err: unknown) {
+        lastSmtpErr = err;
+        const msg = explainSmtpError(err);
+        if (msg.includes('(535)')) {
+          providerErrors.push(msg);
+          break;
+        }
+      }
+    }
+    if (lastSmtpErr && !providerErrors.some((e) => e.includes('(535)'))) {
+      providerErrors.push(explainSmtpError(lastSmtpErr));
     }
   }
 
   return {
     ok: false,
-    error: 'Email OTP is not configured on the server. Set RESEND_API_KEY or SMTP_USER + SMTP_PASS.',
+    error:
+      providerErrors.length > 0
+        ? providerErrors.join(' | ')
+        : 'Email OTP is not configured on the server. Set RESEND_API_KEY, BREVO_API_KEY, or SMTP_USER + SMTP_PASS.',
   };
+}
+
+let cachedEmailProbe: { cfgHash: string; checkedAt: number; warning: string | null } | null = null;
+
+async function probeEmailOtpConfig(): Promise<{ warning: string | null }> {
+  const cfg = getEmailOtpConfig();
+  if (cfg.resendApiKey || cfg.brevoApiKey) {
+    return { warning: null };
+  }
+  if (!cfg.smtpHost || !cfg.smtpUser || !cfg.smtpPass) {
+    return { warning: null };
+  }
+  const cfgHash = crypto
+    .createHash('sha256')
+    .update(`${cfg.smtpHost}|${cfg.smtpPort}|${cfg.smtpUser}|${cfg.smtpPass.length}`)
+    .digest('hex')
+    .slice(0, 16);
+  const now = Date.now();
+  if (cachedEmailProbe && cachedEmailProbe.cfgHash === cfgHash && now - cachedEmailProbe.checkedAt < 30_000) {
+    return { warning: cachedEmailProbe.warning };
+  }
+  try {
+    const transporter = nodemailer.createTransport({
+      host: cfg.smtpHost,
+      port: cfg.smtpPort,
+      secure: cfg.smtpPort === 465,
+      auth: {
+        user: cfg.smtpUser,
+        pass: cfg.smtpPass,
+      },
+      connectionTimeout: 5000,
+      greetingTimeout: 5000,
+      socketTimeout: 6000,
+    });
+    await transporter.verify();
+    cachedEmailProbe = { cfgHash, checkedAt: now, warning: null };
+    return { warning: null };
+  } catch (err: unknown) {
+    const warning = explainSmtpError(err);
+    cachedEmailProbe = { cfgHash, checkedAt: now, warning };
+    return { warning };
+  }
 }
 
 function hashOtpCode(userId: string, purpose: PaymentOtpPurpose, target: string, code: string): string {
@@ -13329,7 +13472,10 @@ app.get('/api/otp/status', async (req: Request, res: Response) => {
   const configured = semaphoreRequired && hasDeliveryChannel;
 
   const wantsProbe = req.query.probe === '1' || req.query.probe === 'true';
-  const probe = apiKey && wantsProbe ? await probeSemaphoreAccount(apiKey) : null;
+  const [probe, emailProbe] = await Promise.all([
+    apiKey && wantsProbe ? probeSemaphoreAccount(apiKey) : Promise.resolve(null),
+    emailConfigured && wantsProbe ? probeEmailOtpConfig() : Promise.resolve(null),
+  ]);
 
   return res.json({
     ok: true,
@@ -13353,6 +13499,7 @@ app.get('/api/otp/status', async (req: Request, res: Response) => {
           warning: probe.warning,
         }
       : {}),
+    ...(emailProbe?.warning ? { emailWarning: emailProbe.warning } : {}),
   });
 });
 
@@ -13504,6 +13651,11 @@ app.post('/api/otp/send-email', requireAuth, async (req: AuthedRequest, res: Res
     });
 
     if (!dispatch.ok) {
+      await store.appendErrorLog({
+        source: 'backend',
+        severity: 'error',
+        message: `Email OTP failed for ${maskEmailAddress(normalizedEmail)} (${rawPurpose}): ${dispatch.error}`,
+      });
       return res.status(502).json({ error: dispatch.error });
     }
 
