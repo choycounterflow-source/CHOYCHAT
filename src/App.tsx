@@ -12130,6 +12130,8 @@ export default function App() {
           {activeTab === 'games' && (
             <GamesPanel
               currentUser={currentUser}
+              walletBalance={userDashboardData.walletBalance}
+              choyWalletBalance={userDashboardData.choyWalletBalance}
               theme={{
                 cardBg: resolvedTheme === 'dark' ? 'bg-slate-900' : 'bg-white',
                 cardBorder: resolvedTheme === 'dark' ? 'border-slate-800' : 'border-slate-200',

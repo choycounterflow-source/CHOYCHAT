@@ -95,6 +95,19 @@ export interface StoredBusinessInvoice {
   paidByUserId?: string;
 }
 
+export interface StoredStakingPosition {
+  id: string;
+  userId: string;
+  userName: string;
+  asset: 'wallet' | 'choy_wallet';
+  stakedAmount: number;
+  apy: number;
+  earnedReward: number;
+  stakedAt: string;
+  lastClaimedAt: string;
+  status: 'active' | 'unstaked';
+}
+
 export interface StoredUser {
   id: string;
   name: string;

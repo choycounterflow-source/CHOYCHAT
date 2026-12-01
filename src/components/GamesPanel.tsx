@@ -5,6 +5,8 @@ import { TongitsGamePanel } from './TongitsGamePanel';
 import { SwertresBallRow, getSwertresDrawWindow, type SwertresDrawWindowInfo } from './SwertresBallRow';
 import { PhilippinesLottoBoard, type PcsoLiveSnapshot } from './PhilippinesLottoBoard';
 import { RoletaGameModal } from './RoletaGameModal';
+import { ChoySlotModal } from './ChoySlotModal';
+import { ChoyAceSlotModal } from './ChoyAceSlotModal';
 import {
   GamesDailyCheckInCard,
   formatCountdown,
@@ -33,6 +35,8 @@ interface GamesPanelProps {
     nbaHub?: boolean;
   };
   authToken?: string | null;
+  walletBalance?: number;
+  choyWalletBalance?: number;
   onOwnDashboardUpdated?: (next: UserDashboardData) => void;
   onNavigatePaymentTerminal?: () => void;
   onPostSwertresBanner?: (bannerText: string) => Promise<void> | void;
@@ -221,11 +225,13 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   theme,
   featureToggles,
   authToken,
+  walletBalance,
+  choyWalletBalance,
   onOwnDashboardUpdated,
   onNavigatePaymentTerminal,
   onPostSwertresBanner,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'arcade' | 'swertres' | 'nba' | 'tongits' | 'roleta'>('arcade');
+  const [activeSubTab, setActiveSubTab] = useState<'arcade' | 'swertres' | 'nba' | 'tongits' | 'roleta' | 'choy_slot' | 'choy_ace'>('arcade');
   const [age18Confirmed, setAge18Confirmed] = useState(() => readLocalAge18Confirmed(currentUser.id));
 
   // Tic Tac Toe State
@@ -987,7 +993,90 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
           <Sparkles className="w-4 h-4 text-amber-300" />
           Choy Roleta Jackpot Spin
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('choy_slot')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+            activeSubTab === 'choy_slot'
+              ? 'bg-amber-500 text-slate-950 shadow-sm'
+              : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
+          }`}
+        >
+          <Coins className="w-4 h-4 text-amber-500" />
+          CHOY SLOT
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('choy_ace')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+            activeSubTab === 'choy_ace'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
+          }`}
+        >
+          <Flame className="w-4 h-4 text-orange-400" />
+          CHOY ACE
+        </button>
       </div>
+
+      {activeSubTab === 'choy_ace' && (
+        age18Confirmed ? (
+          <ChoyAceSlotModal
+            currentUser={currentUser}
+            authToken={authToken}
+            walletBalance={walletBalance ?? 1000}
+            choyWalletBalance={choyWalletBalance ?? 1000}
+            onBalanceUpdated={() => {}}
+          />
+        ) : (
+          <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
+            <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+            <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
+            <div className="max-w-md mx-auto text-left">
+              <Age18ConsentBanner
+                userId={currentUser.id}
+                authToken={authToken || undefined}
+                confirmed={age18Confirmed}
+                onConfirmed={() => setAge18Confirmed(true)}
+                firstSentence="I confirm that I am at least 18 years old."
+                fullDetails="If you are below 18 years of age, you are reminded not to play CHOY ACE. Check this box to confirm and unlock."
+              />
+            </div>
+          </div>
+        )
+      )}
+
+      {activeSubTab === 'choy_slot' && (
+        age18Confirmed ? (
+          <ChoySlotModal
+            currentUser={currentUser}
+            authToken={authToken}
+            walletBalance={walletBalance ?? 1000}
+            choyWalletBalance={choyWalletBalance ?? 1000}
+            onBalanceUpdated={() => {
+              if (onOwnDashboardUpdated) {
+                // Trigger refresh by requesting dashboard update
+              }
+            }}
+          />
+        ) : (
+          <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
+            <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+            <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
+            <div className="max-w-md mx-auto text-left">
+              <Age18ConsentBanner
+                userId={currentUser.id}
+                authToken={authToken || undefined}
+                confirmed={age18Confirmed}
+                onConfirmed={() => setAge18Confirmed(true)}
+                firstSentence="I confirm that I am at least 18 years old."
+                fullDetails="If you are below 18 years of age, you are reminded not to play CHOY SLOT. Check this box to confirm and unlock."
+              />
+            </div>
+          </div>
+        )
+      )}
 
       {activeSubTab === 'roleta' && (
         age18Confirmed ? (
