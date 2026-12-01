@@ -21,8 +21,8 @@ import posterRewardsImg from '../assets/images/promo_poster_rewards_179609979697
 import posterStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
 import { PromoVideoPreviewPlayer, type VideoPresetSync } from './PromoVideoPreviewPlayer';
 import {
-  fetchPromoVoiceoverWav,
-  mixVoiceoverAndMusicToWavBlob,
+  fetchMultiPartPromoVoiceoverWavs,
+  mixMultiVoiceoverAndMusicToWavBlob,
   PROMO_MUSIC_OPTIONS,
   PROMO_VOICE_OPTIONS,
   schedulePromoMusicTrack,
@@ -34,7 +34,7 @@ import {
 
 export type PromoLanguage = 'bisaya' | 'english';
 export type PromoPosterId = 'all_in_one' | 'invite_earn' | 'choy_store';
-export type PromoScriptId = 'facebook' | 'messenger' | 'tiktok';
+export type PromoScriptId = 'all_combined' | 'facebook' | 'messenger' | 'tiktok';
 
 interface PromoAdKitPanelProps {
   referralCode?: string;
@@ -63,6 +63,7 @@ interface PosterTemplate {
 }
 
 const SCRIPT_AUDIO_PRESETS: Record<PromoScriptId, { voice: PromoVoiceId; music: PromoMusicStyle }> = {
+  all_combined: { voice: 'Kore', music: 'upbeat_pop' },
   facebook: { voice: 'Kore', music: 'upbeat_pop' },
   messenger: { voice: 'Zephyr', music: 'warm_cafe' },
   tiktok: { voice: 'Puck', music: 'hype_beat' },
@@ -395,7 +396,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
   const [lang, setLang] = useState<PromoLanguage>('bisaya');
   const [customCode, setCustomCode] = useState(referralCode);
   const [activePosterId, setActivePosterId] = useState<PromoPosterId>('all_in_one');
-  const [activeScriptId, setActiveScriptId] = useState<PromoScriptId>('facebook');
+  const [activeScriptId, setActiveScriptId] = useState<PromoScriptId>('all_combined');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
@@ -409,7 +410,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
 
   const videoSectionRef = useRef<HTMLDivElement | null>(null);
   const scriptAudioCtxRef = useRef<AudioContext | null>(null);
-  const scriptVoiceSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const scriptVoiceSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const scriptMusicGainRef = useRef<GainNode | null>(null);
   const scriptStopTimerRef = useRef<number | null>(null);
   const scriptPlaybackRunIdRef = useRef(0);
@@ -421,12 +422,14 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       window.clearTimeout(scriptStopTimerRef.current);
       scriptStopTimerRef.current = null;
     }
-    try {
-      scriptVoiceSourceRef.current?.stop();
-    } catch {
-      // ignore if already stopped
+    for (const s of scriptVoiceSourcesRef.current) {
+      try {
+        s.stop();
+      } catch {
+        // ignore if already stopped
+      }
     }
-    scriptVoiceSourceRef.current = null;
+    scriptVoiceSourcesRef.current = [];
     if (scriptMusicGainRef.current && scriptAudioCtxRef.current) {
       try {
         scriptMusicGainRef.current.gain.setTargetAtTime(
@@ -501,7 +504,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
     [activePosterId]
   );
 
-  const scripts = useMemo<Record<PromoScriptId, { title: string; subtitle: string; text: string }>>(() => {
+  const scripts = useMemo<Record<PromoScriptId, { title: string; subtitle: string; text: string; voiceSegments: string[] }>>(() => {
     const codeLineBisaya = effectiveCode
       ? `Referral Code: ${effectiveCode}`
       : 'Referral Code: (kuhaa imong code sa Achievement tab)';
@@ -509,112 +512,178 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       ? `Referral Code: ${effectiveCode}`
       : 'Referral Code: (get yours inside Achievement tab)';
 
+    const posterScriptsList = POSTER_TEMPLATES.map((p) => p.voiceoverScript[lang]);
+
     if (lang === 'english') {
+      const fbText = [
+        'One app for Private Chat, Local Food Delivery, Choy Wallet, and Real Rewards — meet CHOY CHAT.',
+        '',
+        'Why people are switching to Choy Chat:',
+        '- Free Private Messaging, Group Chats, Voice & HD Video Calls',
+        '- Food Store & Neighborhood Delivery from trusted local kitchens',
+        '- CHOY STORE: Redeem Choy Coins for GCash vouchers, mobile load, tumblers, hoodies, and cafe treats',
+        '- Invite & Earn (Automatic in Achievement Table):',
+        '  1st Invite = 20 Choy Coins',
+        '  2nd Invite = 40 Choy Coins',
+        '  3rd Invite = 60 Choy Coins',
+        '  4th Invite = FREE 1-Month Starter Crown Coupon',
+        '  5th Invite = FREE 1-Month Enterprise Crown Coupon',
+        '- Safe & Verified: Agent On Duty support and Admin-only official Cash-In receiving accounts.',
+        '',
+        `Sign up free today: ${inviteUrl}`,
+        codeLineEn,
+      ].join('\n');
+      const msgText = [
+        'Hey! Try Choy Chat — it combines private chat, HD video calls, local food ordering, and a rewards store in one app.',
+        '',
+        'Invite 5 friends and get 120 Choy Coins + FREE 1-Month Starter & Enterprise VIP Crowns automatically in your Achievement table.',
+        '',
+        `Join here: ${inviteUrl}`,
+        codeLineEn,
+      ].join('\n');
+      const ttText = [
+        '[0-3s HOOK]',
+        '"Did you know you can earn free mobile load, GCash vouchers, and VIP passes just by chatting and inviting friends?"',
+        '',
+        '[4-15s BODY — Screen record Choy Chat, CHOY STORE & Achievement Table]',
+        '"This is Choy Chat — one app for private messaging, local food delivery, Choy Wallet, and CHOY STORE rewards. Every invite pays automatically: 20, 40, then 60 Choy Coins — plus a FREE 1-Month Starter Crown on your 4th invite and Enterprise Crown on your 5th!"',
+        '',
+        '[16-20s CALL TO ACTION]',
+        `"Tap the link in bio or comment HOW to start free today!" (${inviteUrl}${effectiveCode ? ` · Code: ${effectiveCode}` : ''})`,
+      ].join('\n');
+
       return {
+        all_combined: {
+          title: 'All 6 Scripts Combined (3 Posters + 3 Channels)',
+          subtitle: 'Complete master script & combined multi-part voiceover across all 6 promo spots',
+          text: [
+            '=== PART 1: ALL-IN-ONE APP ===',
+            posterScriptsList[0],
+            '',
+            '=== PART 2: INVITE 5 & EARN 120 COINS + 2 VIP CROWNS ===',
+            posterScriptsList[1],
+            '',
+            '=== PART 3: CHOY STORE REDEEM ===',
+            posterScriptsList[2],
+            '',
+            '=== PART 4: FACEBOOK FEED AD ===',
+            fbText,
+            '',
+            '=== PART 5: MESSENGER / GC BROADCAST ===',
+            msgText,
+            '',
+            '=== PART 6: TIKTOK / REELS WALKTHROUGH ===',
+            ttText,
+          ].join('\n'),
+          voiceSegments: [
+            `${posterScriptsList[0]} ${posterScriptsList[1]}`,
+            `${posterScriptsList[2]} ${msgText} Register free today! ${effectiveCode ? `Use referral code ${effectiveCode}!` : ''}`,
+          ],
+        },
         facebook: {
           title: 'Facebook Post',
           subtitle: 'High-converting feed post with full reward ladder',
-          text: [
-            'One app for Private Chat, Local Food Delivery, Choy Wallet, and Real Rewards — meet CHOY CHAT.',
-            '',
-            'Why people are switching to Choy Chat:',
-            '- Free Private Messaging, Group Chats, Voice & HD Video Calls',
-            '- Food Store & Neighborhood Delivery from trusted local kitchens',
-            '- CHOY STORE: Redeem Choy Coins for GCash vouchers, mobile load, tumblers, hoodies, and cafe treats',
-            '- Invite & Earn (Automatic in Achievement Table):',
-            '  1st Invite = 20 Choy Coins',
-            '  2nd Invite = 40 Choy Coins',
-            '  3rd Invite = 60 Choy Coins',
-            '  4th Invite = FREE 1-Month Starter Crown Coupon',
-            '  5th Invite = FREE 1-Month Enterprise Crown Coupon',
-            '- Safe & Verified: Agent On Duty support and Admin-only official Cash-In receiving accounts.',
-            '',
-            `Sign up free today: ${inviteUrl}`,
-            codeLineEn,
-            '',
-            'Send a message if you want a quick walkthrough!',
-          ].join('\n'),
+          text: `${fbText}\n\nSend a message if you want a quick walkthrough!`,
+          voiceSegments: [fbText],
         },
         messenger: {
           title: 'Messenger / GC Broadcast',
           subtitle: 'Short & direct message for friends and group chats',
-          text: [
-            'Hey! Try Choy Chat — it combines private chat, HD video calls, local food ordering, and a rewards store in one app.',
-            '',
-            'Invite 5 friends and get 120 Choy Coins + FREE 1-Month Starter & Enterprise VIP Crowns automatically in your Achievement table.',
-            '',
-            `Join here: ${inviteUrl}`,
-            codeLineEn,
-          ].join('\n'),
+          text: msgText,
+          voiceSegments: [msgText],
         },
         tiktok: {
           title: 'TikTok / Reels Script (20s)',
           subtitle: 'Hook + screen recording walkthrough + call to action',
-          text: [
-            '[0-3s HOOK]',
-            '"Did you know you can earn free mobile load, GCash vouchers, and VIP passes just by chatting and inviting friends?"',
-            '',
-            '[4-15s BODY — Screen record Choy Chat, CHOY STORE & Achievement Table]',
-            '"This is Choy Chat — one app for private messaging, local food delivery, Choy Wallet, and CHOY STORE rewards. Every invite pays automatically: 20, 40, then 60 Choy Coins — plus a FREE 1-Month Starter Crown on your 4th invite and Enterprise Crown on your 5th!"',
-            '',
-            '[16-20s CALL TO ACTION]',
-            `"Tap the link in bio or comment HOW to start free today!" (${inviteUrl}${effectiveCode ? ` · Code: ${effectiveCode}` : ''})`,
-          ].join('\n'),
+          text: ttText,
+          voiceSegments: [ttText],
         },
       };
     }
 
+    const fbBisaya = [
+      'STOP SCROLLING! Usa ka app lang — Chat, Pagkaon, Wallet, ug Rewards naa na tanan sa CHOY CHAT!',
+      '',
+      'Kapoy na mag-balhin-balhin ug app? Sa Choy Chat, dili lang ka mag-chat ug mag-video call — maka-ipon ug maka-redeem pa ka ug tinuod nga rewards:',
+      '- Libre Chat, Group Chat, Voice & HD Video Calls + Newsfeed',
+      '- Food Store & Marketplace — fresh local dishes delivered diretso',
+      '- CHOY STORE — I-redeem imong Choy Coins ug GCash vouchers, mobile load, tumblers, hoodies, ug VIP passes',
+      '- Invite & Earn (Automatic sa Achievement Table):',
+      '  1st Invite = 20 Choy Coins',
+      '  2nd Invite = 40 Choy Coins',
+      '  3rd Invite = 60 Choy Coins',
+      '  4th Invite = FREE 1-Month Starter Crown Coupon',
+      '  5th Invite = FREE 1-Month Enterprise Crown Coupon',
+      '- Safe & Verified — Naay Agent On Duty ug official Admin receiving account para sigurado imong transactions.',
+      '',
+      `Apil na karon (libre registration): ${inviteUrl}`,
+      codeLineBisaya,
+    ].join('\n');
+    const msgBisaya = [
+      'Uy! Naa nay bag-ong all-in-one app — Choy Chat.',
+      'Pwede ka mag-chat, video call, mag-order sa marketplace, ug maka-earn ug Choy Coins nga ma-redeem ug load, GCash voucher, ug VIP Crown sa CHOY STORE!',
+      '',
+      'Kung mag-invite ka ug 5 ka friends, naa kay 120 Choy Coins + FREE 1-Month Starter & Enterprise Crown automatic sa imong Achievement table.',
+      '',
+      `Try na diri: ${inviteUrl}`,
+      codeLineBisaya,
+    ].join('\n');
+    const ttBisaya = [
+      '[0-3s HOOK]',
+      '"Kabalo ba ka nga pwede ka maka-libre ug load, GCash voucher, ug VIP Crown pinaagi lang sa pag-chat ug pag-invite?"',
+      '',
+      '[4-15s BODY — I-screen record ang Choy Chat, CHOY STORE ug Achievement Table]',
+      '"Mao ni ang Choy Chat — all-in-one app nga naay private chat, food marketplace, Choy Wallet, ug CHOY STORE. Kada invite nimo, mosaka imong coins: 20, 40, 60 coins — unya sa ika-4 ug ika-5 nga invite, libre na ka ug 1-Month Starter ug Enterprise Crown!"',
+      '',
+      '[16-20s CALL TO ACTION]',
+      `"Comment ug HOW o i-click ang link sa bio para makasugod ka karon dayon!" (${inviteUrl}${effectiveCode ? ` · Code: ${effectiveCode}` : ''})`,
+    ].join('\n');
+
     return {
+      all_combined: {
+        title: 'All 6 Scripts Combined (3 Posters + 3 Channels)',
+        subtitle: 'Kompleto nga master ad script ug multi-part voiceover sa tanang 6 ka promo spots',
+        text: [
+          '=== PART 1: ALL-IN-ONE APP ===',
+          posterScriptsList[0],
+          '',
+          '=== PART 2: INVITE 5 & EARN 120 COINS + 2 VIP CROWNS ===',
+          posterScriptsList[1],
+          '',
+          '=== PART 3: CHOY STORE REDEEM ===',
+          posterScriptsList[2],
+          '',
+          '=== PART 4: FACEBOOK FEED AD ===',
+          fbBisaya,
+          '',
+          '=== PART 5: MESSENGER / GC BROADCAST ===',
+          msgBisaya,
+          '',
+          '=== PART 6: TIKTOK / REELS WALKTHROUGH ===',
+          ttBisaya,
+        ].join('\n'),
+        voiceSegments: [
+          `${posterScriptsList[0]} ${posterScriptsList[1]}`,
+          `${posterScriptsList[2]} ${msgBisaya} Apil na karon dayon! ${effectiveCode ? `Gamita ang code ${effectiveCode}!` : ''}`,
+        ],
+      },
       facebook: {
         title: 'Facebook Post',
         subtitle: 'Pang-hakot ug sign-up ug referrals sa Facebook feed',
-        text: [
-          'STOP SCROLLING! Usa ka app lang — Chat, Pagkaon, Wallet, ug Rewards naa na tanan sa CHOY CHAT!',
-          '',
-          'Kapoy na mag-balhin-balhin ug app? Sa Choy Chat, dili lang ka mag-chat ug mag-video call — maka-ipon ug maka-redeem pa ka ug tinuod nga rewards:',
-          '- Libre Chat, Group Chat, Voice & HD Video Calls + Newsfeed',
-          '- Food Store & Marketplace — fresh local dishes delivered diretso',
-          '- CHOY STORE — I-redeem imong Choy Coins ug GCash vouchers, mobile load, tumblers, hoodies, ug VIP passes',
-          '- Invite & Earn (Automatic sa Achievement Table):',
-          '  1st Invite = 20 Choy Coins',
-          '  2nd Invite = 40 Choy Coins',
-          '  3rd Invite = 60 Choy Coins',
-          '  4th Invite = FREE 1-Month Starter Crown Coupon',
-          '  5th Invite = FREE 1-Month Enterprise Crown Coupon',
-          '- Safe & Verified — Naay Agent On Duty ug official Admin receiving account para sigurado imong transactions.',
-          '',
-          `Apil na karon (libre registration): ${inviteUrl}`,
-          codeLineBisaya,
-          '',
-          'Message lang kung magpatudlo unsaon pag-register!',
-        ].join('\n'),
+        text: `${fbBisaya}\n\nMessage lang kung magpatudlo unsaon pag-register!`,
+        voiceSegments: [fbBisaya],
       },
       messenger: {
         title: 'Messenger / GC Broadcast',
         subtitle: 'Paspas basahon para sa barkada ug group chats',
-        text: [
-          'Uy! Naa nay bag-ong all-in-one app — Choy Chat.',
-          'Pwede ka mag-chat, video call, mag-order sa marketplace, ug maka-earn ug Choy Coins nga ma-redeem ug load, GCash voucher, ug VIP Crown sa CHOY STORE!',
-          '',
-          'Kung mag-invite ka ug 5 ka friends, naa kay 120 Choy Coins + FREE 1-Month Starter & Enterprise Crown automatic sa imong Achievement table.',
-          '',
-          `Try na diri: ${inviteUrl}`,
-          codeLineBisaya,
-        ].join('\n'),
+        text: msgBisaya,
+        voiceSegments: [msgBisaya],
       },
       tiktok: {
         title: 'TikTok / Reels Script (20s)',
         subtitle: 'Hook + screen recording walkthrough + CTA',
-        text: [
-          '[0-3s HOOK]',
-          '"Kabalo ba ka nga pwede ka maka-libre ug load, GCash voucher, ug VIP Crown pinaagi lang sa pag-chat ug pag-invite?"',
-          '',
-          '[4-15s BODY — I-screen record ang Choy Chat, CHOY STORE ug Achievement Table]',
-          '"Mao ni ang Choy Chat — all-in-one app nga naay private chat, food marketplace, Choy Wallet, ug CHOY STORE. Kada invite nimo, mosaka imong coins: 20, 40, 60 coins — unya sa ika-4 ug ika-5 nga invite, libre na ka ug 1-Month Starter ug Enterprise Crown!"',
-          '',
-          '[16-20s CALL TO ACTION]',
-          `"Comment ug HOW o i-click ang link sa bio para makasugod ka karon dayon!" (${inviteUrl}${effectiveCode ? ` · Code: ${effectiveCode}` : ''})`,
-        ].join('\n'),
+        text: ttBisaya,
+        voiceSegments: [ttBisaya],
       },
     };
   }, [lang, inviteUrl, effectiveCode]);
@@ -681,7 +750,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         try {
           const file = new File([blob], `choychat_${poster.id}.png`, { type: 'image/png' });
-          if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
             await navigator.share({
               title: 'Choy Chat — Chat, Food & Rewards',
               text: shareText,
@@ -690,13 +759,6 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             setStatusMessage('Shared poster with image.');
             return;
           }
-          await navigator.share({
-            title: 'Choy Chat — Chat, Food & Rewards',
-            text: shareText,
-            url: inviteUrl,
-          });
-          setStatusMessage('Opened system share sheet.');
-          return;
         } catch (shareErr: unknown) {
           const name = shareErr instanceof Error ? shareErr.name : '';
           const msg = shareErr instanceof Error ? shareErr.message.toLowerCase() : '';
@@ -726,7 +788,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
   const playVoicePlusMusic = async (params: {
     audioKey: string;
     label: string;
-    text: string;
+    segments: string[];
     voiceName: PromoVoiceId;
     musicStyle: PromoMusicStyle;
   }) => {
@@ -747,8 +809,8 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
           ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
           : 'Upbeat, friendly, persuasive commercial narrator';
 
-      const { wavBuffer, error } = await fetchPromoVoiceoverWav({
-        text: params.text,
+      const { wavBuffers, error } = await fetchMultiPartPromoVoiceoverWavs({
+        segments: params.segments,
         voiceName: params.voiceName,
         style: voiceStyle,
         authToken,
@@ -765,14 +827,22 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       }
       scriptAudioCtxRef.current = ctx;
 
-      if (wavBuffer) {
-        const decodedVoice = await ctx.decodeAudioData(wavBuffer.slice(0));
+      if (wavBuffers.length > 0) {
+        const decodedList: AudioBuffer[] = [];
+        for (const rawBuf of wavBuffers) {
+          decodedList.push(await ctx.decodeAudioData(rawBuf.slice(0)));
+        }
         if (scriptPlaybackRunIdRef.current !== runId) {
           ctx.close().catch(() => undefined);
           return;
         }
 
-        const totalDuration = Math.max(4, decodedVoice.duration + 0.8);
+        const gapSec = 0.35;
+        const voiceSpan = decodedList.reduce(
+          (acc, b, i) => acc + b.duration + (i < decodedList.length - 1 ? gapSec : 0),
+          0
+        );
+        const totalDuration = Math.max(4, voiceSpan + 0.85);
         const startAt = ctx.currentTime + 0.08;
 
         if (params.musicStyle !== 'none') {
@@ -782,24 +852,30 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             startAt,
             totalDuration,
             params.musicStyle,
-            0.22
+            0.2
           );
         }
 
-        const voiceGain = ctx.createGain();
-        voiceGain.gain.setValueAtTime(1.0, startAt);
-        voiceGain.connect(ctx.destination);
+        let cursor = startAt;
+        const startedSources: AudioBufferSourceNode[] = [];
+        for (const decodedVoice of decodedList) {
+          const voiceGain = ctx.createGain();
+          voiceGain.gain.setValueAtTime(1.15, cursor);
+          voiceGain.connect(ctx.destination);
 
-        const voiceSrc = ctx.createBufferSource();
-        voiceSrc.buffer = decodedVoice;
-        voiceSrc.connect(voiceGain);
-        voiceSrc.start(startAt);
-        scriptVoiceSourceRef.current = voiceSrc;
+          const voiceSrc = ctx.createBufferSource();
+          voiceSrc.buffer = decodedVoice;
+          voiceSrc.connect(voiceGain);
+          voiceSrc.start(cursor);
+          startedSources.push(voiceSrc);
+          cursor += decodedVoice.duration + gapSec;
+        }
+        scriptVoiceSourcesRef.current = startedSources;
 
         setLoadingAudioKey(null);
         setPlayingAudioKey(params.audioKey);
         setStatusMessage(
-          `Playing ${params.label} with ${params.voiceName} voiceover${
+          `Playing ${params.label} (${Math.round(totalDuration)}s) with ${params.voiceName} voiceover${
             params.musicStyle !== 'none' ? ' + background music' : ''
           }.`
         );
@@ -812,7 +888,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         return;
       }
 
-      const fallbackDuration = 20;
+      const fallbackDuration = 24;
       const startAt = ctx.currentTime + 0.08;
       if (params.musicStyle !== 'none') {
         scriptMusicGainRef.current = schedulePromoMusicTrack(
@@ -833,7 +909,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
           : `Playing ${params.label} with background music & device voice.`
       );
 
-      speakBrowserAdFallback(params.text, () => {
+      speakBrowserAdFallback(params.segments.join(' '), () => {
         if (scriptPlaybackRunIdRef.current === runId) {
           stopAllPanelAudio();
         }
@@ -855,7 +931,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
     return playVoicePlusMusic({
       audioKey: `script_${activeScriptId}`,
       label: activeScript.title,
-      text: activeScript.text,
+      segments: activeScript.voiceSegments,
       voiceName: scriptVoice,
       musicStyle: scriptMusic,
     });
@@ -870,7 +946,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
     return playVoicePlusMusic({
       audioKey: `poster_${poster.id}`,
       label: poster.label,
-      text: `${poster.voiceoverScript[lang]}${codeSuffix}`,
+      segments: [`${poster.voiceoverScript[lang]}${codeSuffix}`],
       voiceName: poster.defaultVoice,
       musicStyle: poster.defaultMusic,
     });
@@ -897,17 +973,17 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         lang === 'bisaya'
           ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
           : 'Upbeat, friendly, persuasive commercial narrator';
-      const { wavBuffer, error } = await fetchPromoVoiceoverWav({
-        text: activeScript.text,
+      const { wavBuffers, error } = await fetchMultiPartPromoVoiceoverWavs({
+        segments: activeScript.voiceSegments,
         voiceName: scriptVoice,
         style: voiceStyle,
         authToken,
       });
-      if (!wavBuffer) {
+      if (wavBuffers.length === 0) {
         setStatusMessage(error || 'AI voiceover WAV is currently unavailable.');
         return;
       }
-      const blob = await mixVoiceoverAndMusicToWavBlob(wavBuffer, scriptMusic);
+      const blob = await mixMultiVoiceoverAndMusicToWavBlob(wavBuffers, scriptMusic);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -915,12 +991,75 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
       setStatusMessage(
         `Downloaded "${activeScript.title}" audio (.wav) with ${scriptVoice} voiceover${scriptMusic !== 'none' ? ' + background music' : ''}.`
       );
     } catch {
       setStatusMessage('Failed to download voiceover WAV.');
+    } finally {
+      setIsDownloadingWav(false);
+    }
+  };
+
+  const handleShareScriptWav = async () => {
+    setIsDownloadingWav(true);
+    setStatusMessage(null);
+    const activeScript = scripts[activeScriptId];
+    try {
+      const voiceStyle =
+        lang === 'bisaya'
+          ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
+          : 'Upbeat, friendly, persuasive commercial narrator';
+      const { wavBuffers, error } = await fetchMultiPartPromoVoiceoverWavs({
+        segments: activeScript.voiceSegments,
+        voiceName: scriptVoice,
+        style: voiceStyle,
+        authToken,
+      });
+      if (wavBuffers.length === 0) {
+        setStatusMessage(error || 'AI voiceover WAV is currently unavailable.');
+        return;
+      }
+      const blob = await mixMultiVoiceoverAndMusicToWavBlob(wavBuffers, scriptMusic);
+      const fileName = `choychat_${activeScriptId}_${lang}_${scriptVoice.toLowerCase()}${scriptMusic !== 'none' ? '_with_music' : ''}.wav`;
+
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        try {
+          const file = new File([blob], fileName, { type: 'audio/wav' });
+          if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+            await navigator.share({
+              title: `Choy Chat — ${activeScript.title} Audio`,
+              text: activeScript.text,
+              files: [file],
+            });
+            setStatusMessage(`Shared "${activeScript.title}" audio with ${scriptVoice} voiceover!`);
+            return;
+          }
+        } catch (err: unknown) {
+          const name = err instanceof Error ? err.name : '';
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          if (name === 'AbortError' || msg.includes('abort') || msg.includes('cancel')) {
+            return;
+          }
+        }
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+      await handleCopy(
+        activeScript.text,
+        `share_wav_${activeScriptId}`,
+        `"${activeScript.title}" audio (.wav) saved & script`
+      );
+    } catch {
+      setStatusMessage('Failed to share voiceover audio right now.');
     } finally {
       setIsDownloadingWav(false);
     }
@@ -1255,9 +1394,10 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             </p>
           </div>
 
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 self-start sm:self-auto">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 self-start sm:self-auto">
             {(
               [
+                { id: 'all_combined', label: 'All 6 Combined', Icon: Sparkles },
                 { id: 'facebook', label: 'Facebook', Icon: Megaphone },
                 { id: 'messenger', label: 'Messenger', Icon: MessageSquare },
                 { id: 'tiktok', label: 'TikTok / Reels', Icon: Video },
@@ -1309,6 +1449,15 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
                     ? 'Download Voice + Music (.wav)'
                     : 'Download Voice (.wav)'}
                 </span>
+              </button>
+              <button
+                type="button"
+                disabled={isDownloadingWav}
+                onClick={() => void handleShareScriptWav()}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition disabled:opacity-60"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share Audio (.wav)</span>
               </button>
               <button
                 type="button"

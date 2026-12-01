@@ -57,55 +57,108 @@ export async function fetchPromoVoiceoverWav(params: {
     return { wavBuffer: cached.slice(0) };
   }
 
-  try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-    };
-    if (params.authToken) {
-      headers.Authorization = `Bearer ${params.authToken}`;
-    }
-
-    const res = await fetch('/api/tts/promo-voice', {
-      method: 'POST',
-      credentials: 'include',
-      headers,
-      body: JSON.stringify({
-        text: cleanText,
-        voiceName: params.voiceName,
-        style,
-      }),
-    });
-
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('audio')) {
-      let msg = 'AI Voiceover is unavailable right now.';
-      try {
-        const errJson = (await res.json()) as { error?: string };
-        if (errJson?.error) msg = errJson.error;
-      } catch {
-        // ignore JSON parse error
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (params.authToken) {
+        headers.Authorization = `Bearer ${params.authToken}`;
       }
-      return { wavBuffer: null, error: msg };
-    }
 
-    const wavBuffer = await res.arrayBuffer();
-    if (wavBuffer.byteLength < 200) {
-      return { wavBuffer: null, error: 'Empty audio returned.' };
-    }
+      const res = await fetch('/api/tts/promo-voice', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          text: cleanText,
+          voiceName: params.voiceName,
+          style,
+        }),
+      });
 
-    if (clientVoiceCache.size >= 18) {
-      const oldestKey = clientVoiceCache.keys().next().value;
-      if (oldestKey) clientVoiceCache.delete(oldestKey);
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('audio')) {
+        let msg = 'AI Voiceover is unavailable right now.';
+        try {
+          const errJson = (await res.json()) as { error?: string };
+          if (errJson?.error) msg = errJson.error;
+        } catch {
+          // ignore JSON parse error
+        }
+        if (attempt === 0 && res.status >= 500) {
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+        return { wavBuffer: null, error: msg };
+      }
+
+      const wavBuffer = await res.arrayBuffer();
+      if (wavBuffer.byteLength < 200) {
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
+        return { wavBuffer: null, error: 'Empty audio returned.' };
+      }
+
+      if (clientVoiceCache.size >= 24) {
+        const oldestKey = clientVoiceCache.keys().next().value;
+        if (oldestKey) clientVoiceCache.delete(oldestKey);
+      }
+      clientVoiceCache.set(cacheKey, wavBuffer.slice(0));
+      return { wavBuffer };
+    } catch (err: unknown) {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 450));
+        continue;
+      }
+      return {
+        wavBuffer: null,
+        error: err instanceof Error ? err.message : 'Network error loading voiceover.',
+      };
     }
-    clientVoiceCache.set(cacheKey, wavBuffer.slice(0));
-    return { wavBuffer };
-  } catch (err: unknown) {
-    return {
-      wavBuffer: null,
-      error: err instanceof Error ? err.message : 'Network error loading voiceover.',
-    };
   }
+  return { wavBuffer: null, error: 'AI Voiceover is unavailable right now.' };
+}
+
+/**
+ * Fetches multiple promo voiceover WAV segments sequentially or in small batches
+ * so long combined scripts (e.g. all 6 promo scripts combined) are never truncated.
+ */
+export async function fetchMultiPartPromoVoiceoverWavs(params: {
+  segments: string[];
+  voiceName: PromoVoiceId;
+  style?: string;
+  authToken?: string | null;
+}): Promise<{ wavBuffers: ArrayBuffer[]; error?: string }> {
+  const cleanSegments = params.segments.map((s) => prepareSpeakablePromoText(s)).filter(Boolean);
+  if (cleanSegments.length === 0) {
+    return { wavBuffers: [], error: 'Script text is empty.' };
+  }
+
+  const results = await Promise.all(
+    cleanSegments.map((seg) =>
+      fetchPromoVoiceoverWav({
+        text: seg,
+        voiceName: params.voiceName,
+        style: params.style,
+        authToken: params.authToken,
+      })
+    )
+  );
+
+  const wavBuffers: ArrayBuffer[] = [];
+  let firstError: string | undefined;
+  for (const r of results) {
+    if (r.wavBuffer) {
+      wavBuffers.push(r.wavBuffer);
+    } else if (!firstError && r.error) {
+      firstError = r.error;
+    }
+  }
+  return { wavBuffers, error: firstError };
 }
 
 export function speakBrowserAdFallback(text: string, onEnd?: () => void): void {
@@ -439,5 +492,144 @@ export async function mixVoiceoverAndMusicToWavBlob(
 
   const rendered = await offline.startRendering();
   return encodeAudioBufferToWavBlob(rendered);
+}
+
+/**
+ * Mixes one or more sequential voiceover WAV buffers with background music
+ * using OfflineAudioContext into a single continuous downloadable stereo WAV Blob.
+ */
+export async function mixMultiVoiceoverAndMusicToWavBlob(
+  voiceWavBuffers: ArrayBuffer[],
+  musicStyle: PromoMusicStyle
+): Promise<Blob> {
+  if (voiceWavBuffers.length === 1 && (musicStyle === 'none' || typeof OfflineAudioContext === 'undefined')) {
+    return new Blob([voiceWavBuffers[0]], { type: 'audio/wav' });
+  }
+
+  const AudioCtor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const tempCtx = new AudioCtor();
+  const decodedSegments: AudioBuffer[] = [];
+  try {
+    for (const raw of voiceWavBuffers) {
+      decodedSegments.push(await tempCtx.decodeAudioData(raw.slice(0)));
+    }
+  } finally {
+    void tempCtx.close().catch(() => {});
+  }
+
+  const gapSec = 0.35;
+  const totalVoiceSec = decodedSegments.reduce(
+    (acc, buf, idx) => acc + buf.duration + (idx < decodedSegments.length - 1 ? gapSec : 0),
+    0
+  );
+  const sampleRate = 44100;
+  const totalSec = Math.max(2, totalVoiceSec + 0.95);
+  const offline = new OfflineAudioContext(2, Math.ceil(totalSec * sampleRate), sampleRate);
+
+  if (musicStyle !== 'none') {
+    schedulePromoMusicTrack(offline, offline.destination, 0, totalSec, musicStyle, 0.14);
+  }
+
+  let cursor = 0.12;
+  for (const seg of decodedSegments) {
+    let peak = 0;
+    for (let ch = 0; ch < seg.numberOfChannels; ch++) {
+      const data = seg.getChannelData(ch);
+      for (let i = 0; i < data.length; i += 4) {
+        const abs = Math.abs(data[i]);
+        if (abs > peak) peak = abs;
+      }
+    }
+    const gainAmt = peak > 0.0005 ? Math.min(2.4, Math.max(1.0, 0.88 / peak)) : 1.15;
+    const voiceGain = offline.createGain();
+    voiceGain.gain.setValueAtTime(gainAmt, cursor);
+    voiceGain.connect(offline.destination);
+
+    const voiceSource = offline.createBufferSource();
+    voiceSource.buffer = seg;
+    voiceSource.connect(voiceGain);
+    voiceSource.start(cursor);
+    cursor += seg.duration + gapSec;
+  }
+
+  const rendered = await offline.startRendering();
+  return encodeAudioBufferToWavBlob(rendered);
+}
+
+/**
+ * Renders a pre-mixed stereo AudioBuffer containing one or more normalized AI Voiceover
+ * segments concatenated seamlessly plus ducked background music at the export sampleRate.
+ */
+export async function renderCommercialSoundtrackBuffer(params: {
+  voiceBuffers: AudioBuffer[];
+  musicStyle: PromoMusicStyle;
+  targetDurationSec: number;
+  targetSampleRate: number;
+  gapSec?: number;
+}): Promise<{
+  mixedBuffer: AudioBuffer;
+  voiceDetectedInMix: boolean;
+  segmentTimingsMs: Array<{ startMs: number; endMs: number }>;
+}> {
+  const sampleRate = Math.max(24000, Math.min(48000, params.targetSampleRate || 48000));
+  const gapSec = params.gapSec ?? 0.35;
+  const validBuffers = params.voiceBuffers.filter((b) => b && b.length > 0);
+  const voiceSpanSec = validBuffers.reduce(
+    (acc, buf, idx) => acc + buf.duration + (idx < validBuffers.length - 1 ? gapSec : 0),
+    0
+  );
+  const totalSec = Math.max(2, params.targetDurationSec, voiceSpanSec + 0.8);
+  const frameCount = Math.ceil(totalSec * sampleRate);
+  const offline = new OfflineAudioContext(2, frameCount, sampleRate);
+
+  if (params.musicStyle !== 'none') {
+    schedulePromoMusicTrack(
+      offline,
+      offline.destination,
+      0,
+      totalSec,
+      params.musicStyle,
+      validBuffers.length > 0 ? 0.11 : 0.28
+    );
+  }
+
+  let hasVoice = false;
+  let cursorSec = 0.15;
+  const segmentTimingsMs: Array<{ startMs: number; endMs: number }> = [];
+
+  for (const seg of validBuffers) {
+    let peak = 0;
+    for (let ch = 0; ch < seg.numberOfChannels; ch++) {
+      const data = seg.getChannelData(ch);
+      for (let i = 0; i < data.length; i += 4) {
+        const abs = Math.abs(data[i]);
+        if (abs > peak) peak = abs;
+      }
+    }
+
+    const startMs = Math.round(cursorSec * 1000);
+    const endMs = Math.round((cursorSec + seg.duration) * 1000);
+    segmentTimingsMs.push({ startMs, endMs });
+
+    if (peak > 0.0005) {
+      hasVoice = true;
+      const voiceGainAmt = Math.min(2.6, Math.max(1.0, 0.9 / peak));
+      const voiceGain = offline.createGain();
+      voiceGain.gain.setValueAtTime(voiceGainAmt, cursorSec);
+      voiceGain.connect(offline.destination);
+
+      const voiceSrc = offline.createBufferSource();
+      voiceSrc.buffer = seg;
+      voiceSrc.connect(voiceGain);
+      voiceSrc.start(cursorSec);
+    }
+
+    cursorSec += seg.duration + gapSec;
+  }
+
+  const mixedBuffer = await offline.startRendering();
+  return { mixedBuffer, voiceDetectedInMix: hasVoice, segmentTimingsMs };
 }
 

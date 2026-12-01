@@ -13664,20 +13664,22 @@ async function synthesizeGeminiSpeechWav(params: {
 }): Promise<Buffer> {
   const attempts: Array<{
     label: string;
-    apiVersion?: string;
+    apiVersion: string;
     model: string;
     useSpeechConfig: boolean;
   }> = [
-    { label: 'lite-tts-v1beta-voice', model: 'gemini-3.8-flash-lite-tts', useSpeechConfig: true },
     { label: 'lite-tts-v1alpha-voice', apiVersion: 'v1alpha', model: 'gemini-3.8-flash-lite-tts', useSpeechConfig: true },
-    { label: 'lite-tts-v1beta-audio', model: 'gemini-3.8-flash-lite-tts', useSpeechConfig: false },
-    { label: 'flash-tts-v1beta-audio', model: 'gemini-3.8-flash-tts', useSpeechConfig: false },
-    { label: '2.5-tts-v1beta-audio', model: 'gemini-2.5-flash-preview-tts', useSpeechConfig: false },
+    { label: 'flash-tts-v1alpha-voice', apiVersion: 'v1alpha', model: 'gemini-3.8-flash-tts', useSpeechConfig: true },
+    { label: '2.5-flash-tts-v1alpha-voice', apiVersion: 'v1alpha', model: 'gemini-2.5-flash-preview-tts', useSpeechConfig: true },
+    { label: '2.5-flash-tts-v1beta-voice', apiVersion: 'v1beta', model: 'gemini-2.5-flash-preview-tts', useSpeechConfig: true },
+    { label: 'lite-tts-v1alpha-audio', apiVersion: 'v1alpha', model: 'gemini-3.8-flash-lite-tts', useSpeechConfig: false },
+    { label: 'flash-tts-v1alpha-audio', apiVersion: 'v1alpha', model: 'gemini-3.8-flash-tts', useSpeechConfig: false },
+    { label: '2.5-pro-tts-v1alpha-voice', apiVersion: 'v1alpha', model: 'gemini-2.5-pro-preview-tts', useSpeechConfig: true },
   ];
 
   const orderedIndices = [
-    preferredTtsAttemptIdx,
-    ...attempts.map((_, idx) => idx).filter((idx) => idx !== preferredTtsAttemptIdx),
+    preferredTtsAttemptIdx % attempts.length,
+    ...attempts.map((_, idx) => idx).filter((idx) => idx !== preferredTtsAttemptIdx % attempts.length),
   ];
 
   const attemptErrors: string[] = [];
@@ -13688,7 +13690,7 @@ async function synthesizeGeminiSpeechWav(params: {
       const ai = new GoogleGenAI({
         apiKey: params.apiKey,
         httpOptions: {
-          ...(attempt.apiVersion ? { apiVersion: attempt.apiVersion } : {}),
+          apiVersion: attempt.apiVersion,
           headers: {
             'User-Agent': 'aistudio-build',
           },
@@ -13769,6 +13771,12 @@ app.get('/api/tts/welcome', requireAuth, async (_req: AuthedRequest, res: Respon
 const promoTtsCache = new Map<string, Buffer>();
 const promoTtsRateMap = new Map<string, number[]>();
 const ALLOWED_PROMO_VOICES = new Set(['Kore', 'Puck', 'Zephyr', 'Fenrir', 'Charon']);
+const PROMO_TTS_DISK_DIR = path.join(os.tmpdir(), 'choy_promo_tts_cache');
+try {
+  fs.mkdirSync(PROMO_TTS_DISK_DIR, { recursive: true });
+} catch {
+  // ignore tmpdir errors
+}
 
 app.post('/api/tts/promo-voice', async (req: AuthedRequest, res: Response) => {
   try {
@@ -13783,7 +13791,7 @@ app.post('/api/tts/promo-voice', async (req: AuthedRequest, res: Response) => {
     ).slice(0, 80);
     const nowMs = Date.now();
     const recentHits = (promoTtsRateMap.get(clientIp) || []).filter((ts) => nowMs - ts < 5 * 60 * 1000);
-    if (recentHits.length >= 25) {
+    if (recentHits.length >= 60) {
       return res.status(429).json({ error: 'Too many voiceover requests. Please wait a minute and try again.' });
     }
     recentHits.push(nowMs);
@@ -13818,6 +13826,21 @@ app.post('/api/tts/promo-voice', async (req: AuthedRequest, res: Response) => {
       return res.send(cachedWav);
     }
 
+    const diskPath = path.join(PROMO_TTS_DISK_DIR, `${cacheKey}.wav`);
+    try {
+      if (fs.existsSync(diskPath)) {
+        const diskBuf = fs.readFileSync(diskPath);
+        if (diskBuf.length > 200) {
+          promoTtsCache.set(cacheKey, diskBuf);
+          res.setHeader('Content-Type', 'audio/wav');
+          res.setHeader('Cache-Control', 'private, max-age=86400');
+          return res.send(diskBuf);
+        }
+      }
+    } catch {
+      // ignore disk read errors
+    }
+
     const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
       return res.status(503).json({
@@ -13832,11 +13855,16 @@ app.post('/api/tts/promo-voice', async (req: AuthedRequest, res: Response) => {
       styleHint: style,
     });
 
-    if (promoTtsCache.size >= 32) {
+    if (promoTtsCache.size >= 48) {
       const oldestKey = promoTtsCache.keys().next().value;
       if (oldestKey) promoTtsCache.delete(oldestKey);
     }
     promoTtsCache.set(cacheKey, wavBuffer);
+    try {
+      fs.writeFileSync(diskPath, wavBuffer);
+    } catch {
+      // ignore disk write errors
+    }
 
     res.setHeader('Content-Type', 'audio/wav');
     res.setHeader('Cache-Control', 'private, max-age=86400');
