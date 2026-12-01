@@ -13,6 +13,7 @@ import {
 import posterAllInOneImg from '../assets/images/promo_poster_allinone_1796099796317.jpg';
 import posterRewardsImg from '../assets/images/promo_poster_rewards_1796099796971.jpg';
 import posterStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
+import { PromoVideoPreviewPlayer } from './PromoVideoPreviewPlayer';
 
 export type PromoLanguage = 'bisaya' | 'english';
 export type PromoPosterId = 'all_in_one' | 'invite_earn' | 'choy_store';
@@ -682,7 +683,14 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         )}
       </section>
 
-      {/* SECTION 1: 3 DOWNLOADABLE CAMPAIGN POSTERS */}
+      {/* SECTION 1: INTERACTIVE DOWNLOADABLE & SHAREABLE VIDEO PREVIEW */}
+      <PromoVideoPreviewPlayer
+        referralCode={effectiveCode}
+        inviteUrl={inviteUrl}
+        lang={lang}
+      />
+
+      {/* SECTION 2: 3 DOWNLOADABLE CAMPAIGN POSTERS */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
@@ -690,7 +698,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
               className="text-xl font-bold tracking-tight text-slate-950 dark:text-white"
               style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
             >
-              01. Campaign Promo Posters (Ready to Download PNG)
+              02. Campaign Promo Posters (Ready to Download PNG)
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
               Click any poster to preview full layout or download a crisp 1200×1500 PNG stamped with your invite link.
@@ -818,7 +826,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
               className="text-xl font-bold tracking-tight text-slate-950 dark:text-white"
               style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
             >
-              02. Copy-Paste Ad Scripts (Facebook, Messenger &amp; TikTok)
+              03. Copy-Paste Ad Scripts (Facebook, Messenger &amp; TikTok)
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
               Choose a channel below and copy the full message with your invite link already filled in.
