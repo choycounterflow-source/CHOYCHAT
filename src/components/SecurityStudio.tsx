@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { copyCsvToClipboard, exportAndLogCsv } from '../utils/adminCsvDiary';
 import {
   ShieldCheck,
   Users,
@@ -1641,16 +1642,39 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
     }
   };
 
-  const handleExportUsers = () => {
+  const [copiedUsersCsv, setCopiedUsersCsv] = useState(false);
+
+  const buildUsersCsvBody = () => {
     const headers = ['ID', 'Name', 'Phone', 'Status', 'Login Date'];
-    const rows = usersList.map((u) => [u.id, `"${u.name}"`, u.phone, u.status, `"${u.loginDate}"`]);
-    const csv = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const link = document.createElement('a');
-    link.href = encodeURI(csv);
-    link.download = `choychat_users_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const rows = usersList.map((u) => [
+      u.id,
+      `"${String(u.name || '').replace(/"/g, '""')}"`,
+      u.phone,
+      u.status,
+      `"${String(u.loginDate || '').replace(/"/g, '""')}"`,
+    ]);
+    return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  };
+
+  const handleExportUsers = async () => {
+    const csvBody = buildUsersCsvBody();
+    await exportAndLogCsv({
+      title: 'Registered Users Directory CSV',
+      fileName: `choychat_users_${new Date().toISOString().slice(0, 10)}.csv`,
+      source: 'Admin Security Studio',
+      csvContent: csvBody,
+      rowCount: usersList.length,
+      authToken: authToken || undefined,
+      isAdmin: true,
+    });
+  };
+
+  const handleCopyUsersCsv = async () => {
+    const ok = await copyCsvToClipboard(buildUsersCsvBody());
+    if (ok) {
+      setCopiedUsersCsv(true);
+      window.setTimeout(() => setCopiedUsersCsv(false), 2000);
+    }
   };
 
   const handleDownloadJsonBackup = async () => {
@@ -5215,7 +5239,15 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleExportUsers}
+              onClick={() => void handleCopyUsersCsv()}
+              className="px-3 py-1.5 rounded-lg border border-emerald-400/50 bg-emerald-950/30 text-emerald-700 dark:text-emerald-200 font-bold flex items-center gap-1.5"
+            >
+              {copiedUsersCsv ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedUsersCsv ? 'Copied CSV' : 'Copy CSV'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportUsers()}
               className="px-3 py-1.5 rounded-lg bg-emerald-400 text-slate-950 font-bold flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" /> Export CSV

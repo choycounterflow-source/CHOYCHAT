@@ -13,6 +13,7 @@ import {
   type GamesCheckInStatusSnapshot,
 } from './GamesDailyCheckInCard';
 import type { UserDashboardData } from './UserDashboardPanels';
+import { Age18ConsentBanner, readLocalAge18Confirmed } from './Age18ConsentBanner';
 
 interface GamesPanelProps {
   currentUser: {
@@ -225,7 +226,7 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   onPostSwertresBanner,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'arcade' | 'swertres' | 'nba' | 'tongits' | 'roleta'>('arcade');
-  const [age18Confirmed, setAge18Confirmed] = useState(false);
+  const [age18Confirmed, setAge18Confirmed] = useState(() => readLocalAge18Confirmed(currentUser.id));
 
   // Tic Tac Toe State
   const [board, setBoard] = useState<Array<string | null>>(Array(9).fill(null));
@@ -906,29 +907,15 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
         sectionRef={checkInSectionRef}
       />
 
-      {/* 18+ Age Reminder Checkbox Banner (Required before playing any game or placing bets) */}
-      <div
-        className={`rounded-2xl border-2 p-4 transition ${
-          age18Confirmed
-            ? 'border-emerald-400/60 bg-emerald-500/10'
-            : 'border-amber-400/80 bg-amber-50/90 dark:bg-amber-950/35'
-        }`}
-      >
-        <label className="flex items-start gap-3 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={age18Confirmed}
-            onChange={(e) => setAge18Confirmed(e.target.checked)}
-            className="mt-0.5 w-4 h-4 rounded accent-amber-600 shrink-0 cursor-pointer"
-          />
-          <span className="text-xs leading-relaxed text-amber-950 dark:text-amber-100">
-            <strong className="font-black uppercase tracking-wide text-amber-800 dark:text-amber-300 inline-flex items-center gap-1">
-              <ShieldAlert className="w-3.5 h-3.5" /> 18+ Age Reminder:
-            </strong>{' '}
-            I confirm that I am at least <strong>18 years old</strong>. If you are below 18 years of age, you are reminded not to play or participate in these games.
-          </span>
-        </label>
-      </div>
+      {/* 18+ Age Reminder Checkbox Banner (One-way lock & first-sentence collapse once confirmed) */}
+      <Age18ConsentBanner
+        userId={currentUser.id}
+        authToken={authToken || undefined}
+        confirmed={age18Confirmed}
+        onConfirmed={() => setAge18Confirmed(true)}
+        firstSentence="I confirm that I am at least 18 years old."
+        fullDetails="If you are below 18 years of age, you are reminded not to play or participate in these games."
+      />
 
       {/* Sub-Tab Navigation Bar */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
@@ -1013,18 +1000,16 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
           <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
             <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
             <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
-            <p className={`text-xs ${theme.textMuted} max-w-md mx-auto`}>
-              If you are below 18 years of age, you are reminded not to play Choy Roleta. Check the box below to confirm you are 18+ and unlock the game:
-            </p>
-            <label className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl border-2 border-amber-400/80 bg-amber-50/90 dark:bg-amber-950/40 text-xs font-bold text-amber-950 dark:text-amber-100 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={age18Confirmed}
-                onChange={(e) => setAge18Confirmed(e.target.checked)}
-                className="w-4 h-4 rounded accent-amber-600 cursor-pointer"
+            <div className="max-w-md mx-auto text-left">
+              <Age18ConsentBanner
+                userId={currentUser.id}
+                authToken={authToken || undefined}
+                confirmed={age18Confirmed}
+                onConfirmed={() => setAge18Confirmed(true)}
+                firstSentence="I confirm that I am at least 18 years old."
+                fullDetails="If you are below 18 years of age, you are reminded not to play Choy Roleta. Check this box to confirm and unlock."
               />
-              <span>I confirm I am 18 years old or above</span>
-            </label>
+            </div>
           </div>
         )
       )}
@@ -2056,18 +2041,16 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
           <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
             <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
             <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
-            <p className={`text-xs ${theme.textMuted} max-w-md mx-auto`}>
-              If you are below 18 years of age, you are reminded not to play Tong-its. Check the box below to confirm you are 18+ and unlock the table:
-            </p>
-            <label className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl border-2 border-amber-400/80 bg-amber-50/90 dark:bg-amber-950/40 text-xs font-bold text-amber-950 dark:text-amber-100 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={age18Confirmed}
-                onChange={(e) => setAge18Confirmed(e.target.checked)}
-                className="w-4 h-4 rounded accent-amber-600 cursor-pointer"
+            <div className="max-w-md mx-auto text-left">
+              <Age18ConsentBanner
+                userId={currentUser.id}
+                authToken={authToken || undefined}
+                confirmed={age18Confirmed}
+                onConfirmed={() => setAge18Confirmed(true)}
+                firstSentence="I confirm that I am at least 18 years old."
+                fullDetails="If you are below 18 years of age, you are reminded not to play Tong-its. Check this box to confirm and unlock the table."
               />
-              <span>I confirm I am 18 years old or above</span>
-            </label>
+            </div>
           </div>
         )
       )}

@@ -14,9 +14,11 @@ import {
   RefreshCw,
   Search,
   Settings2,
+  ShieldCheck,
   ShoppingBag,
   Trash2,
   Upload,
+  UserCheck,
   X,
   XCircle,
 } from 'lucide-react';
@@ -97,6 +99,10 @@ interface ChoyStorePanelProps {
   onOwnDashboardUpdated: (next: UserDashboardData) => void;
   onConfigSaved?: (next: ChoyProgramsConfig) => void;
   onOpenChoyCoins?: () => void;
+  onOpenAgentDesk?: () => void;
+  onOpenPaymentTerminal?: () => void;
+  onOpenWallet?: () => void;
+  syncTick?: number;
 }
 
 const IMAGE_PRESET_MAP: Record<ChoyStoreImageKey, { src: string; label: string }> = {
@@ -185,6 +191,10 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
   onOwnDashboardUpdated,
   onConfigSaved,
   onOpenChoyCoins,
+  onOpenAgentDesk,
+  onOpenPaymentTerminal,
+  onOpenWallet,
+  syncTick = 0,
 }) => {
   const isAdmin = currentUser.role === 'admin';
   const [activeMode, setActiveMode] = useState<'store' | 'orders' | 'admin'>(
@@ -208,6 +218,62 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
   const [allOrders, setAllOrders] = useState<ChoyStoreOrder[]>([]);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Agent On Duty & Admin-only Cash-In/Cash-Out desk status
+  const [dutyInfoOpen, setDutyInfoOpen] = useState(false);
+  const [copiedAccountKey, setCopiedAccountKey] = useState<string | null>(null);
+  const [dutyStatus, setDutyStatus] = useState<{
+    onDutyAgents: Array<{
+      id: string;
+      userId: string;
+      userName: string;
+      onDuty: boolean;
+      dutyStartTime: string;
+      dutyEndTime: string;
+      dutyDays: string;
+      dutyHoursNote: string;
+    }>;
+    isAgent: boolean;
+    adminReceivingAccounts: {
+      adminOnlyPolicy: string;
+      gcashEnabled: boolean;
+      gcashName: string;
+      gcashNumber: string;
+      mayaEnabled: boolean;
+      mayaName: string;
+      mayaNumber: string;
+    } | null;
+  }>({
+    onDutyAgents: [],
+    isAgent: false,
+    adminReceivingAccounts: null,
+  });
+
+  useEffect(() => {
+    let active = true;
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    fetch('/api/choy/agents/duty-status', {
+      headers,
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.ok) return;
+        setDutyStatus({
+          onDutyAgents: Array.isArray(data.onDutyAgents) ? data.onDutyAgents : [],
+          isAgent: Boolean(data.isAgent),
+          adminReceivingAccounts: data.adminReceivingAccounts || null,
+        });
+      })
+      .catch(() => {
+        // Ignore transient network failures
+      });
+    return () => {
+      active = false;
+    };
+  }, [authToken, syncTick]);
 
   // Storefront filters
   const [categoryFilter, setCategoryFilter] = useState<'all' | ChoyStoreCategory>('all');
@@ -599,6 +665,38 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+            {/* Small Agent On Duty Icon Button */}
+            <button
+              type="button"
+              onClick={() => setDutyInfoOpen(true)}
+              title={
+                dutyStatus.onDutyAgents.length > 0
+                  ? `Agent On Duty: ${dutyStatus.onDutyAgents.map((a) => `${a.userName} (${a.dutyStartTime}-${a.dutyEndTime})`).join(', ')}`
+                  : 'View Agent On Duty & Cash-In / Cash-Out Rules'
+              }
+              className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#111C38] hover:bg-slate-100 dark:hover:bg-[#18264A] px-3 py-2.5 flex items-center gap-2 text-left transition-colors shrink-0"
+            >
+              <span
+                className={`flex h-7 w-7 items-center justify-center rounded-lg shrink-0 ${
+                  dutyStatus.onDutyAgents.length > 0
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <UserCheck className="w-4 h-4" />
+              </span>
+              <div className="min-w-0 leading-tight">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Agent On Duty
+                </div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-[140px]">
+                  {dutyStatus.onDutyAgents.length > 0
+                    ? dutyStatus.onDutyAgents[0].userName
+                    : 'Admin Desk'}
+                </div>
+              </div>
+            </button>
+
             {/* Live Coin Balance Block */}
             <div className="rounded-xl bg-slate-50 dark:bg-[#111C38] border border-slate-200 dark:border-slate-800 px-4 py-3 flex items-center justify-between sm:justify-start gap-4">
               <div>
@@ -619,6 +717,175 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Agent On Duty & Admin-Only Cash-In / Cash-Out Modal */}
+        {dutyInfoOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+            <div className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0A1124] p-5 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                <div className="flex items-center gap-2">
+                  <UserCheck className="w-5 h-5 text-emerald-500" />
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    Agent On Duty &amp; Cash-In / Cash-Out Desk
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setDutyInfoOpen(false)}
+                  className="p-1 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Active On-Duty Agents */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Currently On Duty
+                </div>
+                {dutyStatus.onDutyAgents.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-3 text-xs text-slate-600 dark:text-slate-300">
+                    No Agent is currently on duty. Admin handles Cash-In &amp; Cash-Out verification directly.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {dutyStatus.onDutyAgents.map((ag) => (
+                      <div
+                        key={ag.id}
+                        className="flex items-center justify-between rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs"
+                      >
+                        <div>
+                          <div className="font-extrabold text-slate-900 dark:text-white">{ag.userName}</div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                            Duty Hours: {ag.dutyStartTime}–{ag.dutyEndTime} ({ag.dutyDays})
+                          </div>
+                        </div>
+                        <span className="text-[11px] font-extrabold text-emerald-600 dark:text-emerald-400">
+                          ON DUTY
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Admin-Only Receiving Account for Cash-In */}
+              {dutyStatus.adminReceivingAccounts && (
+                <div className="rounded-xl border border-amber-400/50 bg-amber-50/80 dark:bg-amber-950/30 p-3.5 space-y-2.5 text-xs">
+                  <div className="flex items-center gap-1.5 font-extrabold text-amber-900 dark:text-amber-200">
+                    <ShieldCheck className="w-4 h-4 text-amber-500 shrink-0" />
+                    <span>Cash-In Receiving Account (Admin Official Account Only)</span>
+                  </div>
+                  <p className="text-[11px] text-amber-900/90 dark:text-amber-100/85">
+                    {dutyStatus.adminReceivingAccounts.adminOnlyPolicy}
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {dutyStatus.adminReceivingAccounts.gcashEnabled && (
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-bold uppercase text-sky-600 dark:text-sky-400">Admin GCash</div>
+                          <div className="font-bold text-slate-900 dark:text-white truncate">
+                            {dutyStatus.adminReceivingAccounts.gcashName}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                            {dutyStatus.adminReceivingAccounts.gcashNumber}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(dutyStatus.adminReceivingAccounts!.gcashNumber);
+                            setCopiedAccountKey('gcash');
+                            window.setTimeout(() => setCopiedAccountKey(null), 1800);
+                          }}
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          {copiedAccountKey === 'gcash' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 text-slate-500" />
+                          )}
+                        </button>
+                      </div>
+                    )}
+                    {dutyStatus.adminReceivingAccounts.mayaEnabled && (
+                      <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-400">Admin Maya</div>
+                          <div className="font-bold text-slate-900 dark:text-white truncate">
+                            {dutyStatus.adminReceivingAccounts.mayaName}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                            {dutyStatus.adminReceivingAccounts.mayaNumber}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(dutyStatus.adminReceivingAccounts!.mayaNumber);
+                            setCopiedAccountKey('maya');
+                            window.setTimeout(() => setCopiedAccountKey(null), 1800);
+                          }}
+                          className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          {copiedAccountKey === 'maya' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5 text-slate-500" />
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Cash-Out Policy */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-3 text-xs text-slate-700 dark:text-slate-300">
+                <strong className="text-slate-900 dark:text-white">Cash-Out Notice:</strong> When you submit a Cash-Out request, the Agent on duty coordinates directly with Admin to release payout from Admin&apos;s official account.
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                {onOpenPaymentTerminal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDutyInfoOpen(false);
+                      onOpenPaymentTerminal();
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold"
+                  >
+                    Cash-In (Admin Account)
+                  </button>
+                )}
+                {onOpenWallet && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDutyInfoOpen(false);
+                      onOpenWallet();
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Cash-Out
+                  </button>
+                )}
+                {(isAdmin || dutyStatus.isAgent) && onOpenAgentDesk && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDutyInfoOpen(false);
+                      onOpenAgentDesk();
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold"
+                  >
+                    Open Agent Duty Desk
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Navigation & Controls Row */}
         <div className="mt-5 pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">

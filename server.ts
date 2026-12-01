@@ -61,6 +61,11 @@ import {
   type StoredDiaryFileItem,
   type StoredAppStarRating,
   type StoredProfileNote,
+  type StoredAdminCsvDiaryEntry,
+  type StoredAgentProfile,
+  type StoredAgentCommissionRecord,
+  type StoredAgentCashOutAlert,
+  type StoredUserDashboard,
 } from './src/server/choyStore.ts';
 import {
   getSupabaseStorageStatus,
@@ -4844,6 +4849,16 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
       return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'confirm_age_18') {
+      // Irreversible 18+ authorization lock: once confirmed, cannot be unchecked.
+      if (!dash.age18ConfirmedAt) {
+        dash.age18ConfirmedAt = now;
+        const saved = await store.saveUserDashboard(dash);
+        return res.json({ ok: true, age18ConfirmedAt: saved.age18ConfirmedAt, userDashboard: sanitizeUserDashboardForClient(saved) });
+      }
+      return res.json({ ok: true, age18ConfirmedAt: dash.age18ConfirmedAt, userDashboard: sanitizeUserDashboardForClient(dash) });
     }
 
     if (action === 'save_media_folders') {
@@ -12377,15 +12392,82 @@ app.patch('/api/choy/admin/store/orders/:id', requireAuth, requireAdmin, async (
 });
 
 /* ==================== USER REFERRALS, ACHIEVEMENTS & CROWN COUPONS ==================== */
+function computeUserBadgeAndExp(
+  dash: Partial<StoredUserDashboard>,
+  qualifiedInviteCount: number,
+  claimedAchievementCount: number,
+  usedCouponCount: number
+) {
+  const checkinDay = Math.max(0, Number(dash.dailyCheckinDay || 1) - 1);
+  const claimedBadgesCount = Array.isArray(dash.claimedSymbols) ? dash.claimedSymbols.length : 0;
+  const kycBonus = dash.kycStatus === 'approved' ? 120 : 0;
+  const profileBonus = dash.profileRewardClaimed ? 50 : 0;
+  const firstActionsCount =
+    (dash.firstFoodOrderClaimed ? 1 : 0) +
+    (dash.firstInvestClaimed ? 1 : 0) +
+    (dash.firstLoanClaimed ? 1 : 0) +
+    (dash.firstAddMusicClaimed ? 1 : 0);
+
+  const inviteExp = qualifiedInviteCount * 100;
+  const achievementExp = claimedAchievementCount * 60;
+  const checkinExp = checkinDay * 25;
+  const badgeExp = claimedBadgesCount * 40;
+  const actionExp = firstActionsCount * 45;
+  const couponExp = usedCouponCount * 50;
+
+  const totalExp = inviteExp + achievementExp + checkinExp + badgeExp + kycBonus + profileBonus + actionExp + couponExp;
+
+  const BADGE_TIERS = [
+    { level: 1, minExp: 0, title: 'Rookie Member', tier: 'starter', icon: 'shield' },
+    { level: 2, minExp: 100, title: 'Bronze Scout', tier: 'bronze', icon: 'award' },
+    { level: 3, minExp: 250, title: 'Silver Connector', tier: 'silver', icon: 'star' },
+    { level: 4, minExp: 450, title: 'Gold Ambassador', tier: 'gold', icon: 'trophy' },
+    { level: 5, minExp: 700, title: 'Platinum Champion', tier: 'platinum', icon: 'gem' },
+    { level: 6, minExp: 1000, title: 'Diamond Legend', tier: 'diamond', icon: 'crown' },
+  ] as const;
+
+  let currentIdx = 0;
+  for (let i = 0; i < BADGE_TIERS.length; i++) {
+    if (totalExp >= BADGE_TIERS[i].minExp) currentIdx = i;
+  }
+  const current = BADGE_TIERS[currentIdx];
+  const next = BADGE_TIERS[currentIdx + 1] || null;
+  const expIntoLevel = totalExp - current.minExp;
+  const expSpan = next ? next.minExp - current.minExp : 1;
+  const progressPercent = next ? Math.min(100, Math.max(0, Math.round((expIntoLevel / expSpan) * 100))) : 100;
+
+  return {
+    totalExp,
+    level: current.level,
+    badgeTitle: current.title,
+    badgeTier: current.tier,
+    nextLevel: next ? next.level : null,
+    nextBadgeTitle: next ? next.title : null,
+    nextLevelExp: next ? next.minExp : current.minExp,
+    expToNextLevel: next ? Math.max(0, next.minExp - totalExp) : 0,
+    progressPercent,
+    expBreakdown: [
+      { key: 'invites', label: 'Verified Invites', count: qualifiedInviteCount, exp: inviteExp, rule: '+100 EXP / invite' },
+      { key: 'achievements', label: 'Claimed Milestones', count: claimedAchievementCount, exp: achievementExp, rule: '+60 EXP / claim' },
+      { key: 'kyc', label: 'Verified KYC Profile', count: kycBonus > 0 ? 1 : 0, exp: kycBonus, rule: '+120 EXP' },
+      { key: 'checkins', label: 'Daily Check-In Streak', count: checkinDay, exp: checkinExp, rule: '+25 EXP / day' },
+      { key: 'actions', label: 'App First-Actions & Badges', count: firstActionsCount + claimedBadgesCount, exp: actionExp + badgeExp + profileBonus + couponExp, rule: '+40–50 EXP each' },
+    ],
+    badgeLadder: BADGE_TIERS.map((t) => ({
+      level: t.level,
+      minExp: t.minExp,
+      title: t.title,
+      tier: t.tier,
+      unlocked: totalExp >= t.minExp,
+      isCurrent: t.level === current.level,
+    })),
+  };
+}
+
 function buildClientAchievementPayload(
   state: StoredReferralAchievementState,
   userId: string,
-  dash: {
-    choyWalletBalance?: number;
-    subscriptionPlan?: string;
-    subscriptionStatus?: string;
-    subscriptionRenewAt?: string;
-  }
+  dash: Partial<StoredUserDashboard>
 ) {
   const referralCode = state.userCodes[userId] || '';
   const myReferrals = state.referrals
@@ -12430,10 +12512,14 @@ function buildClientAchievementPayload(
   });
 
   const unclaimedCount = myAchievements.filter((a) => a.status === 'unclaimed').length;
+  const claimedCount = myAchievements.filter((a) => a.status === 'claimed').length;
   const availableCouponCount = myCoupons.filter((c) => c.status === 'available').length;
+  const usedCouponCount = myCoupons.filter((c) => c.status === 'used').length;
   const totalCoinsClaimed = myAchievements
     .filter((a) => a.status === 'claimed' && a.rewardKind === 'coins')
     .reduce((sum, a) => sum + Number(a.coinsAmount || 0), 0);
+
+  const expProfile = computeUserBadgeAndExp(dash, qualifiedInviteCount, claimedCount, usedCouponCount);
 
   // Sanitize referral history (never expose raw IP addresses or full device IDs to client)
   const sanitizedReferrals = myReferrals.map((r) => ({
@@ -12453,6 +12539,7 @@ function buildClientAchievementPayload(
     unclaimedCount,
     availableCouponCount,
     totalCoinsClaimed,
+    expProfile,
     milestones,
     coupons: myCoupons,
     referrals: sanitizedReferrals,
@@ -15504,6 +15591,1031 @@ app.post('/api/otp/verify-wallet-fallback', requireAuth, async (req: AuthedReque
     return res.status(500).json({
       error: err instanceof Error ? err.message : 'Wallet PIN / Biometric verification failed.',
     });
+  }
+});
+
+// ============================================================================
+// ADMIN CSV EXPORT DIARY & SYNC FILE
+// ============================================================================
+app.get('/api/admin/csv-diary', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const state = await store.getAdminCsvDiaryState();
+    return res.json({
+      ok: true,
+      diary: state,
+      r2Configured: isR2DiaryConfigured(),
+      r2Bucket: getR2DiaryBucket(),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Admin CSV Diary.' });
+  }
+});
+
+app.post('/api/admin/csv-diary', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const admin = req.choyUser!;
+    const title = typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim().slice(0, 140) : 'CSV Export';
+    const rawFileName =
+      typeof req.body?.fileName === 'string' && req.body.fileName.trim()
+        ? req.body.fileName.trim().replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140)
+        : `export_${new Date().toISOString().slice(0, 10)}.csv`;
+    const fileName = rawFileName.toLowerCase().endsWith('.csv') ? rawFileName : `${rawFileName}.csv`;
+    const source = typeof req.body?.source === 'string' && req.body.source.trim() ? req.body.source.trim().slice(0, 80) : 'App Export';
+    const csvContent = typeof req.body?.csvContent === 'string' ? req.body.csvContent.slice(0, 250000) : '';
+    if (!csvContent.trim()) {
+      return res.status(400).json({ error: 'CSV content is required.' });
+    }
+    const computedRows = Math.max(0, csvContent.split(/\r?\n/).filter((l: string) => l.trim().length > 0).length - 1);
+    const rowCount = Number.isFinite(Number(req.body?.rowCount)) ? Math.max(0, Math.round(Number(req.body.rowCount))) : computedRows;
+    const now = new Date().toISOString();
+
+    const state = await store.getAdminCsvDiaryState();
+    const entry: StoredAdminCsvDiaryEntry = {
+      id: `csv_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      title,
+      fileName,
+      source,
+      csvContent,
+      rowCount,
+      sizeBytes: Buffer.byteLength(csvContent, 'utf8'),
+      exportedBy: admin.name,
+      createdAt: now,
+      syncStatus: 'pending',
+    };
+    state.entries = [entry, ...state.entries].slice(0, 120);
+    const saved = await store.saveAdminCsvDiaryState(state);
+    broadcastSync('admin_csv_diary');
+    return res.status(201).json({ ok: true, entry, diary: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to record CSV export.' });
+  }
+});
+
+app.delete('/api/admin/csv-diary/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const state = await store.getAdminCsvDiaryState();
+    state.entries = state.entries.filter((e) => e.id !== id);
+    const saved = await store.saveAdminCsvDiaryState(state);
+    broadcastSync('admin_csv_diary');
+    return res.json({ ok: true, diary: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete CSV diary entry.' });
+  }
+});
+
+app.post('/api/admin/csv-diary/sync', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const admin = req.choyUser!;
+    const state = await store.getAdminCsvDiaryState();
+    const now = new Date().toISOString();
+    const stamp = now.replace(/[:.]/g, '-').slice(0, 19);
+    const syncFileName = `choychat-admin-csv-diary-sync-${stamp}.csv`;
+
+    // Build consolidated sync CSV bundle containing index + contents metadata
+    const escapeSyncCell = (v: unknown) => {
+      const s = String(v ?? '');
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const syncRows: string[] = [
+      ['ID', 'Title', 'FileName', 'Source', 'Rows', 'Bytes', 'ExportedBy', 'CreatedAt', 'CSVContent'].join(','),
+      ...state.entries.map((e) =>
+        [
+          escapeSyncCell(e.id),
+          escapeSyncCell(e.title),
+          escapeSyncCell(e.fileName),
+          escapeSyncCell(e.source),
+          escapeSyncCell(e.rowCount),
+          escapeSyncCell(e.sizeBytes),
+          escapeSyncCell(e.exportedBy),
+          escapeSyncCell(e.createdAt),
+          escapeSyncCell(e.csvContent),
+        ].join(',')
+      ),
+    ];
+    const syncFileContent = syncRows.join('\n');
+    const syncBuffer = Buffer.from(syncFileContent, 'utf8');
+
+    let provider: 'r2' | 'database' | 'local' = store.storageStatus === 'postgres_connected' ? 'database' : 'local';
+    let r2Key: string | undefined;
+
+    if (isR2DiaryConfigured()) {
+      try {
+        const uploaded = await uploadDiaryFileToR2(admin.id, syncBuffer, 'text/csv', syncFileName);
+        provider = 'r2';
+        r2Key = uploaded.objectKey;
+      } catch (r2Err) {
+        console.warn('[Admin CSV Diary Sync] R2 upload skipped/fallback:', r2Err instanceof Error ? r2Err.message : r2Err);
+      }
+    }
+
+    state.entries = state.entries.map((e) => ({
+      ...e,
+      syncedAt: now,
+      syncStatus: 'synced' as const,
+      r2Key: r2Key || e.r2Key,
+    }));
+    state.lastSyncedAt = now;
+    state.lastSyncProvider = provider;
+    state.lastSyncFileKey = r2Key;
+    state.lastSyncFileName = syncFileName;
+
+    const saved = await store.saveAdminCsvDiaryState(state);
+    broadcastSync('admin_csv_diary');
+    return res.json({
+      ok: true,
+      diary: saved,
+      syncFileName,
+      syncFileContent,
+      provider,
+      r2Key: r2Key || null,
+      syncedAt: now,
+      syncedCount: saved.entries.length,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to sync Admin CSV Diary.' });
+  }
+});
+
+// ============================================================================
+// ADMIN AGENT SETUP, AGENT DUTY DESK, CHOY STORE ON-DUTY & 25% CI COMMISSION
+// ============================================================================
+function buildAdminOnlyReceivingAccounts(cfg: ReturnType<typeof sanitizePaymentTerminalConfig>) {
+  return {
+    merchantName: cfg.merchantName,
+    terminalId: cfg.terminalId,
+    gcashEnabled: cfg.gcashEnabled,
+    gcashName: cfg.gcashName,
+    gcashNumber: cfg.gcashNumber,
+    gcashQrUrl: cfg.gcashQrUrl,
+    mayaEnabled: cfg.mayaEnabled,
+    mayaName: cfg.mayaName,
+    mayaNumber: cfg.mayaNumber,
+    mayaQrUrl: cfg.mayaQrUrl,
+    qrphEnabled: cfg.qrphEnabled,
+    qrphLabel: cfg.qrphLabel,
+    qrphQrUrl: cfg.qrphQrUrl,
+    bankEnabled: cfg.bankEnabled,
+    bankName: cfg.bankName,
+    bankAccountName: cfg.bankAccountName,
+    bankAccountNumber: cfg.bankAccountNumber,
+    instructions: cfg.instructions,
+    adminOnlyPolicy:
+      'All user Cash-In payments go strictly to Admin official receiving accounts only. No personal agent receiving accounts are permitted.',
+  };
+}
+
+function getActiveAgentForUserFromState(
+  agents: StoredAgentProfile[],
+  userId: string
+): StoredAgentProfile | null {
+  return agents.find((a) => a.userId === userId && a.active) || null;
+}
+
+app.get('/api/choy/agents/duty-status', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [agentState, terminalCfg] = await Promise.all([
+      store.getAgentSystemState(),
+      store.getPaymentTerminalConfig(),
+    ]);
+    const activeAgents = agentState.agents.filter((a) => a.active);
+    const onDutyAgents = activeAgents
+      .filter((a) => a.onDuty)
+      .map((a) => ({
+        id: a.id,
+        userId: a.userId,
+        userName: a.userName,
+        onDuty: a.onDuty,
+        dutyStartTime: a.dutyStartTime,
+        dutyEndTime: a.dutyEndTime,
+        dutyDays: a.dutyDays,
+        dutyHoursNote: a.dutyHoursNote,
+        permissions: a.permissions,
+      }));
+    const myAgentProfile = getActiveAgentForUserFromState(agentState.agents, user.id);
+    return res.json({
+      ok: true,
+      onDutyAgents,
+      totalActiveAgents: activeAgents.length,
+      myAgentProfile,
+      isAgent: Boolean(myAgentProfile),
+      adminReceivingAccounts: buildAdminOnlyReceivingAccounts(terminalCfg),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Agent duty status.' });
+  }
+});
+
+app.get('/api/choy/admin/agents', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [agentState, users, terminalCfg] = await Promise.all([
+      store.getAgentSystemState(),
+      store.listUsers(true),
+      store.getPaymentTerminalConfig(),
+    ]);
+    const selectableUsers = users
+      .filter((u) => u.role !== 'admin')
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        phone: u.phone,
+        status: u.status,
+      }));
+    return res.json({
+      ok: true,
+      agents: agentState.agents,
+      commissions: agentState.commissions,
+      cashOutAlerts: agentState.cashOutAlerts,
+      selectableUsers,
+      adminReceivingAccounts: buildAdminOnlyReceivingAccounts(terminalCfg),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Admin Agent Setup.' });
+  }
+});
+
+app.post('/api/choy/admin/agents', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const admin = req.choyUser!;
+    const mode: 'existing' | 'new' = req.body?.mode === 'new' ? 'new' : 'existing';
+    let targetUser: StoredUser | null = null;
+
+    if (mode === 'new') {
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
+      const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+      const phone = normalizePhone(rawPhone);
+      if (name.length < 2) {
+        return res.status(400).json({ error: 'Enter an Agent full name (at least 2 characters).' });
+      }
+      if (!/^09\d{9}$/.test(phone) && !/^\+?\d{10,15}$/.test(phone)) {
+        return res.status(400).json({ error: 'Enter a valid mobile number for the new Agent.' });
+      }
+      if (!/^\d{4,6}$/.test(pin)) {
+        return res.status(400).json({ error: 'Agent login PIN must be 4 to 6 digits.' });
+      }
+      const existingByPhone = await store.getUserByPhone(phone);
+      if (existingByPhone) {
+        return res.status(409).json({ error: 'That mobile number is already registered. Select it under Existing User instead.' });
+      }
+      targetUser = await store.createUser({
+        name,
+        phone,
+        pin,
+        role: 'member',
+        status: 'approved',
+      });
+    } else {
+      const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+      if (!userId) {
+        return res.status(400).json({ error: 'Select a user account to assign Agent access.' });
+      }
+      targetUser = await store.getUserById(userId);
+      if (!targetUser) {
+        return res.status(404).json({ error: 'Selected user account not found.' });
+      }
+      if (targetUser.status !== 'approved') {
+        await store.updateUserStatus(targetUser.id, 'approved');
+      }
+    }
+
+    const state = await store.getAgentSystemState();
+    const existingAgent = state.agents.find((a) => a.userId === targetUser!.id);
+    if (existingAgent) {
+      return res.status(409).json({ error: `${targetUser.name} is already registered as an Agent.` });
+    }
+
+    const dutyStartTime =
+      typeof req.body?.dutyStartTime === 'string' && /^\d{2}:\d{2}$/.test(req.body.dutyStartTime.trim())
+        ? req.body.dutyStartTime.trim()
+        : '08:00';
+    const dutyEndTime =
+      typeof req.body?.dutyEndTime === 'string' && /^\d{2}:\d{2}$/.test(req.body.dutyEndTime.trim())
+        ? req.body.dutyEndTime.trim()
+        : '17:00';
+    const dutyDays =
+      typeof req.body?.dutyDays === 'string' && req.body.dutyDays.trim()
+        ? req.body.dutyDays.trim().slice(0, 60)
+        : 'Mon–Sun';
+    const dutyHoursNote =
+      typeof req.body?.dutyHoursNote === 'string' ? req.body.dutyHoursNote.trim().slice(0, 160) : '';
+    const onDuty = req.body?.onDuty !== false;
+    const perms = req.body?.permissions && typeof req.body.permissions === 'object' ? req.body.permissions : {};
+
+    const now = new Date().toISOString();
+    const newAgent: StoredAgentProfile = {
+      id: `agt_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: targetUser.id,
+      userName: targetUser.name,
+      userPhone: targetUser.phone,
+      active: true,
+      onDuty,
+      dutyStartTime,
+      dutyEndTime,
+      dutyDays,
+      dutyHoursNote,
+      commissionRatePercent: 25,
+      permissions: {
+        canAcceptProfileKyc: perms.canAcceptProfileKyc !== false,
+        canAcceptCashIn: perms.canAcceptCashIn !== false,
+        canAcceptCashOut: perms.canAcceptCashOut !== false,
+        canEditTransactions: Boolean(perms.canEditTransactions),
+      },
+      totalAcceptedCashInPhp: 0,
+      totalCommissionPhp: 0,
+      acceptedCashInCount: 0,
+      acceptedCashOutCount: 0,
+      acceptedKycCount: 0,
+      createdBy: admin.name,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    state.agents = [newAgent, ...state.agents];
+    const saved = await store.saveAgentSystemState(state);
+    broadcastSync('agents');
+    broadcastSync('users');
+    return res.status(201).json({ ok: true, agent: newAgent, agents: saved.agents });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create Agent.' });
+  }
+});
+
+app.put('/api/choy/admin/agents/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const state = await store.getAgentSystemState();
+    const idx = state.agents.findIndex((a) => a.id === id);
+    if (idx < 0) {
+      return res.status(404).json({ error: 'Agent profile not found.' });
+    }
+    const current = state.agents[idx];
+    const perms = req.body?.permissions && typeof req.body.permissions === 'object' ? req.body.permissions : null;
+
+    const updated: StoredAgentProfile = {
+      ...current,
+      active: typeof req.body?.active === 'boolean' ? req.body.active : current.active,
+      onDuty: typeof req.body?.onDuty === 'boolean' ? req.body.onDuty : current.onDuty,
+      dutyStartTime:
+        typeof req.body?.dutyStartTime === 'string' && /^\d{2}:\d{2}$/.test(req.body.dutyStartTime.trim())
+          ? req.body.dutyStartTime.trim()
+          : current.dutyStartTime,
+      dutyEndTime:
+        typeof req.body?.dutyEndTime === 'string' && /^\d{2}:\d{2}$/.test(req.body.dutyEndTime.trim())
+          ? req.body.dutyEndTime.trim()
+          : current.dutyEndTime,
+      dutyDays:
+        typeof req.body?.dutyDays === 'string' && req.body.dutyDays.trim()
+          ? req.body.dutyDays.trim().slice(0, 60)
+          : current.dutyDays,
+      dutyHoursNote:
+        typeof req.body?.dutyHoursNote === 'string' ? req.body.dutyHoursNote.trim().slice(0, 160) : current.dutyHoursNote,
+      commissionRatePercent: 25,
+      permissions: perms
+        ? {
+            canAcceptProfileKyc: Boolean(perms.canAcceptProfileKyc),
+            canAcceptCashIn: Boolean(perms.canAcceptCashIn),
+            canAcceptCashOut: Boolean(perms.canAcceptCashOut),
+            canEditTransactions: Boolean(perms.canEditTransactions),
+          }
+        : current.permissions,
+      updatedAt: new Date().toISOString(),
+    };
+    state.agents[idx] = updated;
+    const saved = await store.saveAgentSystemState(state);
+    broadcastSync('agents');
+    return res.json({ ok: true, agent: updated, agents: saved.agents });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update Agent.' });
+  }
+});
+
+app.delete('/api/choy/admin/agents/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const state = await store.getAgentSystemState();
+    state.agents = state.agents.filter((a) => a.id !== id);
+    const saved = await store.saveAgentSystemState(state);
+    broadcastSync('agents');
+    return res.json({ ok: true, agents: saved.agents });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to remove Agent.' });
+  }
+});
+
+app.post(
+  '/api/choy/admin/agents/commissions/:id/mark-paid',
+  requireAuth,
+  requireAdmin,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!verifyCookieCsrf(req)) {
+        return res.status(403).json({ error: 'Invalid request origin.' });
+      }
+      const admin = req.choyUser!;
+      const id = String(req.params.id || '').trim();
+      const state = await store.getAgentSystemState();
+      const rec = state.commissions.find((c) => c.id === id);
+      if (!rec) {
+        return res.status(404).json({ error: 'Commission record not found.' });
+      }
+      rec.status = 'paid';
+      rec.paidAt = new Date().toISOString();
+      rec.paidBy = admin.name;
+      const saved = await store.saveAgentSystemState(state);
+      broadcastSync('agents');
+      return res.json({ ok: true, commission: rec, commissions: saved.commissions });
+    } catch (err: unknown) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to mark commission paid.' });
+    }
+  }
+);
+
+app.post(
+  '/api/choy/admin/agents/cashout-alerts/:id/ack',
+  requireAuth,
+  requireAdmin,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!verifyCookieCsrf(req)) {
+        return res.status(403).json({ error: 'Invalid request origin.' });
+      }
+      const admin = req.choyUser!;
+      const id = String(req.params.id || '').trim();
+      const state = await store.getAgentSystemState();
+      const alert = state.cashOutAlerts.find((a) => a.id === id);
+      if (!alert) {
+        return res.status(404).json({ error: 'Cash-Out alert not found.' });
+      }
+      alert.status = 'acknowledged';
+      alert.acknowledgedBy = admin.name;
+      alert.acknowledgedAt = new Date().toISOString();
+      const saved = await store.saveAgentSystemState(state);
+      broadcastSync('agents');
+      return res.json({ ok: true, alert, cashOutAlerts: saved.cashOutAlerts });
+    } catch (err: unknown) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to acknowledge alert.' });
+    }
+  }
+);
+
+app.get('/api/choy/agent/workspace', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const isAdmin = user.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, user.id);
+
+    if (!isAdmin && !myAgent) {
+      return res.status(403).json({ error: 'Active Agent access is required.' });
+    }
+
+    const canKyc = isAdmin || Boolean(myAgent?.permissions.canAcceptProfileKyc);
+    const canCi = isAdmin || Boolean(myAgent?.permissions.canAcceptCashIn);
+    const canCo = isAdmin || Boolean(myAgent?.permissions.canAcceptCashOut);
+    const canEdit = isAdmin || Boolean(myAgent?.permissions.canEditTransactions);
+
+    const [allUsers, allDashboards, terminalTxs, terminalCfg] = await Promise.all([
+      store.listUsers(true),
+      store.listAllUserDashboards(),
+      canCi ? store.listPaymentTerminalTransactions() : Promise.resolve([]),
+      store.getPaymentTerminalConfig(),
+    ]);
+    const userById = new Map(allUsers.map((u) => [u.id, u]));
+
+    const kycQueue = canKyc
+      ? allDashboards
+          .filter((d) => d.kycStatus === 'pending' || d.kycStatus === 'approved' || d.kycStatus === 'rejected')
+          .map((d) => {
+            const u = userById.get(d.userId);
+            return {
+              userId: d.userId,
+              userName: u?.name || d.kycCompleteName || 'Member',
+              userPhone: u?.phone || '',
+              kycCompleteName: d.kycCompleteName || u?.name || 'Member',
+              kycAddress: d.kycAddress || '',
+              kycAge: d.kycAge ?? null,
+              kycSex: d.kycSex || '',
+              kycValidIdType: d.kycValidIdType || '',
+              kycValidIdName: d.kycValidIdName || '',
+              kycValidIdImageUrl: d.kycValidIdImageUrl || '',
+              kycStatus: d.kycStatus || 'unverified',
+              kycSubmittedAt: d.kycSubmittedAt || d.updatedAt,
+              kycReviewedBy: d.kycReviewedBy || null,
+              kycReviewedAt: d.kycReviewedAt || null,
+              kycRejectionReason: d.kycRejectionReason || null,
+            };
+          })
+          .sort((a, b) => {
+            if (a.kycStatus !== b.kycStatus) return a.kycStatus === 'pending' ? -1 : 1;
+            return String(b.kycSubmittedAt || '').localeCompare(String(a.kycSubmittedAt || ''));
+          })
+          .slice(0, 100)
+      : [];
+
+    const cashOutQueue: Array<{
+      withdrawalId: string;
+      userId: string;
+      userName: string;
+      userPhone: string;
+      receiverName: string;
+      walletType: string;
+      accountNumber: string;
+      amount: number;
+      status: 'pending' | 'completed' | 'rejected';
+      note?: string;
+      reviewedBy?: string;
+      reviewedAt?: string;
+      editedBy?: string;
+      editedAt?: string;
+      adminContactedAt?: string;
+      adminContactedBy?: string;
+      createdAt: string;
+    }> = [];
+
+    if (canCo) {
+      for (const d of allDashboards) {
+        const u = userById.get(d.userId);
+        for (const w of d.withdrawalRequests || []) {
+          cashOutQueue.push({
+            withdrawalId: w.id,
+            userId: d.userId,
+            userName: u?.name || w.receiverName || 'Member',
+            userPhone: u?.phone || '',
+            receiverName: w.receiverName,
+            walletType: w.walletType,
+            accountNumber: w.accountNumber,
+            amount: w.amount,
+            status: w.status,
+            note: w.note,
+            reviewedBy: w.reviewedBy,
+            reviewedAt: w.reviewedAt,
+            editedBy: w.editedBy,
+            editedAt: w.editedAt,
+            adminContactedAt: w.adminContactedAt,
+            adminContactedBy: w.adminContactedBy,
+            createdAt: w.createdAt,
+          });
+        }
+      }
+      cashOutQueue.sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      });
+    }
+
+    const myCommissions = isAdmin
+      ? agentState.commissions.slice(0, 120)
+      : agentState.commissions.filter((c) => c.agentUserId === user.id).slice(0, 120);
+
+    const myCashOutAlerts = isAdmin
+      ? agentState.cashOutAlerts.slice(0, 80)
+      : agentState.cashOutAlerts.filter((a) => a.agentUserId === user.id).slice(0, 80);
+
+    return res.json({
+      ok: true,
+      isAdmin,
+      agentProfile: myAgent,
+      permissions: {
+        canAcceptProfileKyc: canKyc,
+        canAcceptCashIn: canCi,
+        canAcceptCashOut: canCo,
+        canEditTransactions: canEdit,
+      },
+      adminReceivingAccounts: buildAdminOnlyReceivingAccounts(terminalCfg),
+      kycQueue,
+      cashInQueue: canCi ? terminalTxs.slice(0, 120) : [],
+      cashOutQueue: cashOutQueue.slice(0, 120),
+      commissions: myCommissions,
+      cashOutAlerts: myCashOutAlerts,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Agent Workspace.' });
+  }
+});
+
+app.post('/api/choy/agent/kyc/:userId/status', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const actor = req.choyUser!;
+    const isAdmin = actor.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, actor.id);
+
+    if (!isAdmin && (!myAgent || !myAgent.permissions.canAcceptProfileKyc)) {
+      return res.status(403).json({ error: 'You do not have Agent permission to approve/reject User Profile KYC.' });
+    }
+
+    const targetUserId = String(req.params.userId || '').trim();
+    const nextStatus = req.body?.status === 'approved' ? 'approved' : req.body?.status === 'rejected' ? 'rejected' : null;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 260) : '';
+    if (!targetUserId || !nextStatus) {
+      return res.status(400).json({ error: 'Valid userId and status (approved or rejected) are required.' });
+    }
+
+    const targetUser = await store.getUserById(targetUserId);
+    if (!targetUser) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+    const dash = await store.getUserDashboard(targetUserId);
+    const now = new Date().toISOString();
+    dash.kycStatus = nextStatus;
+    dash.kycReviewedBy = isAdmin ? actor.name : `Agent ${actor.name}`;
+    dash.kycReviewedAt = now;
+    dash.kycRejectionReason = nextStatus === 'rejected' ? reason || 'Please re-check your details and Valid ID.' : undefined;
+    const savedDash = await store.saveUserDashboard(dash);
+    if (nextStatus === 'approved') {
+      await store.updateUserStatus(targetUserId, 'approved');
+    }
+
+    if (myAgent && nextStatus === 'approved') {
+      myAgent.acceptedKycCount = (myAgent.acceptedKycCount || 0) + 1;
+      myAgent.updatedAt = now;
+      await store.saveAgentSystemState(agentState);
+      broadcastSync('agents');
+    }
+    broadcastSync('users');
+    return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(savedDash) });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update KYC status.' });
+  }
+});
+
+app.post('/api/choy/agent/cash-in/:txId/accept', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const actor = req.choyUser!;
+    const isAdmin = actor.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, actor.id);
+
+    if (!isAdmin && (!myAgent || !myAgent.permissions.canAcceptCashIn)) {
+      return res.status(403).json({ error: 'You do not have Agent permission to accept Cash-In transactions.' });
+    }
+    if (!isAdmin && myAgent && !myAgent.onDuty) {
+      return res.status(403).json({ error: 'Your Agent shift is currently OFF DUTY. Ask Admin to set you On Duty first.' });
+    }
+
+    const txId = String(req.params.txId || '').trim();
+    const nextStatus = req.body?.status === 'approved' ? 'approved' : req.body?.status === 'rejected' ? 'rejected' : '';
+    const rejectionReason = typeof req.body?.rejectionReason === 'string' ? req.body.rejectionReason.trim().slice(0, 200) : '';
+    if (!txId || !nextStatus) {
+      return res.status(400).json({ error: 'Transaction ID and status (approved or rejected) are required.' });
+    }
+
+    const reviewerLabel = isAdmin ? actor.name : `Agent ${actor.name}`;
+    const result = await finalizePaymentTerminalTransaction(txId, nextStatus, reviewerLabel, rejectionReason, actor.id);
+    if (!result.ok) {
+      return res.status(result.statusCode).json({ error: result.error });
+    }
+
+    let commissionRecord: StoredAgentCommissionRecord | null = null;
+    if (myAgent && nextStatus === 'approved') {
+      const tx = result.transaction;
+      const amountPhp = Math.round(Number(tx.amountPhp || 0) * 100) / 100;
+      const commissionPhp = Math.round(amountPhp * 0.25 * 100) / 100;
+      const now = new Date().toISOString();
+      const alreadyRecorded = agentState.commissions.some(
+        (c) => c.txType === 'cash_in' && c.txId === tx.id && c.agentId === myAgent.id
+      );
+      if (!alreadyRecorded && amountPhp > 0) {
+        commissionRecord = {
+          id: `agtc_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+          agentId: myAgent.id,
+          agentUserId: myAgent.userId,
+          agentName: myAgent.userName,
+          txType: 'cash_in',
+          txId: tx.id,
+          memberUserId: tx.userId,
+          memberName: tx.userName,
+          amountPhp,
+          commissionRatePercent: 25,
+          commissionPhp,
+          status: 'recorded',
+          dutyWindow: `${myAgent.dutyStartTime}–${myAgent.dutyEndTime} (${myAgent.dutyDays})`,
+          note: `25% Duty Commission on accepted Cash-In ${tx.referenceCode} (${tx.channel.toUpperCase()})`,
+          createdAt: now,
+        };
+        agentState.commissions = [commissionRecord, ...agentState.commissions].slice(0, 500);
+        myAgent.totalAcceptedCashInPhp = Math.round((myAgent.totalAcceptedCashInPhp + amountPhp) * 100) / 100;
+        myAgent.totalCommissionPhp = Math.round((myAgent.totalCommissionPhp + commissionPhp) * 100) / 100;
+        myAgent.acceptedCashInCount = (myAgent.acceptedCashInCount || 0) + 1;
+        myAgent.updatedAt = now;
+        await store.saveAgentSystemState(agentState);
+        broadcastSync('agents');
+      }
+    }
+
+    return res.json({
+      ok: true,
+      transaction: result.transaction,
+      commissionRecord,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to process Cash-In transaction.' });
+  }
+});
+
+app.patch('/api/choy/agent/transactions/:kind/:txId', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const actor = req.choyUser!;
+    const isAdmin = actor.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, actor.id);
+
+    // STRICT RULE: Agent can edit CI/CO transaction ONLY if Admin authorized canEditTransactions
+    if (!isAdmin && (!myAgent || !myAgent.permissions.canEditTransactions)) {
+      return res.status(403).json({
+        error: 'Editing blocked: Admin authorization is required before an Agent can edit Cash-In or Cash-Out transactions.',
+      });
+    }
+
+    const kind = req.params.kind === 'cash_out' ? 'cash_out' : req.params.kind === 'cash_in' ? 'cash_in' : '';
+    const txId = String(req.params.txId || '').trim();
+    if (!kind || !txId) {
+      return res.status(400).json({ error: 'Valid transaction kind (cash_in or cash_out) and txId are required.' });
+    }
+
+    const now = new Date().toISOString();
+    const editorLabel = isAdmin ? `Admin ${actor.name}` : `Agent ${actor.name}`;
+
+    if (kind === 'cash_in') {
+      const existing = await store.getPaymentTerminalTransactionById(txId);
+      if (!existing) {
+        return res.status(404).json({ error: 'Cash-In transaction not found.' });
+      }
+      if (existing.status !== 'pending') {
+        return res.status(409).json({ error: 'Only pending Cash-In transactions can be edited.' });
+      }
+      const nextAmount =
+        req.body?.amountPhp !== undefined ? Math.round(Number(req.body.amountPhp) * 100) / 100 : existing.amountPhp;
+      if (!Number.isFinite(nextAmount) || nextAmount <= 0 || nextAmount > 500000) {
+        return res.status(400).json({ error: 'Enter a valid Cash-In PHP amount.' });
+      }
+      const nextPayerRef =
+        typeof req.body?.payerReference === 'string' && req.body.payerReference.trim()
+          ? req.body.payerReference.trim().slice(0, 80)
+          : existing.payerReference;
+      const nextNote =
+        typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 220) : existing.note;
+
+      const programsCfg = await store.getChoyProgramsConfig();
+      const conversionRate = Math.max(0.01, Number(programsCfg.choyWallet?.conversionRate || 10));
+      const updatedTx: StoredPaymentTerminalTx = {
+        ...existing,
+        amountPhp: nextAmount,
+        totalPhp: Math.round((nextAmount + Number(existing.feePhp || 0)) * 100) / 100,
+        choyCoinsPreview:
+          existing.purpose === 'choy_coins'
+            ? Math.round(nextAmount * conversionRate * 100) / 100
+            : existing.choyCoinsPreview,
+        payerReference: nextPayerRef,
+        note: `${nextNote}${nextNote ? ' · ' : ''}[Edited by ${editorLabel}]`.slice(0, 240),
+      };
+      const saved = await store.savePaymentTerminalTransaction(updatedTx);
+      broadcastSync('payment_terminal');
+      return res.json({ ok: true, transaction: saved });
+    }
+
+    // cash_out edit
+    const memberUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+    if (!memberUserId) {
+      return res.status(400).json({ error: 'userId is required to edit a Cash-Out request.' });
+    }
+    const dash = await store.getUserDashboard(memberUserId);
+    const list = Array.isArray(dash.withdrawalRequests) ? [...dash.withdrawalRequests] : [];
+    const wIdx = list.findIndex((w) => w.id === txId);
+    if (wIdx < 0) {
+      return res.status(404).json({ error: 'Cash-Out request not found.' });
+    }
+    const current = list[wIdx];
+    if (current.status !== 'pending') {
+      return res.status(409).json({ error: 'Only pending Cash-Out requests can be edited.' });
+    }
+    const nextAmount =
+      req.body?.amount !== undefined ? Math.round(Number(req.body.amount) * 100) / 100 : current.amount;
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0 || nextAmount > 500000) {
+      return res.status(400).json({ error: 'Enter a valid Cash-Out PHP amount.' });
+    }
+    const delta = Math.round((nextAmount - current.amount) * 100) / 100;
+    if (delta > 0 && dash.walletBalance < delta) {
+      return res.status(400).json({ error: 'Member wallet balance is insufficient for the increased Cash-Out amount.' });
+    }
+    if (delta !== 0) {
+      dash.walletBalance = Math.round((dash.walletBalance - delta) * 100) / 100;
+    }
+    const updatedW = {
+      ...current,
+      amount: nextAmount,
+      receiverName:
+        typeof req.body?.receiverName === 'string' && req.body.receiverName.trim()
+          ? req.body.receiverName.trim().slice(0, 100)
+          : current.receiverName,
+      walletType:
+        typeof req.body?.walletType === 'string' && req.body.walletType.trim()
+          ? req.body.walletType.trim().slice(0, 50)
+          : current.walletType,
+      accountNumber:
+        typeof req.body?.accountNumber === 'string' && req.body.accountNumber.trim()
+          ? req.body.accountNumber.trim().slice(0, 60)
+          : current.accountNumber,
+      note:
+        typeof req.body?.note === 'string' && req.body.note.trim()
+          ? req.body.note.trim().slice(0, 200)
+          : current.note,
+      editedBy: editorLabel,
+      editedAt: now,
+    };
+    list[wIdx] = updatedW;
+    dash.withdrawalRequests = list;
+    await store.saveUserDashboard(dash);
+    broadcastSync('users');
+    broadcastSync('agents');
+    return res.json({ ok: true, withdrawal: updatedW });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to edit transaction.' });
+  }
+});
+
+app.post('/api/choy/agent/cash-out/:userId/:withdrawalId/action', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const actor = req.choyUser!;
+    const isAdmin = actor.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, actor.id);
+
+    if (!isAdmin && (!myAgent || !myAgent.permissions.canAcceptCashOut)) {
+      return res.status(403).json({ error: 'You do not have Agent permission to handle Cash-Out requests.' });
+    }
+
+    const memberUserId = String(req.params.userId || '').trim();
+    const withdrawalId = String(req.params.withdrawalId || '').trim();
+    const action = String(req.body?.action || '').trim();
+    if (!memberUserId || !withdrawalId || !['contact_admin', 'complete', 'reject'].includes(action)) {
+      return res.status(400).json({ error: 'Invalid Cash-Out action.' });
+    }
+
+    const [memberUser, dash] = await Promise.all([
+      store.getUserById(memberUserId),
+      store.getUserDashboard(memberUserId),
+    ]);
+    if (!memberUser) {
+      return res.status(404).json({ error: 'Member account not found.' });
+    }
+    const list = Array.isArray(dash.withdrawalRequests) ? [...dash.withdrawalRequests] : [];
+    const wIdx = list.findIndex((w) => w.id === withdrawalId);
+    if (wIdx < 0) {
+      return res.status(404).json({ error: 'Cash-Out request not found.' });
+    }
+    const item = list[wIdx];
+    const now = new Date().toISOString();
+
+    if (action === 'contact_admin') {
+      const customMsg = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 260) : '';
+      const alertMsg =
+        customMsg ||
+        `CASH-OUT PAYOUT REQUEST: Member ${memberUser.name} requested ₱${item.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })} via ${item.walletType} (${item.accountNumber} · Receiver: ${item.receiverName}). Please disburse payout from Admin account.`;
+
+      const alert: StoredAgentCashOutAlert = {
+        id: `coa_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        agentId: myAgent?.id || 'admin',
+        agentUserId: actor.id,
+        agentName: actor.name,
+        memberUserId: memberUser.id,
+        memberName: memberUser.name,
+        withdrawalId: item.id,
+        amountPhp: item.amount,
+        walletType: item.walletType,
+        accountNumber: item.accountNumber,
+        receiverName: item.receiverName,
+        message: alertMsg,
+        status: 'open',
+        createdAt: now,
+      };
+      agentState.cashOutAlerts = [alert, ...agentState.cashOutAlerts].slice(0, 200);
+      await store.saveAgentSystemState(agentState);
+
+      list[wIdx] = {
+        ...item,
+        adminContactedAt: now,
+        adminContactedBy: actor.name,
+      };
+      dash.withdrawalRequests = list;
+      await store.saveUserDashboard(dash);
+
+      // Mirror direct alert to Choy Admin chat room so Admin sees it immediately
+      try {
+        await store.createMessage({
+          senderId: actor.id,
+          senderName: isAdmin ? actor.name : `Agent ${actor.name}`,
+          roomId: 'Choy Admin',
+          text: alertMsg,
+          mediaType: 'text',
+        });
+        broadcastSync('messages');
+      } catch (msgErr) {
+        console.warn('[Agent Cash-Out Contact Admin] Chat mirror failed:', msgErr);
+      }
+
+      broadcastSync('agents');
+      broadcastSync('users');
+      return res.json({ ok: true, alert, withdrawal: list[wIdx] });
+    }
+
+    if (item.status !== 'pending') {
+      return res.status(409).json({ error: `Cash-Out request is already ${item.status}.` });
+    }
+
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 200) : '';
+    const reviewerLabel = isAdmin ? `Admin ${actor.name}` : `Agent ${actor.name}`;
+
+    if (action === 'complete') {
+      list[wIdx] = {
+        ...item,
+        status: 'completed',
+        note: note || item.note,
+        reviewedBy: reviewerLabel,
+        reviewedAt: now,
+      };
+      dash.withdrawalRequests = list;
+      await store.saveUserDashboard(dash);
+
+      if (myAgent) {
+        myAgent.acceptedCashOutCount = (myAgent.acceptedCashOutCount || 0) + 1;
+        myAgent.updatedAt = now;
+        await store.saveAgentSystemState(agentState);
+      }
+      broadcastSync('users');
+      broadcastSync('agents');
+      return res.json({ ok: true, withdrawal: list[wIdx] });
+    }
+
+    // reject -> refund wallet balance back to member
+    list[wIdx] = {
+      ...item,
+      status: 'rejected',
+      note: note || 'Cash-Out request rejected & refunded to Wallet.',
+      reviewedBy: reviewerLabel,
+      reviewedAt: now,
+    };
+    dash.withdrawalRequests = list;
+    dash.walletBalance = Math.round((dash.walletBalance + item.amount) * 100) / 100;
+    dash.transactions = [
+      {
+        id: `tx_${crypto.randomUUID().slice(0, 12)}`,
+        walletType: 'wallet' as const,
+        kind: 'topup' as const,
+        amount: item.amount,
+        note: `Cash-Out Refund (${item.walletType} ${item.accountNumber}) by ${reviewerLabel}`,
+        createdAt: now,
+      },
+      ...(dash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(dash);
+    await store.recordChoyBankFlow({
+      asset: 'wallet',
+      direction: 'user_in',
+      amount: item.amount,
+      userId: memberUser.id,
+      userName: memberUser.name,
+      source: 'wallet_withdraw_refund',
+      note: `Refunded rejected Cash-Out (${item.id}) by ${reviewerLabel}`,
+    });
+    broadcastSync('users');
+    broadcastSync('agents');
+    return res.json({ ok: true, withdrawal: list[wIdx] });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to process Cash-Out request.' });
   }
 });
 

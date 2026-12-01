@@ -24,6 +24,7 @@ import {
   type ChoyProgramsConfig,
 } from './AdminChoySetupPanel';
 import type { UserDashboardData } from './UserDashboardPanels';
+import { Age18ConsentBanner, readLocalAge18Confirmed } from './Age18ConsentBanner';
 
 export type InvestPanelView = 'dashboard' | 'admin';
 
@@ -162,7 +163,9 @@ export const InvestPanel: React.FC<InvestPanelProps> = ({
   const [busyProductSave, setBusyProductSave] = useState(false);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [confirmProduct, setConfirmProduct] = useState<InvestProductItem | null>(null);
-  const [age18Confirmed, setAge18Confirmed] = useState(false);
+  const [age18Confirmed, setAge18Confirmed] = useState(
+    () => Boolean(dashboard.age18ConfirmedAt) || readLocalAge18Confirmed(currentUser.id)
+  );
   const [errorMsg, setErrorMsg] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
 
@@ -1152,22 +1155,15 @@ export const InvestPanel: React.FC<InvestPanelProps> = ({
             </div>
 
             {/* 18+ Age Reminder Checkbox before Apply / Buy Invest */}
-            <div className="rounded-2xl border-2 border-amber-400/70 bg-amber-50/90 dark:bg-amber-950/35 p-4">
-              <label className="flex items-start gap-3 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={age18Confirmed}
-                  onChange={(e) => setAge18Confirmed(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 rounded accent-amber-600 shrink-0 cursor-pointer"
-                />
-                <span className="text-xs leading-relaxed text-amber-950 dark:text-amber-100">
-                  <strong className="font-black uppercase tracking-wide text-amber-800 dark:text-amber-300 inline-flex items-center gap-1">
-                    <ShieldAlert className="w-3.5 h-3.5" /> 18+ Age Reminder:
-                  </strong>{' '}
-                  I confirm that I am at least <strong>18 years old</strong>. If you are below 18 years of age, please do not apply or purchase an investment plan.
-                </span>
-              </label>
-            </div>
+            <Age18ConsentBanner
+              userId={currentUser.id}
+              authToken={authToken}
+              serverConfirmedAt={dashboard.age18ConfirmedAt}
+              confirmed={age18Confirmed}
+              onConfirmed={() => setAge18Confirmed(true)}
+              firstSentence="I confirm that I am at least 18 years old."
+              fullDetails="If you are below 18 years of age, please do not apply or purchase an investment plan."
+            />
 
             {visibleProductsForUsers.length === 0 ? (
               <div className="rounded-3xl bg-white dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 p-8 text-center text-sm text-emerald-700 dark:text-emerald-300">
@@ -1336,19 +1332,16 @@ export const InvestPanel: React.FC<InvestPanelProps> = ({
                     </div>
                   )}
 
-                  <div className="rounded-xl border border-amber-400/60 bg-amber-50/90 dark:bg-amber-950/40 p-3">
-                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={age18Confirmed}
-                        onChange={(e) => setAge18Confirmed(e.target.checked)}
-                        className="mt-0.5 w-4 h-4 rounded accent-amber-600 shrink-0 cursor-pointer"
-                      />
-                      <span className="text-[11px] leading-snug text-amber-950 dark:text-amber-100">
-                        <strong>18+ Age Reminder:</strong> I confirm that I am 18 years old or above (not permitted if below 18).
-                      </span>
-                    </label>
-                  </div>
+                  <Age18ConsentBanner
+                    userId={currentUser.id}
+                    authToken={authToken}
+                    serverConfirmedAt={dashboard.age18ConfirmedAt}
+                    confirmed={age18Confirmed}
+                    onConfirmed={() => setAge18Confirmed(true)}
+                    firstSentence="I confirm that I am at least 18 years old."
+                    fullDetails="If you are below 18 years of age, you are not permitted to purchase an investment plan."
+                    compact
+                  />
 
                   <div className="flex items-center justify-end gap-2 pt-2">
                     <button

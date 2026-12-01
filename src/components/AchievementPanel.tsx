@@ -17,6 +17,7 @@ import {
   Trophy,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import type { UserDashboardData } from './UserDashboardPanels';
 import { SubscriptionCrownBadge, isSubscriptionActive, getSubscriptionCrownLabel } from './SubscriptionCrownBadge';
@@ -67,6 +68,27 @@ export interface ReferralLogEntry {
   qualifiedAt: string | null;
 }
 
+export interface UserExpProfileDTO {
+  totalExp: number;
+  level: number;
+  badgeTitle: string;
+  badgeTier: 'starter' | 'bronze' | 'silver' | 'gold' | 'platinum' | 'diamond';
+  nextLevel: number | null;
+  nextBadgeTitle: string | null;
+  nextLevelExp: number;
+  expToNextLevel: number;
+  progressPercent: number;
+  expBreakdown: Array<{ key: string; label: string; count: number; exp: number; rule: string }>;
+  badgeLadder: Array<{
+    level: number;
+    minExp: number;
+    title: string;
+    tier: string;
+    unlocked: boolean;
+    isCurrent: boolean;
+  }>;
+}
+
 interface AchievementStateResponse {
   ok: boolean;
   referralCode: string;
@@ -75,6 +97,7 @@ interface AchievementStateResponse {
   unclaimedCount: number;
   availableCouponCount: number;
   totalCoinsClaimed: number;
+  expProfile?: UserExpProfileDTO;
   milestones: AchievementMilestoneRow[];
   coupons: CrownCouponCard[];
   referrals: ReferralLogEntry[];
@@ -125,6 +148,7 @@ export const AchievementPanel: React.FC<AchievementPanelProps> = ({
   const [unclaimedCount, setUnclaimedCount] = useState(0);
   const [availableCouponCount, setAvailableCouponCount] = useState(0);
   const [totalCoinsClaimed, setTotalCoinsClaimed] = useState(0);
+  const [expProfile, setExpProfile] = useState<UserExpProfileDTO | null>(null);
   const [milestones, setMilestones] = useState<AchievementMilestoneRow[]>([]);
   const [coupons, setCoupons] = useState<CrownCouponCard[]>([]);
   const [referrals, setReferrals] = useState<ReferralLogEntry[]>([]);
@@ -154,6 +178,7 @@ export const AchievementPanel: React.FC<AchievementPanelProps> = ({
       onUnclaimedCountChanged?.(nextUnclaimed);
       setAvailableCouponCount(Number(data.availableCouponCount || 0));
       setTotalCoinsClaimed(Number(data.totalCoinsClaimed || 0));
+      if (data.expProfile) setExpProfile(data.expProfile);
       setMilestones(Array.isArray(data.milestones) ? data.milestones : []);
       setCoupons(Array.isArray(data.coupons) ? data.coupons : []);
       setReferrals(Array.isArray(data.referrals) ? data.referrals : []);
@@ -619,6 +644,112 @@ export const AchievementPanel: React.FC<AchievementPanelProps> = ({
             </tbody>
           </table>
         </div>
+
+        {/* User Badge & EXP Level Progression inside the Achievement Table */}
+        {expProfile && (
+          <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Zap className="w-4 h-4 text-amber-500" />
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    User Badge &amp; EXP Level
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  Current Rank: <strong className="text-slate-900 dark:text-white">Level {expProfile.level} · {expProfile.badgeTitle}</strong>{' '}
+                  (<span className="font-mono tabular-nums font-semibold text-amber-600 dark:text-amber-400">{expProfile.totalExp.toLocaleString()} EXP</span>)
+                </p>
+              </div>
+              <div className="text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                {expProfile.nextBadgeTitle ? (
+                  <>
+                    Next Badge: <strong className="text-slate-900 dark:text-white">Lv. {expProfile.nextLevel} {expProfile.nextBadgeTitle}</strong>{' '}
+                    ({expProfile.expToNextLevel.toLocaleString()} EXP needed)
+                  </>
+                ) : (
+                  <strong className="text-emerald-600 dark:text-emerald-400">Max Badge Level Reached</strong>
+                )}
+              </div>
+            </div>
+
+            {/* EXP Progress Bar */}
+            <div>
+              <div className="h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-amber-500 to-emerald-500 transition-all duration-300"
+                  style={{ width: `${expProfile.progressPercent}%` }}
+                />
+              </div>
+              <div className="mt-2 grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {expProfile.expBreakdown.map((src) => (
+                  <div
+                    key={src.key}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-2"
+                  >
+                    <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">{src.label}</div>
+                    <div className="mt-0.5 text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                      +{src.exp.toLocaleString()} EXP
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400">{src.rule}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* Badge & EXP Tier Table */}
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    <th className="py-2.5 px-4">Level</th>
+                    <th className="py-2.5 px-4">Badge Rank</th>
+                    <th className="py-2.5 px-4">Required EXP</th>
+                    <th className="py-2.5 px-4 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {expProfile.badgeLadder.map((b) => (
+                    <tr
+                      key={b.level}
+                      className={
+                        b.isCurrent
+                          ? 'bg-amber-50/70 dark:bg-amber-950/25'
+                          : 'hover:bg-slate-50/60 dark:hover:bg-slate-800/30'
+                      }
+                    >
+                      <td className="py-2.5 px-4 font-mono font-bold tabular-nums text-slate-900 dark:text-white">
+                        Lv. {b.level}
+                      </td>
+                      <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-white">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Award
+                            className={`w-3.5 h-3.5 ${
+                              b.unlocked ? 'text-amber-500' : 'text-slate-400 dark:text-slate-600'
+                            }`}
+                          />
+                          <span>{b.title}</span>
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-4 font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                        {b.minExp.toLocaleString()} EXP
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-semibold">
+                        {b.isCurrent ? (
+                          <span className="text-amber-700 dark:text-amber-400">Current Rank</span>
+                        ) : b.unlocked ? (
+                          <span className="text-emerald-700 dark:text-emerald-400">Unlocked</span>
+                        ) : (
+                          <span className="text-slate-400 dark:text-slate-500">Locked</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* MAIN SECTION 2: CROWN COUPON CARD STOCK */}

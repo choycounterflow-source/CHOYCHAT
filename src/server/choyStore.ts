@@ -632,6 +632,13 @@ export interface UserWithdrawalRequestItem {
   walletBalanceBefore: number;
   amount: number;
   status: 'pending' | 'completed' | 'rejected';
+  note?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  editedBy?: string;
+  editedAt?: string;
+  adminContactedAt?: string;
+  adminContactedBy?: string;
   createdAt: string;
 }
 
@@ -725,7 +732,108 @@ export interface StoredUserDashboard {
   firstInvestClaimed?: boolean;
   firstLoanClaimed?: boolean;
   firstAddMusicClaimed?: boolean;
+  age18ConfirmedAt?: string;
   transactions: WalletTxItem[];
+  updatedAt: string;
+}
+
+export interface StoredAdminCsvDiaryEntry {
+  id: string;
+  title: string;
+  fileName: string;
+  source: string;
+  csvContent: string;
+  rowCount: number;
+  sizeBytes: number;
+  exportedBy: string;
+  createdAt: string;
+  syncedAt?: string;
+  syncStatus?: 'pending' | 'synced';
+  r2Key?: string;
+}
+
+export interface StoredAdminCsvDiaryState {
+  entries: StoredAdminCsvDiaryEntry[];
+  lastSyncedAt?: string;
+  lastSyncProvider?: 'r2' | 'database' | 'local';
+  lastSyncFileKey?: string;
+  lastSyncFileName?: string;
+  updatedAt: string;
+}
+
+export interface StoredAgentPermissions {
+  canAcceptProfileKyc: boolean;
+  canAcceptCashIn: boolean;
+  canAcceptCashOut: boolean;
+  canEditTransactions: boolean;
+}
+
+export interface StoredAgentProfile {
+  id: string;
+  userId: string;
+  userName: string;
+  userPhone: string;
+  active: boolean;
+  onDuty: boolean;
+  dutyStartTime: string;
+  dutyEndTime: string;
+  dutyDays: string;
+  dutyHoursNote: string;
+  commissionRatePercent: number;
+  permissions: StoredAgentPermissions;
+  totalAcceptedCashInPhp: number;
+  totalCommissionPhp: number;
+  acceptedCashInCount: number;
+  acceptedCashOutCount: number;
+  acceptedKycCount: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredAgentCommissionRecord {
+  id: string;
+  agentId: string;
+  agentUserId: string;
+  agentName: string;
+  txType: 'cash_in' | 'cash_out' | 'profile_kyc';
+  txId: string;
+  memberUserId: string;
+  memberName: string;
+  amountPhp: number;
+  commissionRatePercent: number;
+  commissionPhp: number;
+  status: 'recorded' | 'paid';
+  dutyWindow: string;
+  note: string;
+  paidAt?: string;
+  paidBy?: string;
+  createdAt: string;
+}
+
+export interface StoredAgentCashOutAlert {
+  id: string;
+  agentId: string;
+  agentUserId: string;
+  agentName: string;
+  memberUserId: string;
+  memberName: string;
+  withdrawalId: string;
+  amountPhp: number;
+  walletType: string;
+  accountNumber: string;
+  receiverName: string;
+  message: string;
+  status: 'open' | 'acknowledged';
+  createdAt: string;
+  acknowledgedBy?: string;
+  acknowledgedAt?: string;
+}
+
+export interface StoredAgentSystemState {
+  agents: StoredAgentProfile[];
+  commissions: StoredAgentCommissionRecord[];
+  cashOutAlerts: StoredAgentCashOutAlert[];
   updatedAt: string;
 }
 
@@ -2079,6 +2187,16 @@ export class ChoyStore {
   private memAppRatings: StoredAppStarRating[] = [];
   private memProfileNotes: Record<string, StoredProfileNote> = {};
   private memChoyBank: StoredChoyBank = { ...DEFAULT_CHOY_BANK, ledger: [] };
+  private memAdminCsvDiary: StoredAdminCsvDiaryState = {
+    entries: [],
+    updatedAt: new Date().toISOString(),
+  };
+  private memAgentSystemState: StoredAgentSystemState = {
+    agents: [],
+    commissions: [],
+    cashOutAlerts: [],
+    updatedAt: new Date().toISOString(),
+  };
   private memMarketplaceItems: StoredMarketplaceItem[] = [
     {
       id: 'item_food_1',
@@ -2345,6 +2463,12 @@ export class ChoyStore {
       if (data.choyBank && typeof data.choyBank === 'object') {
         this.memChoyBank = this.normalizeChoyBank(data.choyBank as Partial<StoredChoyBank>);
       }
+      if (data.adminCsvDiary && typeof data.adminCsvDiary === 'object') {
+        this.memAdminCsvDiary = this.normalizeAdminCsvDiaryState(data.adminCsvDiary as Partial<StoredAdminCsvDiaryState>);
+      }
+      if (data.agentSystemState && typeof data.agentSystemState === 'object') {
+        this.memAgentSystemState = this.normalizeAgentSystemState(data.agentSystemState as Partial<StoredAgentSystemState>);
+      }
       if (data.zeroStarterBalancesV1 === true) this.zeroStarterBalancesV1 = true;
       if (data.zeroAllUserCoinsV2 === true) this.zeroAllUserCoinsV2 = true;
       this.memSeeded = true;
@@ -2422,6 +2546,8 @@ export class ChoyStore {
           contactMessages: this.memContactMessages,
           abandonedCarts: this.memAbandonedCarts,
           choyBank: this.memChoyBank,
+          adminCsvDiary: this.memAdminCsvDiary,
+          agentSystemState: this.memAgentSystemState,
           zeroStarterBalancesV1: this.zeroStarterBalancesV1,
           zeroAllUserCoinsV2: this.zeroAllUserCoinsV2,
         };
@@ -5974,6 +6100,7 @@ export class ChoyStore {
       firstInvestClaimed: Boolean(raw?.firstInvestClaimed),
       firstLoanClaimed: Boolean(raw?.firstLoanClaimed),
       firstAddMusicClaimed: Boolean(raw?.firstAddMusicClaimed),
+      age18ConfirmedAt: typeof raw?.age18ConfirmedAt === 'string' && raw.age18ConfirmedAt.trim() ? raw.age18ConfirmedAt : undefined,
       updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : now,
     };
   }
@@ -6808,6 +6935,11 @@ export class ChoyStore {
            $18, $19, $20::timestamptz, $21::timestamptz, $22, $23::timestamptz
          )
          ON CONFLICT (id) DO UPDATE SET
+           amount_php = EXCLUDED.amount_php,
+           fee_php = EXCLUDED.fee_php,
+           total_php = EXCLUDED.total_php,
+           choy_coins_preview = EXCLUDED.choy_coins_preview,
+           note = EXCLUDED.note,
            payer_reference = EXCLUDED.payer_reference,
            receipt_image_url = EXCLUDED.receipt_image_url,
            checkout_url = EXCLUDED.checkout_url,
@@ -7648,6 +7780,220 @@ export class ChoyStore {
     };
     bank.ledger = [entry, ...bank.ledger].slice(0, 200);
     return this.saveChoyBank(bank);
+  }
+
+  // ==========================================================================
+  // ADMIN CSV DIARY (AUTO-LOGGED EXPORTS + CLOUD SYNC FILE)
+  // ==========================================================================
+  private normalizeAdminCsvDiaryState(
+    raw: Partial<StoredAdminCsvDiaryState> | null | undefined
+  ): StoredAdminCsvDiaryState {
+    const rawEntries = Array.isArray(raw?.entries) ? raw.entries : [];
+    const entries: StoredAdminCsvDiaryEntry[] = rawEntries
+      .filter((e) => e && typeof e === 'object')
+      .slice(0, 120)
+      .map((e, idx) => {
+        const csvContent = typeof e.csvContent === 'string' ? e.csvContent.slice(0, 250000) : '';
+        return {
+          id: typeof e.id === 'string' && e.id.trim() ? e.id.trim().slice(0, 80) : `csv_${Date.now()}_${idx}`,
+          title: typeof e.title === 'string' && e.title.trim() ? e.title.trim().slice(0, 140) : 'CSV Export',
+          fileName:
+            typeof e.fileName === 'string' && e.fileName.trim()
+              ? e.fileName.trim().slice(0, 140)
+              : `export_${idx + 1}.csv`,
+          source: typeof e.source === 'string' && e.source.trim() ? e.source.trim().slice(0, 80) : 'App Export',
+          csvContent,
+          rowCount: Math.max(0, Math.round(Number(e.rowCount) || 0)),
+          sizeBytes: Math.max(0, Math.round(Number(e.sizeBytes) || Buffer.byteLength(csvContent, 'utf8'))),
+          exportedBy: typeof e.exportedBy === 'string' && e.exportedBy.trim() ? e.exportedBy.trim().slice(0, 100) : 'Admin',
+          createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date().toISOString(),
+          syncedAt: typeof e.syncedAt === 'string' ? e.syncedAt : undefined,
+          syncStatus: e.syncStatus === 'synced' ? 'synced' : 'pending',
+          r2Key: typeof e.r2Key === 'string' ? e.r2Key.slice(0, 240) : undefined,
+        };
+      });
+    return {
+      entries,
+      lastSyncedAt: typeof raw?.lastSyncedAt === 'string' ? raw.lastSyncedAt : undefined,
+      lastSyncProvider:
+        raw?.lastSyncProvider === 'r2' || raw?.lastSyncProvider === 'database' || raw?.lastSyncProvider === 'local'
+          ? raw.lastSyncProvider
+          : undefined,
+      lastSyncFileKey: typeof raw?.lastSyncFileKey === 'string' ? raw.lastSyncFileKey.slice(0, 240) : undefined,
+      lastSyncFileName: typeof raw?.lastSyncFileName === 'string' ? raw.lastSyncFileName.slice(0, 160) : undefined,
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    };
+  }
+
+  public async getAdminCsvDiaryState(): Promise<StoredAdminCsvDiaryState> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['admin_csv_diary_v1']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeAdminCsvDiaryState(res.rows[0].data as Partial<StoredAdminCsvDiaryState>);
+      }
+      return this.normalizeAdminCsvDiaryState(null);
+    }
+    return this.normalizeAdminCsvDiaryState(this.memAdminCsvDiary);
+  }
+
+  public async saveAdminCsvDiaryState(state: StoredAdminCsvDiaryState): Promise<StoredAdminCsvDiaryState> {
+    await this.ready();
+    const normalized = this.normalizeAdminCsvDiaryState({
+      ...state,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['admin_csv_diary_v1', JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memAdminCsvDiary = normalized;
+    await this.persistMemory();
+    return normalized;
+  }
+
+  // ==========================================================================
+  // AGENT ACCESS, DUTY SCHEDULE, CASH-IN/OUT DESK & 25% COMMISSION REGISTRY
+  // ==========================================================================
+  private normalizeAgentSystemState(
+    raw: Partial<StoredAgentSystemState> | null | undefined
+  ): StoredAgentSystemState {
+    const safeMoney = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+    };
+    const safeCount = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+    };
+    const rawAgents = Array.isArray(raw?.agents) ? raw.agents : [];
+    const agents: StoredAgentProfile[] = rawAgents
+      .filter((a) => a && typeof a === 'object' && typeof a.userId === 'string' && a.userId.trim())
+      .slice(0, 100)
+      .map((a, idx) => ({
+        id: typeof a.id === 'string' && a.id.trim() ? a.id.trim().slice(0, 80) : `agt_${Date.now()}_${idx}`,
+        userId: a.userId.trim().slice(0, 80),
+        userName: typeof a.userName === 'string' && a.userName.trim() ? a.userName.trim().slice(0, 100) : 'Choy Agent',
+        userPhone: typeof a.userPhone === 'string' ? a.userPhone.trim().slice(0, 40) : '',
+        active: a.active !== false,
+        onDuty: Boolean(a.onDuty),
+        dutyStartTime:
+          typeof a.dutyStartTime === 'string' && /^\d{2}:\d{2}$/.test(a.dutyStartTime.trim())
+            ? a.dutyStartTime.trim()
+            : '08:00',
+        dutyEndTime:
+          typeof a.dutyEndTime === 'string' && /^\d{2}:\d{2}$/.test(a.dutyEndTime.trim())
+            ? a.dutyEndTime.trim()
+            : '17:00',
+        dutyDays: typeof a.dutyDays === 'string' && a.dutyDays.trim() ? a.dutyDays.trim().slice(0, 60) : 'Mon–Sun',
+        dutyHoursNote: typeof a.dutyHoursNote === 'string' ? a.dutyHoursNote.trim().slice(0, 160) : '',
+        commissionRatePercent: 25, // Server-enforced 25% Cash-In duty commission
+        permissions: {
+          canAcceptProfileKyc: a.permissions?.canAcceptProfileKyc !== false,
+          canAcceptCashIn: a.permissions?.canAcceptCashIn !== false,
+          canAcceptCashOut: a.permissions?.canAcceptCashOut !== false,
+          canEditTransactions: Boolean(a.permissions?.canEditTransactions),
+        },
+        totalAcceptedCashInPhp: safeMoney(a.totalAcceptedCashInPhp),
+        totalCommissionPhp: safeMoney(a.totalCommissionPhp),
+        acceptedCashInCount: safeCount(a.acceptedCashInCount),
+        acceptedCashOutCount: safeCount(a.acceptedCashOutCount),
+        acceptedKycCount: safeCount(a.acceptedKycCount),
+        createdBy: typeof a.createdBy === 'string' && a.createdBy.trim() ? a.createdBy.trim().slice(0, 100) : 'Admin',
+        createdAt: typeof a.createdAt === 'string' ? a.createdAt : new Date().toISOString(),
+        updatedAt: typeof a.updatedAt === 'string' ? a.updatedAt : new Date().toISOString(),
+      }));
+
+    const rawComms = Array.isArray(raw?.commissions) ? raw.commissions : [];
+    const commissions: StoredAgentCommissionRecord[] = rawComms
+      .filter((c) => c && typeof c === 'object')
+      .slice(0, 500)
+      .map((c, idx) => ({
+        id: typeof c.id === 'string' && c.id.trim() ? c.id.trim().slice(0, 80) : `agtc_${Date.now()}_${idx}`,
+        agentId: typeof c.agentId === 'string' ? c.agentId.slice(0, 80) : '',
+        agentUserId: typeof c.agentUserId === 'string' ? c.agentUserId.slice(0, 80) : '',
+        agentName: typeof c.agentName === 'string' ? c.agentName.slice(0, 100) : 'Agent',
+        txType: c.txType === 'cash_out' || c.txType === 'profile_kyc' ? c.txType : 'cash_in',
+        txId: typeof c.txId === 'string' ? c.txId.slice(0, 80) : '',
+        memberUserId: typeof c.memberUserId === 'string' ? c.memberUserId.slice(0, 80) : '',
+        memberName: typeof c.memberName === 'string' ? c.memberName.slice(0, 100) : 'Member',
+        amountPhp: safeMoney(c.amountPhp),
+        commissionRatePercent: c.txType === 'cash_in' ? 25 : 0,
+        commissionPhp: safeMoney(c.commissionPhp),
+        status: c.status === 'paid' ? 'paid' : 'recorded',
+        dutyWindow: typeof c.dutyWindow === 'string' ? c.dutyWindow.slice(0, 80) : '',
+        note: typeof c.note === 'string' ? c.note.slice(0, 220) : '',
+        paidAt: typeof c.paidAt === 'string' ? c.paidAt : undefined,
+        paidBy: typeof c.paidBy === 'string' ? c.paidBy.slice(0, 100) : undefined,
+        createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
+      }));
+
+    const rawAlerts = Array.isArray(raw?.cashOutAlerts) ? raw.cashOutAlerts : [];
+    const cashOutAlerts: StoredAgentCashOutAlert[] = rawAlerts
+      .filter((al) => al && typeof al === 'object')
+      .slice(0, 200)
+      .map((al, idx) => ({
+        id: typeof al.id === 'string' && al.id.trim() ? al.id.trim().slice(0, 80) : `coa_${Date.now()}_${idx}`,
+        agentId: typeof al.agentId === 'string' ? al.agentId.slice(0, 80) : '',
+        agentUserId: typeof al.agentUserId === 'string' ? al.agentUserId.slice(0, 80) : '',
+        agentName: typeof al.agentName === 'string' ? al.agentName.slice(0, 100) : 'Agent',
+        memberUserId: typeof al.memberUserId === 'string' ? al.memberUserId.slice(0, 80) : '',
+        memberName: typeof al.memberName === 'string' ? al.memberName.slice(0, 100) : 'Member',
+        withdrawalId: typeof al.withdrawalId === 'string' ? al.withdrawalId.slice(0, 80) : '',
+        amountPhp: safeMoney(al.amountPhp),
+        walletType: typeof al.walletType === 'string' ? al.walletType.slice(0, 50) : 'GCash',
+        accountNumber: typeof al.accountNumber === 'string' ? al.accountNumber.slice(0, 60) : '',
+        receiverName: typeof al.receiverName === 'string' ? al.receiverName.slice(0, 100) : '',
+        message: typeof al.message === 'string' ? al.message.slice(0, 320) : '',
+        status: al.status === 'acknowledged' ? 'acknowledged' : 'open',
+        createdAt: typeof al.createdAt === 'string' ? al.createdAt : new Date().toISOString(),
+        acknowledgedBy: typeof al.acknowledgedBy === 'string' ? al.acknowledgedBy.slice(0, 100) : undefined,
+        acknowledgedAt: typeof al.acknowledgedAt === 'string' ? al.acknowledgedAt : undefined,
+      }));
+
+    return {
+      agents,
+      commissions,
+      cashOutAlerts,
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    };
+  }
+
+  public async getAgentSystemState(): Promise<StoredAgentSystemState> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['agent_system_v1']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeAgentSystemState(res.rows[0].data as Partial<StoredAgentSystemState>);
+      }
+      return this.normalizeAgentSystemState(null);
+    }
+    return this.normalizeAgentSystemState(this.memAgentSystemState);
+  }
+
+  public async saveAgentSystemState(state: StoredAgentSystemState): Promise<StoredAgentSystemState> {
+    await this.ready();
+    const normalized = this.normalizeAgentSystemState({
+      ...state,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['agent_system_v1', JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memAgentSystemState = normalized;
+    await this.persistMemory();
+    return normalized;
   }
 }
 

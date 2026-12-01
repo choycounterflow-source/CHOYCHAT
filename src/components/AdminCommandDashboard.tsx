@@ -3,7 +3,9 @@ import {
   Activity,
   AlertTriangle,
   BookOpen,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   Database,
   DollarSign,
@@ -36,6 +38,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { copyCsvToClipboard, exportAndLogCsv } from '../utils/adminCsvDiary';
 
 interface ActivityLogItem {
   id: string;
@@ -282,17 +285,50 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
         rows.push(['Activity Log', `${log.category} - ${log.actor}`, `${log.message} (${log.createdAt})`]);
       });
 
-      const csvContent = 'data:text/csv;charset=utf-8,' + rows.map((e) => e.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
-      const encodedUri = encodeURI(csvContent);
-      const link = document.createElement('a');
-      link.setAttribute('href', encodedUri);
-      link.setAttribute('download', `choychat_comprehensive_report_${new Date().toISOString().slice(0, 10)}.csv`);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      const csvBody = rows.map((e) => e.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
+      const fileName = `choychat_comprehensive_report_${new Date().toISOString().slice(0, 10)}.csv`;
+      void exportAndLogCsv({
+        title: 'Comprehensive Admin Report',
+        fileName,
+        source: 'Admin Command Dashboard',
+        csvContent: csvBody,
+        rowCount: rows.length,
+        authToken: authToken || undefined,
+        isAdmin: true,
+      });
     } finally {
       setIsGeneratingReport(false);
       setShowReportModal(false);
+    }
+  };
+
+  const [copiedReportCsv, setCopiedReportCsv] = useState(false);
+
+  const handleCopyCsvReport = async () => {
+    if (!data) return;
+    const rows = [
+      ['Choy Chat Comprehensive Admin Report', new Date().toISOString()],
+      ['Category', 'Metric', 'Value'],
+      ['Financial', 'Total Earnings (PHP)', data.analytics.totalEarningsPhp],
+      ['Financial', 'Terminal Revenue (PHP)', data.analytics.approvedTerminalPhp],
+      ['Financial', 'Order Revenue (PHP)', data.analytics.completedOrderRevenuePhp],
+      ['Choy Bank', 'Coins Available (Bank Reserve)', data.choyBank?.coinsAvailable ?? 0],
+      ['Choy Bank', 'Wallet Available (Bank Reserve PHP)', data.choyBank?.walletAvailable ?? 0],
+      ['Users & KYC', 'Total Registered Users', data.analytics.totalUsersCount],
+      ['Users & KYC', 'Pending KYC / Verifications', data.analytics.pendingKycCount],
+      ['Platform Activity', 'Total Visits', data.analytics.visitorCounter.totalVisits],
+      ['Ratings', 'Average App Rating', data.analytics.ratingAnalytics?.averageRating || 0],
+      ...data.analytics.activityLogs.map((log) => [
+        'Activity Log',
+        `${log.category} - ${log.actor}`,
+        `${log.message} (${log.createdAt})`,
+      ]),
+    ];
+    const csvBody = rows.map((e) => e.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const ok = await copyCsvToClipboard(csvBody);
+    if (ok) {
+      setCopiedReportCsv(true);
+      window.setTimeout(() => setCopiedReportCsv(false), 2000);
     }
   };
 
@@ -1612,7 +1648,16 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
               <button
                 type="button"
                 disabled={isGeneratingReport || !data}
-                onClick={handleDownloadCsvReport}
+                onClick={() => void handleCopyCsvReport()}
+                className="px-4 py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-200 text-xs font-black inline-flex items-center gap-1.5 shadow disabled:opacity-50"
+              >
+                {copiedReportCsv ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedReportCsv ? 'Copied CSV' : 'Copy CSV'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isGeneratingReport || !data}
+                onClick={() => void handleDownloadCsvReport()}
                 className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1.5 shadow disabled:opacity-50"
               >
                 {isGeneratingReport ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}

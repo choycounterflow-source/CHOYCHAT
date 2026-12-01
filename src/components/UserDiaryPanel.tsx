@@ -17,10 +17,14 @@ import {
   Upload,
   Download,
   RefreshCw,
+  Check,
   CheckCircle2,
+  Copy,
   AlertTriangle,
   HardDrive,
 } from 'lucide-react';
+import { copyCsvToClipboard, logCsvToAdminDiary } from '../utils/adminCsvDiary';
+import { AdminCsvDiaryPanel } from './AdminCsvDiaryPanel';
 
 interface DiaryKeyValueItem {
   id: string;
@@ -85,6 +89,8 @@ interface UserDiaryPanelProps {
   userId?: string;
   userName: string;
   authToken?: string;
+  isAdmin?: boolean;
+  syncTick?: number;
 }
 
 const DEFAULT_OFFICE_DOCS: DiaryOfficeDocs = {
@@ -137,7 +143,13 @@ function escapeXmlText(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export const UserDiaryPanel: React.FC<UserDiaryPanelProps> = ({ userId, userName, authToken }) => {
+export const UserDiaryPanel: React.FC<UserDiaryPanelProps> = ({
+  userId,
+  userName,
+  authToken,
+  isAdmin = false,
+  syncTick = 0,
+}) => {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [hasPin, setHasPin] = useState(false);
@@ -151,7 +163,8 @@ export const UserDiaryPanel: React.FC<UserDiaryPanelProps> = ({ userId, userName
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'notes' | 'keyvalue' | 'office' | 'files'>('notes');
+  const [activeTab, setActiveTab] = useState<'notes' | 'keyvalue' | 'office' | 'files' | 'admin_csv'>('notes');
+  const [copiedOfficeCsv, setCopiedOfficeCsv] = useState(false);
   const [officeTool, setOfficeTool] = useState<'word' | 'sheet' | 'excel' | 'ppt'>('word');
   const [showPinModal, setShowPinModal] = useState(false);
   const [newPin, setNewPin] = useState('');
@@ -486,6 +499,17 @@ export const UserDiaryPanel: React.FC<UserDiaryPanelProps> = ({ userId, userName
       if (data.diary) {
         applyDiaryPayload(data.diary as DiaryApiPayload);
       }
+      if ((officeTool === 'sheet' || officeTool === 'excel') && isAdmin) {
+        void logCsvToAdminDiary({
+          title: `Diary ${officeTool === 'excel' ? officeDocs.excelTitle : officeDocs.sheetTitle}`,
+          fileName,
+          source: 'Diary Office Suite',
+          csvContent: content,
+          rowCount: activeGrid.length,
+          authToken,
+          isAdmin: true,
+        });
+      }
       showTempNotice(
         data.file?.storageProvider === 'r2'
           ? `Saved "${data.file.fileName}" directly to Cloudflare R2 (${data.file.r2Bucket || bucketName})!`
@@ -762,6 +786,9 @@ export const UserDiaryPanel: React.FC<UserDiaryPanelProps> = ({ userId, userName
           { id: 'keyvalue', label: `Key = Value Store (${keyValuePairs.length})`, icon: Key },
           { id: 'office', label: 'Office Suite (Word / Sheet / Excel / PPT)', icon: FileSpreadsheet },
           { id: 'files', label: `R2 Cloud Files (${savedFiles.length})`, icon: Cloud },
+          ...(isAdmin
+            ? [{ id: 'admin_csv', label: 'Admin CSV Diary & Sync File', icon: FileSpreadsheet }]
+            : []),
         ].map((tab) => {
           const Icon = tab.icon;
           return (
@@ -781,6 +808,11 @@ export const UserDiaryPanel: React.FC<UserDiaryPanelProps> = ({ userId, userName
           );
         })}
       </div>
+
+      {/* TAB 5 (ADMIN ONLY): ADMIN CSV DIARY & SYNC FILE */}
+      {activeTab === 'admin_csv' && isAdmin && (
+        <AdminCsvDiaryPanel authToken={authToken} isDarkMode syncTick={syncTick} />
+      )}
 
       {/* TAB 1: NOTES & SECRETS */}
       {activeTab === 'notes' && (
@@ -1080,6 +1112,22 @@ export const UserDiaryPanel: React.FC<UserDiaryPanelProps> = ({ userId, userName
                     className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
                   >
                     <Plus className="w-3.5 h-3.5" /> Row
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const csvText = activeGrid.map((row) => row.map(escapeCsvCell).join(',')).join('\n');
+                      const ok = await copyCsvToClipboard(csvText);
+                      if (ok) {
+                        setCopiedOfficeCsv(true);
+                        showTempNotice('Sheet CSV copied to clipboard!');
+                        window.setTimeout(() => setCopiedOfficeCsv(false), 2000);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600/15 border border-emerald-500/40 text-xs font-bold text-emerald-700 dark:text-emerald-300 inline-flex items-center gap-1"
+                  >
+                    {copiedOfficeCsv ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedOfficeCsv ? 'Copied CSV' : 'Copy CSV'}
                   </button>
                 </div>
               </div>

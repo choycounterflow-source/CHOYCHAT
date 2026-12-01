@@ -158,6 +158,7 @@ export interface UserDashboardData {
   dailyCheckinDay?: number;
   lastCheckinDate?: string;
   profileRewardClaimed?: boolean;
+  age18ConfirmedAt?: string;
   claimedLevelPasses?: number[];
   claimedSymbols?: string[];
   mysteryBonusClaimed?: boolean;

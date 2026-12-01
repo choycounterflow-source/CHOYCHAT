@@ -133,6 +133,9 @@ import {
 import { LoanPanel } from './components/LoanPanel';
 import { ChoyStorePanel } from './components/ChoyStorePanel';
 import { AchievementPanel } from './components/AchievementPanel';
+import { AdminCsvDiaryPanel } from './components/AdminCsvDiaryPanel';
+import { AgentCenterPanel } from './components/AgentCenterPanel';
+import { copyCsvToClipboard, exportAndLogCsv } from './utils/adminCsvDiary';
 import { getOrCreateClientDeviceId, clearPendingReferralCode } from './utils/deviceFingerprint';
 import { SidebarRealisticIcon, type SidebarIconId } from './components/SidebarRealisticIcon';
 import { getSwertresDrawWindow } from './components/SwertresBallRow';
@@ -458,6 +461,9 @@ const VALID_PERSISTED_TABS = new Set<string>([
   'admin_newsfeeds',
   'admin_choy_setup',
   'admin_security',
+  'admin_agents',
+  'admin_csv_diary',
+  'agent_desk',
   'choyai',
   'github',
   'people',
@@ -749,6 +755,9 @@ export default function App() {
     | 'admin_newsfeeds'
     | 'admin_choy_setup'
     | 'admin_security'
+    | 'admin_agents'
+    | 'admin_csv_diary'
+    | 'agent_desk'
     | 'choyai'
     | 'github'
     | 'people'
@@ -1703,6 +1712,10 @@ export default function App() {
   const [appIconShareNotice, setAppIconShareNotice] = useState('');
   const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
   const [securitySyncTick, setSecuritySyncTick] = useState(0);
+  const [agentSyncTick, setAgentSyncTick] = useState(0);
+  const [csvDiarySyncTick, setCsvDiarySyncTick] = useState(0);
+  const [isActiveAgent, setIsActiveAgent] = useState(false);
+  const [copiedLedgerCsv, setCopiedLedgerCsv] = useState(false);
   const [deletingUserIds, setDeletingUserIds] = useState<string[]>([]);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [showDeleteAccountSetup, setShowDeleteAccountSetup] = useState(false);
@@ -2181,6 +2194,9 @@ export default function App() {
     | 'admin_newsfeeds'
     | 'admin_choy_setup'
     | 'admin_security'
+    | 'admin_agents'
+    | 'admin_csv_diary'
+    | 'agent_desk'
     | 'choyai'
     | 'github'
     | 'people'
@@ -2343,6 +2359,9 @@ export default function App() {
     if (tab === 'profile') return 'Profile';
     if (tab === 'games') return 'Games & Entertainment';
     if (tab === 'employee_dtr') return 'Employee DTR';
+    if (tab === 'agent_desk') return 'Agent Duty Desk';
+    if (tab === 'admin_agents') return 'Set Up: Create Agent';
+    if (tab === 'admin_csv_diary') return 'Admin CSV Diary';
     if (tab === 'ledger') return 'Ledger';
     if (tab === 'analytics') return 'Analytics';
     if (tab === 'admin_dashboard') return 'Admin Dashboard';
@@ -2960,6 +2979,8 @@ export default function App() {
             if (eventName === 'sync') {
               fetchSyncedState(true);
               setSecuritySyncTick((prev) => prev + 1);
+              setAgentSyncTick((prev) => prev + 1);
+              setCsvDiarySyncTick((prev) => prev + 1);
             } else if (eventName === 'gps') {
               window.dispatchEvent(new CustomEvent('choy-gps-ping'));
             } else if (eventName === 'rtc' && dataLines.length > 0) {
@@ -8201,10 +8222,36 @@ export default function App() {
     }
   };
 
-  const handleDownloadLedgerCSV = () => {
+  useEffect(() => {
+    if (!currentUser) {
+      setIsActiveAgent(false);
+      return;
+    }
+    let active = true;
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    fetch('/api/choy/agents/duty-status', {
+      headers,
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.ok) return;
+        setIsActiveAgent(Boolean(data.isAgent));
+      })
+      .catch(() => {
+        // Ignore transient status lookup errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUser, authToken, agentSyncTick]);
+
+  const buildLedgerCsvText = () => {
     const headers = ['Name', '5H Qty', '5H Type', 'Bulig', 'Point 5', 'Half Sack', 'One Sack', 'Balance', 'Total'];
     const rows = ledgerRows.map((r) => [
-      `"${r.name}"`,
+      `"${String(r.name || '').replace(/"/g, '""')}"`,
       r.fiveH,
       r.fiveHType,
       r.bulig,
@@ -8212,17 +8259,35 @@ export default function App() {
       r.halfSack,
       r.oneSack,
       r.bal,
-      calculateRowTotal(r)
+      calculateRowTotal(r),
     ]);
-    const csvContent =
-      'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `choychat_ledger_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    return [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+  };
+
+  const handleDownloadLedgerCSV = () => {
+    const csvText = buildLedgerCsvText();
+    const fileName = `choychat_ledger_${new Date().toISOString().slice(0, 10)}.csv`;
+    void exportAndLogCsv({
+      title: 'Milestone Ledger CSV',
+      fileName,
+      source: 'Milestone Ledger',
+      csvContent: csvText,
+      rowCount: ledgerRows.length,
+      authToken: authToken || undefined,
+    });
+    showNotice('Ledger CSV exported & saved to Admin CSV Diary.');
+  };
+
+  const handleCopyLedgerCSV = async () => {
+    const csvText = buildLedgerCsvText();
+    const ok = await copyCsvToClipboard(csvText);
+    if (ok) {
+      setCopiedLedgerCsv(true);
+      showNotice('Ledger CSV copied to clipboard.');
+      window.setTimeout(() => setCopiedLedgerCsv(false), 2000);
+    } else {
+      showNotice('Could not copy CSV to clipboard.');
+    }
   };
 
   const handleExportAccountingLedgerCSV = async () => {
@@ -8233,7 +8298,7 @@ export default function App() {
     const colHeaders = ['Record ID', 'Member Name', '5H Qty', '5H Type', 'Bulig Qty', 'Point 5 Qty', 'Half Sack Qty', 'One Sack Qty', 'Balance (PHP)', 'Calculated Total'];
     const rows = ledgerRows.map((r) => [
       r.id,
-      `"${r.name}"`,
+      `"${String(r.name || '').replace(/"/g, '""')}"`,
       r.fiveH,
       r.fiveHType,
       r.bulig,
@@ -8241,20 +8306,21 @@ export default function App() {
       r.halfSack,
       r.oneSack,
       r.bal,
-      calculateRowTotal(r)
+      calculateRowTotal(r),
     ]);
     const summaryRow = ['TOTALS', '', ledgerRows.reduce((s, r) => s + r.fiveH, 0), '', ledgerRows.reduce((s, r) => s + r.bulig, 0), ledgerRows.reduce((s, r) => s + r.point5, 0), ledgerRows.reduce((s, r) => s + r.halfSack, 0), ledgerRows.reduce((s, r) => s + r.oneSack, 0), ledgerRows.reduce((s, r) => s + r.bal, 0), ledgerRows.reduce((s, r) => s + calculateRowTotal(r), 0)];
 
-    const csvContent =
-      'data:text/csv;charset=utf-8,' + [headers.join(','), colHeaders.join(','), ...rows.map((e) => e.join(',')), summaryRow.join(',')].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `choychat_accounting_ledger_export_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    showNotice('Full accounting ledger CSV exported successfully.');
+    const csvText = [headers.join(','), colHeaders.join(','), ...rows.map((e) => e.join(',')), summaryRow.join(',')].join('\n');
+    const fileName = `choychat_accounting_ledger_export_${new Date().toISOString().slice(0, 10)}.csv`;
+    void exportAndLogCsv({
+      title: 'Accounting Ledger Full Report',
+      fileName,
+      source: 'Accounting Ledger',
+      csvContent: csvText,
+      rowCount: ledgerRows.length,
+      authToken: authToken || undefined,
+    });
+    showNotice('Full accounting ledger CSV exported & logged to Admin CSV Diary.');
   };
 
   const handleDownloadLedgerPDF = () => {
@@ -9461,6 +9527,21 @@ export default function App() {
               );
             })}
 
+            {(isAdmin || isActiveAgent) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('agent_desk')}
+                className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  activeTab === 'agent_desk'
+                    ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)]'
+                    : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 font-medium'
+                }`}
+              >
+                <SidebarRealisticIcon id="admin_approvals" active={activeTab === 'agent_desk'} size="sm" />
+                <span className="truncate flex-1">Agent Duty Desk</span>
+              </button>
+            )}
+
             {/* Workspace Section */}
             <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
               <div className="px-2.5 pb-2 text-[10px] font-bold uppercase tracking-widest text-[#1D4ED8] dark:text-sky-300/90">
@@ -9531,6 +9612,20 @@ export default function App() {
                         iconId: 'admin_security' as SidebarIconId,
                         isActive: activeTab === 'admin_security',
                         onClick: () => setActiveTab('admin_security'),
+                      },
+                      {
+                        key: 'admin_agents',
+                        label: 'Set Up: Create Agent',
+                        iconId: 'admin_approvals' as SidebarIconId,
+                        isActive: activeTab === 'admin_agents',
+                        onClick: () => setActiveTab('admin_agents'),
+                      },
+                      {
+                        key: 'admin_csv_diary',
+                        label: 'Admin CSV Diary',
+                        iconId: 'diary' as SidebarIconId,
+                        isActive: activeTab === 'admin_csv_diary',
+                        onClick: () => setActiveTab('admin_csv_diary'),
                       },
                       {
                         key: 'admin_feature_toggles',
@@ -11479,7 +11574,13 @@ export default function App() {
 
           {/* USER DIARY PANEL */}
           {!activeTabBlockedComingSoon && activeTab === 'diary' && (
-            <UserDiaryPanel userId={currentUser.id} userName={currentUser.name} authToken={authToken} />
+            <UserDiaryPanel
+              userId={currentUser.id}
+              userName={currentUser.name}
+              authToken={authToken}
+              isAdmin={isAdmin}
+              syncTick={csvDiarySyncTick}
+            />
           )}
 
           {!activeTabBlockedComingSoon &&
@@ -13690,6 +13791,15 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => void handleCopyLedgerCSV()}
+                    className="px-3.5 py-2 bg-white hover:bg-emerald-50 dark:bg-emerald-950 dark:hover:bg-emerald-900 text-emerald-900 dark:text-emerald-100 font-bold text-xs rounded-xl flex items-center gap-1.5 border border-emerald-300 dark:border-emerald-600 transition"
+                    title="Copy Ledger CSV to clipboard"
+                  >
+                    {copiedLedgerCsv ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedLedgerCsv ? 'Copied CSV' : 'Copy CSV'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => void handleExportAccountingLedgerCSV()}
                     className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 shadow transition"
                     title="Fetch full ledger data and trigger an immediate accounting CSV download"
@@ -15104,6 +15214,13 @@ export default function App() {
               onOwnDashboardUpdated={(next) => handleSetUserDashboardData(next)}
               onConfigSaved={(next) => setChoyProgramsConfig(next)}
               onOpenChoyCoins={() => setActiveTab('choy_wallet')}
+              onOpenAgentDesk={() => setActiveTab('agent_desk')}
+              onOpenPaymentTerminal={() => {
+                setPaymentTerminalView('terminal');
+                setActiveTab('payment_terminal');
+              }}
+              onOpenWallet={() => setActiveTab('wallet')}
+              syncTick={agentSyncTick}
             />
           )}
 
@@ -15135,6 +15252,37 @@ export default function App() {
                 setChoyStoreView('store');
                 setActiveTab('choy_store');
               }}
+            />
+          )}
+
+          {/* AGENT DUTY DESK (AGENTS & ADMIN) */}
+          {activeTab === 'agent_desk' && currentUser && (isAdmin || isActiveAgent) && (
+            <AgentCenterPanel
+              mode="agent"
+              authToken={authToken || undefined}
+              isAdmin={isAdmin}
+              isDarkMode={resolvedTheme === 'dark'}
+              syncTick={agentSyncTick}
+            />
+          )}
+
+          {/* ADMIN SETUP: CREATE & MANAGE AGENTS */}
+          {activeTab === 'admin_agents' && isAdmin && (
+            <AgentCenterPanel
+              mode="admin"
+              authToken={authToken || undefined}
+              isAdmin={isAdmin}
+              isDarkMode={resolvedTheme === 'dark'}
+              syncTick={agentSyncTick}
+            />
+          )}
+
+          {/* ADMIN CSV EXPORT DIARY & SYNC FILE */}
+          {activeTab === 'admin_csv_diary' && isAdmin && (
+            <AdminCsvDiaryPanel
+              authToken={authToken || undefined}
+              isDarkMode={resolvedTheme === 'dark'}
+              syncTick={csvDiarySyncTick}
             />
           )}
 
@@ -16495,6 +16643,24 @@ export default function App() {
                   );
                 })}
 
+                {(isAdmin || isActiveAgent) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('agent_desk');
+                      setIsMenuDrawerOpen(false);
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                      activeTab === 'agent_desk'
+                        ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)]'
+                        : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 font-medium'
+                    }`}
+                  >
+                    <SidebarRealisticIcon id="admin_approvals" active={activeTab === 'agent_desk'} size="md" />
+                    <span className="truncate flex-1">Agent Duty Desk</span>
+                  </button>
+                )}
+
                 {/* Workspace Section */}
                 <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
                   <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-widest text-[#1D4ED8] dark:text-sky-300/90">
@@ -16572,6 +16738,26 @@ export default function App() {
                             isActive: activeTab === 'admin_security',
                             onClick: () => {
                               setActiveTab('admin_security');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_agents',
+                            label: 'Set Up: Create Agent',
+                            iconId: 'admin_approvals' as SidebarIconId,
+                            isActive: activeTab === 'admin_agents',
+                            onClick: () => {
+                              setActiveTab('admin_agents');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_csv_diary',
+                            label: 'Admin CSV Diary',
+                            iconId: 'diary' as SidebarIconId,
+                            isActive: activeTab === 'admin_csv_diary',
+                            onClick: () => {
+                              setActiveTab('admin_csv_diary');
                               setIsMenuDrawerOpen(false);
                             },
                           },
