@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
@@ -11,12 +11,15 @@ import {
   Play,
   RotateCcw,
   Share2,
+  Sparkles,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import promoAllInOneImg from '../assets/images/promo_poster_allinone_1796099796317.jpg';
 import promoRewardsImg from '../assets/images/promo_poster_rewards_1796099796971.jpg';
 import promoStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
+import adPresenterImg from '../assets/images/ad_scene_presenter_1796130620735.jpg';
+import adCelebrateImg from '../assets/images/ad_scene_celebrate_1796130620719.jpg';
 import type { PromoLanguage } from './PromoAdKitPanel';
 import {
   fetchPromoVoiceoverWav,
@@ -47,96 +50,213 @@ interface PromoVideoPreviewPlayerProps {
 type VideoAspectFormat = '9:16' | '16:9';
 type ClipMode = 'all' | 0 | 1 | 2;
 
-interface VideoScene {
+interface CommercialCut {
   id: string;
-  step: string;
-  kicker: Record<PromoLanguage, string>;
-  title: Record<PromoLanguage, string>;
-  subtitle: Record<PromoLanguage, string>;
-  bullets: Record<PromoLanguage, string[]>;
-  cta: Record<PromoLanguage, string>;
-  image: string;
+  imgKey: 'presenter' | 'allinone' | 'rewards' | 'celebrate' | 'store';
+  tag: Record<PromoLanguage, string>;
+  headline: Record<PromoLanguage, string>;
+  toastTitle: Record<PromoLanguage, string>;
+  toastSubtitle: Record<PromoLanguage, string>;
   accent: string;
+  panDir: 1 | -1;
+  zoomFrom: number;
+  zoomTo: number;
+  isEndCard?: boolean;
 }
 
-const SCENES: VideoScene[] = [
+const IMAGE_SOURCES: Record<CommercialCut['imgKey'], string> = {
+  presenter: adPresenterImg,
+  allinone: promoAllInOneImg,
+  rewards: promoRewardsImg,
+  celebrate: adCelebrateImg,
+  store: promoStoreImg,
+};
+
+const ALL_REEL_CUTS: CommercialCut[] = [
   {
-    id: 'scene_chat',
-    step: '01',
-    kicker: {
-      bisaya: 'CHOY CHAT · ALL-IN-ONE COMMUNITY APP',
-      english: 'CHOY CHAT · ALL-IN-ONE COMMUNITY APP',
+    id: 'cut_hook',
+    imgKey: 'presenter',
+    tag: {
+      bisaya: 'STOP SCROLLING · BAG-ONG APP SA BAYAN',
+      english: 'STOP SCROLLING · ONE APP DOES IT ALL',
     },
-    title: {
-      bisaya: 'Chat, Video Call & Pagkaon sa Usa Ka App',
-      english: 'Private Chat, Local Food & Rewards in One App',
+    headline: {
+      bisaya: 'Chat, Food & Rewards sa Usa Ka App',
+      english: 'Chat, Local Food & Rewards in One App',
     },
-    subtitle: {
-      bisaya: 'Libre messaging, HD video call, local food delivery, ug protected nga privacy vault.',
-      english: 'Fast messaging, HD video calls, neighborhood delivery, and verified privacy.',
+    toastTitle: {
+      bisaya: 'HD Video Call & Private Chat',
+      english: 'Crystal-Clear Chat & HD Calls',
     },
-    bullets: {
-      bisaya: ['Private Chat & HD Video Calls', 'Fresh Local Kitchens & Food Delivery'],
-      english: ['Private Chat & HD Video Calls', 'Fresh Local Kitchens & Fast Delivery'],
+    toastSubtitle: {
+      bisaya: '100% Libre · Paspas & Protected',
+      english: '100% Free · Fast & Private',
     },
-    cta: {
-      bisaya: 'APIL NA KARON · LIBRE REGISTRATION',
-      english: 'JOIN FREE TODAY · MOBILE & WEB READY',
-    },
-    image: promoAllInOneImg,
     accent: '#EA580C',
+    panDir: 1,
+    zoomFrom: 1.0,
+    zoomTo: 1.09,
   },
   {
-    id: 'scene_rewards',
-    step: '02',
-    kicker: {
-      bisaya: 'INVITE & EARN · AUTOMATIC ACHIEVEMENT REWARDS',
-      english: 'INVITE & EARN · AUTOMATIC ACHIEVEMENT REWARDS',
+    id: 'cut_food',
+    imgKey: 'allinone',
+    tag: {
+      bisaya: 'LOCAL FOOD STORE & MARKETPLACE',
+      english: 'FRESH NEIGHBORHOOD FOOD DELIVERY',
     },
-    title: {
-      bisaya: 'Invite 5 Friends = 120 Coins + 2 VIP Crowns',
-      english: 'Invite 5 Friends = 120 Coins + 2 VIP Crowns',
+    headline: {
+      bisaya: 'Order Diretso sa Local Kitchens',
+      english: 'Order Fresh From Local Kitchens',
     },
-    subtitle: {
-      bisaya: '1st: 20c · 2nd: 40c · 3rd: 60c · 4th: 1-Mo Starter Crown · 5th: 1-Mo Enterprise Crown.',
-      english: '1st: 20c · 2nd: 40c · 3rd: 60c · 4th: 1-Mo Starter Crown · 5th: 1-Mo Enterprise Crown.',
+    toastTitle: {
+      bisaya: 'Order Delivered · +15 EXP',
+      english: 'Meal Delivered · +15 EXP Earned',
     },
-    bullets: {
-      bisaya: ['Diretso sa Achievement Table', 'Crown Coupons Ma-Activate Anytime'],
-      english: ['Direct to Achievement Table', 'Flexible 1-Month Crown Coupons'],
+    toastSubtitle: {
+      bisaya: 'Safe Cash-In & Verified Agents',
+      english: 'Verified Agents & Choy Wallet',
     },
-    cta: {
-      bisaya: 'GAMITA AKONG CODE SA PAG-REGISTER',
-      english: 'SIGN UP WITH MY REFERRAL CODE',
+    accent: '#F59E0B',
+    panDir: -1,
+    zoomFrom: 1.08,
+    zoomTo: 1.0,
+  },
+  {
+    id: 'cut_invite',
+    imgKey: 'rewards',
+    tag: {
+      bisaya: 'INVITE & EARN · ACHIEVEMENT REWARDS',
+      english: 'INVITE 5 FRIENDS · AUTO REWARDS',
     },
-    image: promoRewardsImg,
+    headline: {
+      bisaya: '120 Choy Coins + 2 FREE VIP Crowns',
+      english: '120 Choy Coins + 2 Free VIP Crowns',
+    },
+    toastTitle: {
+      bisaya: '+120 Choy Coins Credited!',
+      english: '+120 Choy Coins Unlocked!',
+    },
+    toastSubtitle: {
+      bisaya: '4th: Starter Crown · 5th: Enterprise',
+      english: '4th: Starter Crown · 5th: Enterprise',
+    },
     accent: '#D97706',
+    panDir: 1,
+    zoomFrom: 1.01,
+    zoomTo: 1.1,
   },
   {
-    id: 'scene_store',
-    step: '03',
-    kicker: {
-      bisaya: 'CHOY STORE · COINS TO REAL REWARDS',
-      english: 'CHOY STORE · COINS TO REAL REWARDS',
+    id: 'cut_celebrate',
+    imgKey: 'celebrate',
+    tag: {
+      bisaya: 'TINUOD NGA REWARDS · CLAIMABLE ANYTIME',
+      english: 'REAL REWARDS · INSTANT REDEMPTION',
     },
-    title: {
-      bisaya: 'I-Redeem ug GCash Vouchers, Load & Merch',
-      english: 'Redeem Coins for Load, GCash Vouchers & Gear',
+    headline: {
+      bisaya: 'I-Baylo ug GCash Voucher & Load!',
+      english: 'Claim GCash Vouchers & Mobile Load!',
     },
-    subtitle: {
-      bisaya: 'Tumblers, hoodies, café boxes, mobile load, ug Admin-verified Cash-In safety.',
-      english: 'Prepaid load, tumblers, hoodies, cafe treats, and Admin-verified Cash-In safety.',
+    toastTitle: {
+      bisaya: 'GCash Voucher + VIP Pass Claimed',
+      english: '₱100 GCash Voucher Claimed!',
     },
-    bullets: {
-      bisaya: ['Agent On Duty Assistance', 'Official Admin Receiving Account Only'],
-      english: ['Agent On Duty Assistance', 'Official Admin Receiving Account Only'],
+    toastSubtitle: {
+      bisaya: 'Diretso sa Achievement Table',
+      english: 'Delivered Straight to Your Account',
     },
-    cta: {
-      bisaya: 'MAG-SIGN UP NA UG MAG-EARN KARON',
-      english: 'CREATE YOUR ACCOUNT & START EARNING',
+    accent: '#10B981',
+    panDir: -1,
+    zoomFrom: 1.0,
+    zoomTo: 1.08,
+  },
+  {
+    id: 'cut_store',
+    imgKey: 'store',
+    tag: {
+      bisaya: 'CHOY STORE · COINS TO REAL MERCH',
+      english: 'CHOY STORE · COINS TO EVERYDAY GEAR',
     },
-    image: promoStoreImg,
+    headline: {
+      bisaya: 'Tumblers, Hoodies, Cafe & Load',
+      english: 'Tumblers, Hoodies, Cafe & Load',
+    },
+    toastTitle: {
+      bisaya: 'CHOY STORE Now Open',
+      english: 'Redeem Inside CHOY STORE',
+    },
+    toastSubtitle: {
+      bisaya: 'Live Order Status & Claim Codes',
+      english: 'Live Tracking & Instant Codes',
+    },
     accent: '#0D4F2B',
+    panDir: 1,
+    zoomFrom: 1.07,
+    zoomTo: 1.0,
+  },
+  {
+    id: 'cut_cta',
+    imgKey: 'presenter',
+    tag: {
+      bisaya: 'APIL NA KARON · LIBRE REGISTRATION',
+      english: 'JOIN FREE TODAY · MOBILE & WEB',
+    },
+    headline: {
+      bisaya: 'Sugdi Imong Choy Chat Karon!',
+      english: 'Start Earning on Choy Chat Today!',
+    },
+    toastTitle: {
+      bisaya: 'Official Invite Ready',
+      english: 'Official Invite Link Active',
+    },
+    toastSubtitle: {
+      bisaya: 'I-tap ang link ug gamita ang code',
+      english: 'Tap the link & enter code below',
+    },
+    accent: '#EA580C',
+    panDir: 1,
+    zoomFrom: 1.03,
+    zoomTo: 1.09,
+    isEndCard: true,
+  },
+];
+
+function getCutsForMode(clipMode: ClipMode): CommercialCut[] {
+  if (clipMode === 0) {
+    return [ALL_REEL_CUTS[0], ALL_REEL_CUTS[1], ALL_REEL_CUTS[5]];
+  }
+  if (clipMode === 1) {
+    return [ALL_REEL_CUTS[2], ALL_REEL_CUTS[3], ALL_REEL_CUTS[5]];
+  }
+  if (clipMode === 2) {
+    return [ALL_REEL_CUTS[4], ALL_REEL_CUTS[3], ALL_REEL_CUTS[5]];
+  }
+  return ALL_REEL_CUTS;
+}
+
+const SCENE_TABS: Array<{ id: 0 | 1 | 2; step: string; title: Record<PromoLanguage, string> }> = [
+  {
+    id: 0,
+    step: '01',
+    title: {
+      bisaya: 'All-in-One App Commercial',
+      english: 'All-in-One App Commercial',
+    },
+  },
+  {
+    id: 1,
+    step: '02',
+    title: {
+      bisaya: 'Invite 5 & VIP Crown Spot',
+      english: 'Invite 5 & VIP Crown Spot',
+    },
+  },
+  {
+    id: 2,
+    step: '03',
+    title: {
+      bisaya: 'CHOY STORE Redeem Spot',
+      english: 'CHOY STORE Redeem Spot',
+    },
   },
 ];
 
@@ -146,31 +266,47 @@ function buildVideoVoiceScript(
   clipMode: ClipMode = 'all'
 ): string {
   const codeLine = referralCode
-    ? ` Use code ${referralCode} when you register today!`
+    ? lang === 'bisaya'
+      ? ` Gamita ang code ${referralCode} pag-register karon!`
+      : ` Use referral code ${referralCode} when you join free today!`
+    : lang === 'bisaya'
+    ? ' Pag-register ug libre karon dayon!'
     : ' Create your free account today!';
 
   if (clipMode === 0) {
     return lang === 'english'
-      ? `Meet Choy Chat — one fast app for private chat, HD video calls, neighborhood food delivery, and real Choy Store rewards.${codeLine}`
-      : `Apil na sa Choy Chat! Usa ka app lang para sa libre chat, HD video call, local food delivery, ug CHOY STORE rewards.${codeLine}`;
+      ? `Stop switching between five apps! Meet Choy Chat — private messaging, crystal-clear HD video calls, fresh local food delivery, and real CHOY STORE rewards in one fast app.${codeLine}`
+      : `Hunong na ug balhin-balhin ug app! Ani-a ang Choy Chat — libre nga private chat, HD video call, local food delivery, ug tinuod nga CHOY STORE rewards sa usa ka app.${codeLine}`;
   }
 
   if (clipMode === 1) {
     return lang === 'english'
-      ? `Invite five friends to Choy Chat and automatically unlock 120 Choy Coins plus free one-month Starter and Enterprise VIP Crowns in your Achievement Table!${codeLine}`
-      : `Pag-invite ug lima ka friends sa Choy Chat para maka-kuha ug 120 Choy Coins plus libre nga 1-Month Starter ug Enterprise VIP Crowns sa imong Achievement Table!${codeLine}`;
+      ? `Want instant Choy Coins and VIP Crowns? Invite five friends to Choy Chat and automatically unlock 120 Choy Coins plus two free monthly VIP Crown coupons inside your Achievement Table.${codeLine}`
+      : `Gusto ka ug libre coins ug VIP Crowns? Pag-invite ug lima ka friends sa Choy Chat para automatic makuha ang 120 Choy Coins plus duha ka libre nga monthly VIP Crowns sa Achievement Table.${codeLine}`;
   }
 
   if (clipMode === 2) {
     return lang === 'english'
-      ? `Turn your Choy Coins into real rewards at CHOY STORE — redeem GCash vouchers, mobile load, insulated tumblers, hoodies, and cafe treats anytime!${codeLine}`
-      : `I-baylo imong Choy Coins sa CHOY STORE ug tinuod nga rewards sama sa GCash vouchers, mobile load, tumblers, hoodies, ug cafe boxes!${codeLine}`;
+      ? `Turn your everyday chats into real prizes at CHOY STORE! Redeem GCash vouchers, prepaid mobile load, insulated tumblers, hoodies, and artisan cafe treats anytime.${codeLine}`
+      : `I-baylo imong natigom nga Choy Coins sa CHOY STORE! Kuha ug GCash vouchers, mobile load, insulated tumblers, hoodies, ug cafe boxes nga pwede ma-track anytime.${codeLine}`;
   }
 
   if (lang === 'english') {
-    return `Welcome to Choy Chat! Private messaging, HD video calls, fresh local food delivery, and real rewards in one fast app. Invite five friends and automatically unlock 120 Choy Coins plus two free monthly VIP Crowns in your Achievement Table. Redeem coins anytime at CHOY STORE for mobile load, GCash vouchers, and exclusive gear.${codeLine}`;
+    return `Stop switching apps! Welcome to Choy Chat — private chat, HD video calls, and fresh local food delivery in one place. Invite just five friends to unlock 120 Choy Coins plus two free monthly VIP Crowns automatically, then redeem GCash vouchers, mobile load, and exclusive gear inside CHOY STORE.${codeLine}`;
   }
-  return `Apil na sa Choy Chat! Usa ka app para sa libre chat, video call, pagkaon, ug rewards. Pag-invite ug lima ka friends para maka-kuha ug 120 Choy Coins plus duha ka libre nga monthly VIP Crowns sa Achievement Table, ug i-redeem sa CHOY STORE ug load, GCash voucher, ug merch.${codeLine}`;
+  return `Hunong na ug balhin-balhin ug app! Ani-a ang Choy Chat — libre nga chat, HD video call, ug local food delivery sa usa ka app. Pag-invite lang ug lima ka friends para automatic makuha ang 120 Choy Coins plus duha ka libre nga monthly VIP Crowns, ug i-redeem sa CHOY STORE ug GCash voucher, load, ug merch.${codeLine}`;
+}
+
+function buildCaptionChunks(scriptText: string): string[] {
+  const words = scriptText.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const chunks: string[] = [];
+  let idx = 0;
+  while (idx < words.length) {
+    const slice = words.slice(idx, idx + 5);
+    chunks.push(slice.join(' '));
+    idx += 5;
+  }
+  return chunks.length > 0 ? chunks : ['CHOY CHAT · JOIN FREE TODAY'];
 }
 
 function wrapLines(
@@ -194,6 +330,29 @@ function wrapLines(
   }
   if (line && lines.length < maxLines) lines.push(line);
   return lines;
+}
+
+function drawRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+function easeOutCubic(x: number): number {
+  const t = Math.min(1, Math.max(0, x));
+  return 1 - Math.pow(1 - t, 3);
 }
 
 function loadImgElement(src: string): Promise<HTMLImageElement | null> {
@@ -224,125 +383,367 @@ function getSupportedRecorderMime(): { mimeType: string; ext: 'mp4' | 'webm' } {
   return { mimeType: '', ext: 'webm' };
 }
 
-function drawVideoFrame(
+function drawCoverImageWithCamera(
   ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
   width: number,
   height: number,
-  images: Array<HTMLImageElement | null>,
-  sceneIdx: number,
-  sceneProgress: number,
-  lang: PromoLanguage,
-  referralCode: string,
-  inviteUrl: string,
-  isPortrait: boolean
+  zoom: number,
+  panOffsetPxX: number,
+  panOffsetPxY: number,
+  alpha = 1
 ) {
-  const scene = SCENES[sceneIdx];
-  const img = images[sceneIdx];
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const baseScale = Math.max(width / img.width, height / img.height);
+  const drawW = img.width * baseScale * zoom;
+  const drawH = img.height * baseScale * zoom;
+  const dx = (width - drawW) / 2 + panOffsetPxX;
+  const dy = (height - drawH) / 2 + panOffsetPxY;
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+  ctx.restore();
+}
 
-  ctx.fillStyle = '#060C1F';
+function drawCommercialFrame(params: {
+  ctx: CanvasRenderingContext2D;
+  width: number;
+  height: number;
+  imageMap: Partial<Record<CommercialCut['imgKey'], HTMLImageElement | null>>;
+  cuts: CommercialCut[];
+  elapsedMs: number;
+  totalMs: number;
+  lang: PromoLanguage;
+  referralCode: string;
+  inviteUrl: string;
+  captionChunks: string[];
+  bpm: number;
+  isPlayingAudio: boolean;
+}) {
+  const {
+    ctx,
+    width,
+    height,
+    imageMap,
+    cuts,
+    elapsedMs,
+    totalMs,
+    lang,
+    referralCode,
+    inviteUrl,
+    captionChunks,
+    bpm,
+    isPlayingAudio,
+  } = params;
+
+  const isPortrait = height > width;
+  const overallProgress = Math.min(1, Math.max(0, elapsedMs / Math.max(1, totalMs)));
+  const cutCount = cuts.length;
+  const rawCutFloat = overallProgress * cutCount;
+  const cutIdx = Math.min(cutCount - 1, Math.floor(rawCutFloat));
+  const cutLocal = Math.min(1, Math.max(0, rawCutFloat - cutIdx));
+
+  const cut = cuts[cutIdx];
+  const prevCut = cutIdx > 0 ? cuts[cutIdx - 1] : null;
+  const currentImg = imageMap[cut.imgKey] || null;
+  const prevImg = prevCut ? imageMap[prevCut.imgKey] || null : null;
+
+  // Deep obsidian background
+  ctx.fillStyle = '#050A18';
   ctx.fillRect(0, 0, width, height);
 
-  if (img) {
-    const zoom = 1 + sceneProgress * 0.08;
-    const baseScale = Math.max(width / img.width, height / img.height);
-    const drawW = img.width * baseScale * zoom;
-    const drawH = img.height * baseScale * zoom;
-    const dx = (width - drawW) / 2;
-    const dy = (height - drawH) / 2 - (isPortrait ? height * 0.08 : 0);
-    ctx.drawImage(img, dx, dy, drawW, drawH);
+  // Subtle handheld cinema gimbal motion
+  const tSec = elapsedMs / 1000;
+  const zoom = cut.zoomFrom + (cut.zoomTo - cut.zoomFrom) * cutLocal;
+  const panX = (cutLocal - 0.5) * 28 * cut.panDir + Math.sin(tSec * 1.4) * 5;
+  const panY = Math.cos(tSec * 1.1) * 6 - (isPortrait ? height * 0.03 : 0);
+
+  // Smooth cross-dissolve transition in first 16% of each cut
+  const dissolveRatio = cutIdx > 0 && cutLocal < 0.16 ? cutLocal / 0.16 : 1;
+
+  if (prevImg && dissolveRatio < 1) {
+    const prevZoom = prevCut ? prevCut.zoomTo : 1.05;
+    drawCoverImageWithCamera(ctx, prevImg, width, height, prevZoom, 0, panY, 1);
+  }
+  if (currentImg) {
+    drawCoverImageWithCamera(ctx, currentImg, width, height, zoom, panX, panY, dissolveRatio);
   }
 
+  // Darken slightly more on end-card so CTA card pops cleanly like a TV spot end slate
+  if (cut.isEndCard) {
+    ctx.fillStyle = `rgba(5, 10, 24, ${0.42 + easeOutCubic(cutLocal * 2) * 0.28})`;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // Warm commercial film gradient scrim (top readability + bottom caption studio contrast)
   const scrim = ctx.createLinearGradient(0, 0, 0, height);
-  scrim.addColorStop(0, 'rgba(6, 12, 31, 0.72)');
-  scrim.addColorStop(0.38, 'rgba(6, 12, 31, 0.35)');
-  scrim.addColorStop(0.7, 'rgba(6, 12, 31, 0.88)');
-  scrim.addColorStop(1, '#060C1F');
+  scrim.addColorStop(0, 'rgba(5, 10, 24, 0.72)');
+  scrim.addColorStop(0.24, 'rgba(5, 10, 24, 0.14)');
+  scrim.addColorStop(0.56, 'rgba(5, 10, 24, 0.25)');
+  scrim.addColorStop(0.78, 'rgba(5, 10, 24, 0.86)');
+  scrim.addColorStop(1, 'rgba(5, 10, 24, 0.96)');
   ctx.fillStyle = scrim;
   ctx.fillRect(0, 0, width, height);
 
-  const padX = isPortrait ? 52 : 68;
+  // Subtle warm specular sheen across cut transition
+  if (cutLocal < 0.22) {
+    const flashAlpha = (1 - cutLocal / 0.22) * 0.18;
+    const sheen = ctx.createLinearGradient(0, 0, width, height);
+    sheen.addColorStop(0, `rgba(253, 224, 71, ${flashAlpha})`);
+    sheen.addColorStop(0.5, `rgba(255, 255, 255, ${flashAlpha * 0.6})`);
+    sheen.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = sheen;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  const padX = isPortrait ? 42 : 58;
   const contentW = width - padX * 2;
 
-  const barY = isPortrait ? 38 : 30;
-  const gap = 10;
-  const barW = (contentW - gap * (SCENES.length - 1)) / SCENES.length;
-  for (let i = 0; i < SCENES.length; i++) {
-    const x = padX + i * (barW + gap);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
-    ctx.fillRect(x, barY, barW, 5);
-    const fillRatio = i < sceneIdx ? 1 : i === sceneIdx ? Math.min(1, Math.max(0, sceneProgress)) : 0;
-    if (fillRatio > 0) {
+  // Broadcast story progress bars across top
+  const barY = isPortrait ? 28 : 24;
+  const barGap = 8;
+  const barW = (contentW - barGap * (cutCount - 1)) / cutCount;
+  for (let i = 0; i < cutCount; i++) {
+    const bx = padX + i * (barW + barGap);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+    drawRoundedRectPath(ctx, bx, barY, barW, 4.5, 2);
+    ctx.fill();
+    const fill = i < cutIdx ? 1 : i === cutIdx ? cutLocal : 0;
+    if (fill > 0) {
       ctx.fillStyle = '#F59E0B';
-      ctx.fillRect(x, barY, barW * fillRatio, 5);
+      drawRoundedRectPath(ctx, bx, barY, Math.max(4, barW * fill), 4.5, 2);
+      ctx.fill();
     }
   }
 
-  const headerY = barY + 42;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 ${isPortrait ? 26 : 24}px "Plus Jakarta Sans", system-ui, sans-serif`;
-  ctx.textAlign = 'left';
-  ctx.fillText('CHOY CHAT', padX, headerY);
+  // Top Broadcast HUD: Brand Mark + Live Equalizer Bars + Timecode
+  const hudY = barY + 26;
+  ctx.fillStyle = 'rgba(13, 79, 43, 0.92)';
+  drawRoundedRectPath(ctx, padX, hudY, 162, 34, 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
 
-  ctx.fillStyle = '#CBD5E1';
-  ctx.font = `600 ${isPortrait ? 20 : 18}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 17px "Plus Jakarta Sans", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('CHOY CHAT', padX + 16, hudY + 23);
+
+  // Beat-synced audio equalizer bars (top right)
+  const eqWidth = 76;
+  const eqX = width - padX - eqWidth;
+  const beatHz = Math.max(1.5, bpm / 60);
+  const barCount = 5;
+  for (let b = 0; b < barCount; b++) {
+    const phase = tSec * beatHz * Math.PI * 2 + b * 0.9;
+    const amp = isPlayingAudio ? 0.3 + 0.7 * Math.abs(Math.sin(phase)) : 0.35 + (b % 2) * 0.25;
+    const bh = 8 + amp * 16;
+    const bx = eqX + b * 7;
+    const by = hudY + 26 - bh;
+    ctx.fillStyle = '#FCD34D';
+    drawRoundedRectPath(ctx, bx, by, 4, bh, 2);
+    ctx.fill();
+  }
+
+  const curSecStr = String(Math.floor(tSec)).padStart(2, '0');
+  const totSecStr = String(Math.ceil(totalMs / 1000)).padStart(2, '0');
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+  ctx.font = '600 15px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(`SCENE ${scene.step} / 03`, width - padX, headerY);
+  ctx.fillText(`0:${curSecStr}/0:${totSecStr}`, width - padX, hudY + 23);
   ctx.textAlign = 'left';
 
-  const textAlpha = Math.min(1, sceneProgress * 4.5);
+  // Floating Animated In-App Notification Toast Card (slides in smoothly from right/top)
+  const toastEnter = easeOutCubic(Math.min(1, cutLocal / 0.28));
+  const toastExit = cutLocal > 0.86 ? 1 - (cutLocal - 0.86) / 0.14 : 1;
+  const toastAlpha = Math.max(0, Math.min(1, toastEnter * toastExit));
+
+  if (toastAlpha > 0.02 && !cut.isEndCard) {
+    ctx.save();
+    ctx.globalAlpha = toastAlpha;
+    const cardW = isPortrait ? Math.min(contentW, 430) : 410;
+    const cardH = 74;
+    const slideOffset = (1 - toastEnter) * 44;
+    const cardX = isPortrait ? width - padX - cardW + slideOffset : width - padX - cardW + slideOffset;
+    const cardY = hudY + 54;
+
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.42)';
+    ctx.shadowBlur = 22;
+    ctx.shadowOffsetY = 8;
+    ctx.fillStyle = 'rgba(11, 18, 36, 0.9)';
+    drawRoundedRectPath(ctx, cardX, cardY, cardW, cardH, 16);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.strokeStyle = cut.accent;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // Accent icon badge inside floating notification
+    ctx.fillStyle = cut.accent;
+    drawRoundedRectPath(ctx, cardX + 14, cardY + 15, 44, 44, 12);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 20px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('✓', cardX + 36, cardY + 44);
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '700 18px "Plus Jakarta Sans", system-ui, sans-serif';
+    ctx.fillText(cut.toastTitle[lang], cardX + 70, cardY + 34);
+
+    ctx.fillStyle = '#CBD5E1';
+    ctx.font = '500 14px "DM Sans", system-ui, sans-serif';
+    ctx.fillText(cut.toastSubtitle[lang], cardX + 70, cardY + 56);
+    ctx.restore();
+  }
+
+  // Animated Coin Ladder Counter Pill on Rewards cut
+  if (cut.id === 'cut_invite') {
+    const coinAnim = Math.min(120, Math.round(easeOutCubic(Math.min(1, cutLocal / 0.65)) * 120));
+    const badgeW = isPortrait ? 260 : 250;
+    const badgeH = 54;
+    const badgeX = padX;
+    const badgeY = hudY + 142;
+    ctx.save();
+    ctx.fillStyle = 'rgba(217, 119, 6, 0.95)';
+    drawRoundedRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 14);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 22px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText(`+${coinAnim} COINS + 2 CROWNS`, badgeX + 16, badgeY + 35);
+    ctx.restore();
+  }
+
+  // Bottom Commercial Editorial Lower-Third + Kinetic Caption + End-Card CTA
+  const enterShift = (1 - easeOutCubic(Math.min(1, cutLocal / 0.25))) * 22;
+
+  if (cut.isEndCard) {
+    // Full Commercial End-Card
+    const cardH = isPortrait ? 310 : 240;
+    const cardY = height - cardH - (isPortrait ? 52 : 34) + enterShift;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = 32;
+    ctx.fillStyle = 'rgba(9, 15, 32, 0.94)';
+    drawRoundedRectPath(ctx, padX, cardY, contentW, cardH, 22);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.strokeStyle = '#F59E0B';
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FCD34D';
+    ctx.font = `700 ${isPortrait ? 18 : 16}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    ctx.fillText(cut.tag[lang], padX + 28, cardY + 42);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 ${isPortrait ? 40 : 34}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    const endLines = wrapLines(ctx, cut.headline[lang], contentW - 56, 2);
+    let ey = cardY + (isPortrait ? 92 : 82);
+    for (const line of endLines) {
+      ctx.fillText(line, padX + 28, ey);
+      ey += isPortrait ? 46 : 40;
+    }
+
+    // Stamped Code Pill Bar
+    const codeBoxY = cardY + cardH - (isPortrait ? 114 : 92);
+    ctx.fillStyle = '#EA580C';
+    drawRoundedRectPath(ctx, padX + 28, codeBoxY, contentW - 56, isPortrait ? 60 : 50, 14);
+    ctx.fill();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 ${isPortrait ? 24 : 21}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      referralCode ? `USE CODE: ${referralCode}` : 'SIGN UP FREE · CHOY CHAT',
+      width / 2,
+      codeBoxY + (isPortrait ? 38 : 32)
+    );
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = `500 ${isPortrait ? 16 : 14}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.fillText(
+      inviteUrl.replace(/^https?:\/\//i, '').slice(0, 56),
+      padX + 28,
+      cardY + cardH - 18
+    );
+    ctx.restore();
+    return;
+  }
+
+  // Synchronized Kinetic Voiceover Caption Pill (Karaoke style)
+  const chunkIdx = Math.min(
+    captionChunks.length - 1,
+    Math.floor(overallProgress * captionChunks.length)
+  );
+  const activeCaption = captionChunks[chunkIdx] || '';
+
+  const ctaBarH = isPortrait ? 78 : 66;
+  const ctaBarY = height - ctaBarH - (isPortrait ? 28 : 22);
+
+  // Caption Box above lower third
   ctx.save();
-  ctx.globalAlpha = textAlpha;
+  const capY = ctaBarY - (isPortrait ? 162 : 128) + enterShift;
 
-  const baseBottomY = isPortrait ? height - 195 : height - 145;
-
+  // Lower-third kicker + crisp headline
   ctx.fillStyle = '#FCD34D';
-  ctx.font = `700 ${isPortrait ? 21 : 19}px "Plus Jakarta Sans", system-ui, sans-serif`;
-  ctx.fillText(scene.kicker[lang], padX, baseBottomY - (isPortrait ? 260 : 190));
+  ctx.font = `700 ${isPortrait ? 18 : 16}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  ctx.fillText(cut.tag[lang], padX, capY - (isPortrait ? 64 : 52));
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 ${isPortrait ? 46 : 42}px "Plus Jakarta Sans", system-ui, sans-serif`;
-  const hLines = wrapLines(ctx, scene.title[lang], contentW, 2);
-  let yCursor = baseBottomY - (isPortrait ? 204 : 140);
+  ctx.font = `800 ${isPortrait ? 36 : 32}px "Plus Jakarta Sans", system-ui, sans-serif`;
+  const hLines = wrapLines(ctx, cut.headline[lang], contentW, 2);
+  let hy = capY - (isPortrait ? 22 : 18);
   for (const l of hLines) {
-    ctx.fillText(l, padX, yCursor);
-    yCursor += isPortrait ? 56 : 50;
+    ctx.fillText(l, padX, hy);
+    hy += isPortrait ? 42 : 36;
   }
 
-  ctx.fillStyle = '#E2E8F0';
-  ctx.font = `400 ${isPortrait ? 24 : 21}px "DM Sans", system-ui, sans-serif`;
-  const sLines = wrapLines(ctx, scene.subtitle[lang], contentW, 2);
-  yCursor += 6;
-  for (const l of sLines) {
-    ctx.fillText(l, padX, yCursor);
-    yCursor += isPortrait ? 34 : 30;
+  // Kinetic Spoken Subtitle Pill
+  if (activeCaption) {
+    const subY = ctaBarY - (isPortrait ? 68 : 54);
+    ctx.font = `800 ${isPortrait ? 22 : 19}px "Plus Jakarta Sans", system-ui, sans-serif`;
+    const measuredW = Math.min(contentW, ctx.measureText(activeCaption).width + 36);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+    drawRoundedRectPath(ctx, padX, subY, measuredW, isPortrait ? 46 : 40, 10);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(252, 211, 77, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FCD34D';
+    ctx.fillText(activeCaption, padX + 18, subY + (isPortrait ? 30 : 26));
   }
+  ctx.restore();
 
-  const cardY = height - (isPortrait ? 164 : 124);
-  const cardH = isPortrait ? 124 : 94;
-  ctx.fillStyle = 'rgba(15, 27, 54, 0.94)';
-  ctx.fillRect(padX, cardY, contentW, cardH);
-  ctx.strokeStyle = scene.accent;
-  ctx.lineWidth = 2.5;
-  ctx.strokeRect(padX, cardY, contentW, cardH);
-
-  ctx.fillStyle = '#F59E0B';
-  ctx.font = `700 ${isPortrait ? 19 : 17}px "Plus Jakarta Sans", system-ui, sans-serif`;
-  ctx.fillText(scene.cta[lang], padX + 24, cardY + (isPortrait ? 36 : 30));
+  // Persistent Bottom CTA Strip
+  ctx.fillStyle = 'rgba(12, 20, 42, 0.92)';
+  drawRoundedRectPath(ctx, padX, ctaBarY, contentW, ctaBarH, 14);
+  ctx.fill();
+  ctx.strokeStyle = cut.accent;
+  ctx.lineWidth = 2;
+  ctx.stroke();
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = `800 ${isPortrait ? 28 : 25}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.font = `800 ${isPortrait ? 21 : 19}px ui-monospace, SFMono-Regular, Menlo, monospace`;
   ctx.fillText(
-    referralCode ? `REFERRAL CODE: ${referralCode}` : 'CHOY CHAT · SIGN UP FREE',
-    padX + 24,
-    cardY + (isPortrait ? 76 : 62)
+    referralCode ? `CODE: ${referralCode}` : 'CHOY CHAT · SIGN UP FREE',
+    padX + 20,
+    ctaBarY + (isPortrait ? 33 : 29)
   );
 
   ctx.fillStyle = '#94A3B8';
-  ctx.font = `500 ${isPortrait ? 18 : 16}px ui-monospace, SFMono-Regular, Menlo, monospace`;
-  const shortUrl = inviteUrl.replace(/^https?:\/\//i, '').slice(0, 56);
-  ctx.fillText(shortUrl, padX + 24, cardY + (isPortrait ? 106 : 82));
-
-  ctx.restore();
+  ctx.font = `500 ${isPortrait ? 15 : 14}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.fillText(
+    inviteUrl.replace(/^https?:\/\//i, '').slice(0, 52),
+    padX + 20,
+    ctaBarY + (isPortrait ? 58 : 50)
+  );
 }
 
 export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = ({
@@ -360,8 +761,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPreparingAudio, setIsPreparingAudio] = useState(false);
-  const [currentSceneIdx, setCurrentSceneIdx] = useState(0);
-  const [progress, setProgress] = useState(0);
+  const [elapsedMs, setElapsedMs] = useState(0);
   const [muted, setMuted] = useState(false);
 
   const [exportingAction, setExportingAction] = useState<'download' | 'share' | null>(null);
@@ -369,13 +769,45 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   const [feedback, setFeedback] = useState<string | null>(null);
   const [copiedCaption, setCopiedCaption] = useState(false);
 
+  const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const loadedImagesRef = useRef<Partial<Record<CommercialCut['imgKey'], HTMLImageElement | null>>>({});
+  const [imagesReadyCount, setImagesReadyCount] = useState(0);
+
   const lastVideoBlobRef = useRef<{ key: string; blob: Blob; ext: 'mp4' | 'webm' } | null>(null);
   const liveAudioCtxRef = useRef<AudioContext | null>(null);
   const liveVoiceSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const liveMusicGainRef = useRef<GainNode | null>(null);
+  const liveDurationMsRef = useRef(16000);
+  const playStartPerfRef = useRef(0);
+  const elapsedBeforePauseRef = useRef(0);
 
   const effectiveCode = referralCode.trim().toUpperCase();
-  const sceneDurationMs = clipMode === 'all' ? 3600 : 6000;
+  const cuts = useMemo(() => getCutsForMode(clipMode), [clipMode]);
+  const defaultDurationMs = clipMode === 'all' ? 16500 : 9500;
+  const bpm = musicStyle === 'warm_cafe' ? 98 : musicStyle === 'hype_beat' ? 124 : 116;
+  const voiceScript = useMemo(
+    () => buildVideoVoiceScript(lang, effectiveCode, clipMode),
+    [lang, effectiveCode, clipMode]
+  );
+  const captionChunks = useMemo(() => buildCaptionChunks(voiceScript), [voiceScript]);
+
+  // Preload all commercial scene photographs into memory once
+  useEffect(() => {
+    let active = true;
+    const keys = Object.keys(IMAGE_SOURCES) as Array<CommercialCut['imgKey']>;
+    Promise.all(
+      keys.map(async (k) => {
+        const img = await loadImgElement(IMAGE_SOURCES[k]);
+        loadedImagesRef.current[k] = img;
+        return Boolean(img);
+      })
+    ).then((results) => {
+      if (active) setImagesReadyCount(results.filter(Boolean).length);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const stopLiveAudio = useCallback(() => {
     stopBrowserSpeech();
@@ -409,14 +841,14 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     };
   }, [stopLiveAudio]);
 
-  // Stop live playback cleanly when audio/language settings change
+  // Reset playback cleanly when audio/language/clip settings change
   useEffect(() => {
-    if (isPlaying) {
-      stopLiveAudio();
-      setIsPlaying(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [musicStyle, voiceEnabled, voiceName, lang, clipMode]);
+    stopLiveAudio();
+    setIsPlaying(false);
+    elapsedBeforePauseRef.current = 0;
+    liveDurationMsRef.current = defaultDurationMs;
+    setElapsedMs(0);
+  }, [musicStyle, voiceEnabled, voiceName, lang, clipMode, defaultDurationMs, stopLiveAudio]);
 
   useEffect(() => {
     if (!externalPreset) return;
@@ -426,36 +858,84 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     setVoiceEnabled(true);
     setVoiceName(externalPreset.voiceName);
     setMusicStyle(externalPreset.musicStyle);
-    setCurrentSceneIdx(externalPreset.clipMode === 'all' ? 0 : externalPreset.clipMode);
-    setProgress(0);
+    elapsedBeforePauseRef.current = 0;
+    setElapsedMs(0);
     setFeedback(
       externalPreset.clipMode === 'all'
-        ? 'Loaded Full 3-Scene Reel with AI Voiceover & Background Music.'
-        : `Loaded Poster 0${externalPreset.clipMode + 1} Video with ${externalPreset.voiceName} Voiceover & Background Music.`
+        ? 'Loaded Full 6-Cut Commercial Reel with AI Voiceover & Background Music.'
+        : `Loaded Poster 0${externalPreset.clipMode + 1} Commercial Spot with ${externalPreset.voiceName} Voiceover & Background Music.`
     );
   }, [externalPreset, stopLiveAudio]);
 
+  // Draw current commercial frame onto the visible <canvas> whenever paused or scrubbing
+  const renderStageAt = useCallback(
+    (ms: number, playingAudio: boolean) => {
+      const canvas = stageCanvasRef.current;
+      if (!canvas) return;
+      const w = format === '9:16' ? 720 : 1280;
+      const h = format === '9:16' ? 1280 : 720;
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      drawCommercialFrame({
+        ctx,
+        width: w,
+        height: h,
+        imageMap: loadedImagesRef.current,
+        cuts,
+        elapsedMs: ms,
+        totalMs: liveDurationMsRef.current,
+        lang,
+        referralCode: effectiveCode,
+        inviteUrl,
+        captionChunks,
+        bpm,
+        isPlayingAudio: playingAudio,
+      });
+    },
+    [format, cuts, lang, effectiveCode, inviteUrl, captionChunks, bpm]
+  );
+
+  useEffect(() => {
+    if (!isPlaying) {
+      renderStageAt(elapsedMs, false);
+    }
+  }, [isPlaying, elapsedMs, imagesReadyCount, renderStageAt]);
+
+  // Smooth 60fps animation loop during live commercial playback
   useEffect(() => {
     if (!isPlaying) return;
-    const intervalMs = 50;
-    const stepPct = (intervalMs / sceneDurationMs) * 100;
+    let rafId = 0;
+    playStartPerfRef.current = performance.now() - elapsedBeforePauseRef.current;
 
-    const timer = window.setInterval(() => {
-      setProgress((prev) => {
-        if (prev + stepPct >= 100) {
-          if (clipMode === 'all') {
-            setCurrentSceneIdx((idx) => (idx + 1) % SCENES.length);
-          } else {
-            setCurrentSceneIdx(clipMode);
-          }
-          return 0;
-        }
-        return prev + stepPct;
-      });
-    }, intervalMs);
+    const frame = () => {
+      const total = Math.max(4000, liveDurationMsRef.current);
+      const rawElapsed = performance.now() - playStartPerfRef.current;
 
-    return () => window.clearInterval(timer);
-  }, [isPlaying, clipMode, sceneDurationMs]);
+      if (rawElapsed >= total) {
+        stopLiveAudio();
+        setIsPlaying(false);
+        elapsedBeforePauseRef.current = 0;
+        setElapsedMs(0);
+        renderStageAt(total - 1, false);
+        return;
+      }
+
+      elapsedBeforePauseRef.current = rawElapsed;
+      setElapsedMs(rawElapsed);
+      renderStageAt(rawElapsed, !muted);
+      rafId = window.requestAnimationFrame(frame);
+    };
+
+    rafId = window.requestAnimationFrame(frame);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying, muted, renderStageAt, stopLiveAudio]);
 
   const handleTogglePlay = async () => {
     if (isPlaying) {
@@ -467,6 +947,9 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     setFeedback(null);
 
     if (muted) {
+      liveDurationMsRef.current = defaultDurationMs;
+      elapsedBeforePauseRef.current = 0;
+      setElapsedMs(0);
       setIsPlaying(true);
       return;
     }
@@ -486,11 +969,10 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       let usedBrowserVoiceFallback = false;
 
       if (voiceEnabled) {
-        const script = buildVideoVoiceScript(lang, effectiveCode, clipMode);
         const { wavBuffer } = await fetchPromoVoiceoverWav({
-          text: script,
+          text: voiceScript,
           voiceName,
-          style: 'Upbeat, bright commercial voiceover narrator',
+          style: 'upbeat, energetic commercial presenter',
           authToken,
         });
         if (wavBuffer && ctx) {
@@ -500,15 +982,21 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         }
       }
 
+      const targetDurationMs = Math.max(
+        defaultDurationMs,
+        decodedVoice ? Math.ceil(decodedVoice.duration * 1000) + 1200 : defaultDurationMs
+      );
+      liveDurationMsRef.current = targetDurationMs;
+      const targetSec = targetDurationMs / 1000;
+
       if (ctx && musicStyle !== 'none') {
-        const loopSec = Math.max(18, decodedVoice ? decodedVoice.duration + 2 : 18);
         liveMusicGainRef.current = schedulePromoMusicTrack(
           ctx,
           ctx.destination,
           ctx.currentTime + 0.05,
-          loopSec,
+          targetSec,
           musicStyle,
-          voiceEnabled ? 0.19 : 0.32
+          voiceEnabled ? 0.14 : 0.3
         );
       }
 
@@ -516,17 +1004,21 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         const vSrc = ctx.createBufferSource();
         vSrc.buffer = decodedVoice;
         const vGain = ctx.createGain();
-        vGain.gain.value = 1.0;
+        vGain.gain.setValueAtTime(1.2, ctx.currentTime + 0.1);
         vSrc.connect(vGain);
         vGain.connect(ctx.destination);
-        vSrc.start(ctx.currentTime + 0.12);
+        vSrc.start(ctx.currentTime + 0.1);
         liveVoiceSourceRef.current = vSrc;
       } else if (usedBrowserVoiceFallback) {
-        speakBrowserAdFallback(buildVideoVoiceScript(lang, effectiveCode, clipMode));
+        speakBrowserAdFallback(voiceScript);
       }
 
+      elapsedBeforePauseRef.current = 0;
+      setElapsedMs(0);
       setIsPlaying(true);
     } catch {
+      liveDurationMsRef.current = defaultDurationMs;
+      elapsedBeforePauseRef.current = 0;
       setIsPlaying(true);
     } finally {
       setIsPreparingAudio(false);
@@ -539,7 +1031,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     voiceIncluded: boolean;
     voiceError?: string;
   }> => {
-    const cacheKey = `${format}_${clipMode}_${lang}_${effectiveCode}_${inviteUrl}_${musicStyle}_${voiceEnabled ? voiceName : 'novoice'}`;
+    const cacheKey = `v2_${format}_${clipMode}_${lang}_${effectiveCode}_${inviteUrl}_${musicStyle}_${voiceEnabled ? voiceName : 'novoice'}`;
     if (lastVideoBlobRef.current && lastVideoBlobRef.current.key === cacheKey) {
       return {
         blob: lastVideoBlobRef.current.blob,
@@ -570,17 +1062,28 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       void exportAudioCtx.resume().catch(() => {});
     }
 
-    const [loadedImages, voiceResult] = await Promise.all([
-      Promise.all(SCENES.map((s) => loadImgElement(s.image))),
+    const keys = Object.keys(IMAGE_SOURCES) as Array<CommercialCut['imgKey']>;
+    const [imageEntries, voiceResult] = await Promise.all([
+      Promise.all(
+        keys.map(async (k) => {
+          const existing = loadedImagesRef.current[k];
+          if (existing) return [k, existing] as const;
+          return [k, await loadImgElement(IMAGE_SOURCES[k])] as const;
+        })
+      ),
       voiceEnabled && exportAudioCtx
         ? fetchPromoVoiceoverWav({
-            text: buildVideoVoiceScript(lang, effectiveCode, clipMode),
+            text: voiceScript,
             voiceName,
-            style: 'upbeat, clear commercial voiceover narrator',
+            style: 'upbeat, energetic commercial presenter',
             authToken,
           })
         : Promise.resolve({ wavBuffer: null, error: undefined }),
     ]);
+
+    const exportImageMap = Object.fromEntries(imageEntries) as Partial<
+      Record<CommercialCut['imgKey'], HTMLImageElement | null>
+    >;
 
     const { mimeType, ext } = getSupportedRecorderMime();
     let decodedVoiceBuffer: AudioBuffer | null = null;
@@ -596,13 +1099,11 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     }
 
     const videoStream = canvas.captureStream(30);
-    const minDurationMs = clipMode === 'all' ? 8400 : 5400;
     const totalMs = Math.max(
-      minDurationMs,
-      decodedVoiceBuffer ? Math.ceil(decodedVoiceBuffer.duration * 1000) + 900 : minDurationMs
+      defaultDurationMs,
+      decodedVoiceBuffer ? Math.ceil(decodedVoiceBuffer.duration * 1000) + 1200 : defaultDurationMs
     );
     const totalSec = totalMs / 1000;
-    const perSceneMs = clipMode === 'all' ? totalMs / SCENES.length : totalMs;
 
     let activeVoiceSource: AudioBufferSourceNode | null = null;
 
@@ -614,7 +1115,6 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         const dest = exportAudioCtx.createMediaStreamDestination();
         const startAt = exportAudioCtx.currentTime + 0.08;
 
-        // Keep Web Audio clock reliably ticking across Chrome/Safari during MediaRecorder capture
         const clockKeeper = exportAudioCtx.createGain();
         clockKeeper.gain.value = 0;
         const silentOsc = exportAudioCtx.createOscillator();
@@ -630,7 +1130,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
             startAt,
             totalSec,
             musicStyle,
-            decodedVoiceBuffer ? 0.13 : 0.32
+            decodedVoiceBuffer ? 0.13 : 0.3
           );
         } else if (!decodedVoiceBuffer) {
           const osc = exportAudioCtx.createOscillator();
@@ -661,7 +1161,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
 
     const chunks: BlobPart[] = [];
     const recorder = mimeType
-      ? new MediaRecorder(videoStream, { mimeType, videoBitsPerSecond: 2_800_000 })
+      ? new MediaRecorder(videoStream, { mimeType, videoBitsPerSecond: 3_200_000 })
       : new MediaRecorder(videoStream);
 
     recorder.ondataavailable = (ev) => {
@@ -683,7 +1183,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         if (out.size === 0) reject(new Error('Empty video output.'));
         else resolve(out);
       };
-      recorder.onerror = () => reject(new Error('Failed to encode promo video.'));
+      recorder.onerror = () => reject(new Error('Failed to encode commercial video.'));
     });
 
     recorder.start(120);
@@ -695,44 +1195,27 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         const pct = Math.min(100, Math.round((elapsed / totalMs) * 100));
         setExportProgress(pct);
 
-        if (elapsed >= totalMs) {
-          const finalScene = clipMode === 'all' ? SCENES.length - 1 : clipMode;
-          drawVideoFrame(
-            ctx,
-            width,
-            height,
-            loadedImages,
-            finalScene,
-            1,
-            lang,
-            effectiveCode,
-            inviteUrl,
-            isPortrait
-          );
-          resolve();
-          return;
-        }
-
-        const sIdx =
-          clipMode === 'all'
-            ? Math.min(SCENES.length - 1, Math.floor(elapsed / perSceneMs))
-            : clipMode;
-        const sProg =
-          clipMode === 'all'
-            ? (elapsed % perSceneMs) / perSceneMs
-            : Math.min(1, elapsed / totalMs);
-        drawVideoFrame(
+        const clampedElapsed = Math.min(totalMs, elapsed);
+        drawCommercialFrame({
           ctx,
           width,
           height,
-          loadedImages,
-          sIdx,
-          sProg,
+          imageMap: exportImageMap,
+          cuts,
+          elapsedMs: clampedElapsed,
+          totalMs,
           lang,
-          effectiveCode,
+          referralCode: effectiveCode,
           inviteUrl,
-          isPortrait
-        );
+          captionChunks,
+          bpm,
+          isPlayingAudio: true,
+        });
+
+        if (elapsed >= totalMs) {
+          resolve();
+          return;
+        }
         window.requestAnimationFrame(tick);
       };
       tick();
@@ -749,7 +1232,22 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       voiceIncluded: Boolean(decodedVoiceBuffer),
       voiceError,
     };
-  }, [format, clipMode, lang, effectiveCode, inviteUrl, musicStyle, voiceEnabled, voiceName, authToken]);
+  }, [
+    format,
+    clipMode,
+    lang,
+    effectiveCode,
+    inviteUrl,
+    musicStyle,
+    voiceEnabled,
+    voiceName,
+    authToken,
+    voiceScript,
+    defaultDurationMs,
+    cuts,
+    captionChunks,
+    bpm,
+  ]);
 
   const handleDownloadVideo = async () => {
     stopLiveAudio();
@@ -762,18 +1260,18 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `choychat_promo_${format === '9:16' ? 'reels' : 'landscape'}_${lang}${effectiveCode ? `_${effectiveCode}` : ''}.${ext}`;
+      a.download = `choychat_commercial_${format === '9:16' ? 'reels' : 'landscape'}_${lang}${effectiveCode ? `_${effectiveCode}` : ''}.${ext}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       if (voiceEnabled && !voiceIncluded) {
         setFeedback(
-          `Downloaded ${ext.toUpperCase()} with background music (${voiceError || 'AI voiceover unavailable'}).`
+          `Downloaded ${ext.toUpperCase()} commercial with background music (${voiceError || 'AI voiceover unavailable'}).`
         );
       } else {
         setFeedback(
-          `Video (${ext.toUpperCase()}) with ${musicStyle === 'none' ? 'no music' : 'background music'}${voiceIncluded ? ` + ${voiceName} voiceover` : ''} downloaded!`
+          `Commercial video (${ext.toUpperCase()}) with ${musicStyle === 'none' ? 'no music' : 'background music'}${voiceIncluded ? ` + ${voiceName} voiceover` : ''} downloaded!`
         );
       }
     } catch (err: unknown) {
@@ -790,11 +1288,11 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     setExportingAction('share');
     setExportProgress(0);
     setFeedback(null);
-    const caption = `${SCENES[1].title[lang]} — Join Choy Chat free: ${inviteUrl}${effectiveCode ? ` (Code: ${effectiveCode})` : ''}`;
+    const caption = `${ALL_REEL_CUTS[2].headline[lang]} — Join Choy Chat free: ${inviteUrl}${effectiveCode ? ` (Code: ${effectiveCode})` : ''}`;
     try {
       const { blob, ext, voiceIncluded, voiceError } = await renderPromoVideoFile();
       const mime = ext === 'mp4' ? 'video/mp4' : 'video/webm';
-      const fileName = `choychat_promo_${effectiveCode || 'invite'}.${ext}`;
+      const fileName = `choychat_commercial_${effectiveCode || 'invite'}.${ext}`;
       const file = new File([blob], fileName, { type: mime });
       const audioSummary = voiceIncluded
         ? 'with voiceover + background music'
@@ -802,11 +1300,11 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
 
       if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
-          title: 'Choy Chat — Chat, Food & Rewards',
+          title: 'Choy Chat — Official Commercial Ad',
           text: caption,
           files: [file],
         });
-        setFeedback(`Promo video ${audioSummary} shared successfully.`);
+        setFeedback(`Commercial video ${audioSummary} shared successfully.`);
         return;
       }
 
@@ -820,11 +1318,11 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         document.body.removeChild(a);
         URL.revokeObjectURL(url);
         await navigator.share({
-          title: 'Choy Chat — Chat, Food & Rewards',
+          title: 'Choy Chat — Official Commercial Ad',
           text: caption,
           url: inviteUrl,
         });
-        setFeedback(`Video ${audioSummary} downloaded & share sheet opened.`);
+        setFeedback(`Commercial video ${audioSummary} downloaded & share sheet opened.`);
         return;
       }
 
@@ -837,13 +1335,13 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       await navigator.clipboard?.writeText(caption);
-      setFeedback(`Video (${ext.toUpperCase()}) ${audioSummary} downloaded and invite caption copied!`);
+      setFeedback(`Commercial (${ext.toUpperCase()}) ${audioSummary} downloaded and caption copied!`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
       if (msg.toLowerCase().includes('abort')) {
         setFeedback(null);
       } else {
-        setFeedback(msg || 'Could not share video right now.');
+        setFeedback(msg || 'Could not share commercial video right now.');
       }
     } finally {
       setExportingAction(null);
@@ -859,14 +1357,17 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     try {
       await navigator.clipboard.writeText(caption);
       setCopiedCaption(true);
-      setFeedback('Video caption & invite link copied to clipboard.');
+      setFeedback('Commercial caption & invite link copied to clipboard.');
       window.setTimeout(() => setCopiedCaption(false), 2000);
     } catch {
       setFeedback('Could not copy caption.');
     }
   };
 
-  const scene = SCENES[currentSceneIdx];
+  const activeCutIdx = Math.min(
+    cuts.length - 1,
+    Math.floor((elapsedMs / Math.max(1, liveDurationMsRef.current)) * cuts.length)
+  );
 
   return (
     <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
@@ -878,10 +1379,10 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
             style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
           >
             <Film className="w-5 h-5 text-[#EA580C]" />
-            <span>01. Interactive Promo Video (Music + Voiceover + Export)</span>
+            <span>01. Realistic Commercial Ad Video Studio</span>
           </h3>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-            Play your promo reel with background music and AI voiceover, then download or share the finished video stamped with your code.
+            6-cut cinema motion commercial with floating UI notifications, kinetic voice captions, AI voiceover, and background music — ready to download &amp; share.
           </p>
         </div>
 
@@ -912,95 +1413,71 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
 
       {/* Main Split Body */}
       <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Video Stage */}
-        <div className="lg:col-span-7 flex justify-center bg-slate-100 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5">
+        {/* Real-Time Canvas Commercial Stage */}
+        <div className="lg:col-span-7 flex flex-col items-center gap-3 bg-slate-100 dark:bg-slate-950 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5">
           <div
-            className={`relative w-full overflow-hidden rounded-xl bg-slate-950 shadow-lg flex flex-col justify-between transition-all ${
-              format === '9:16' ? 'max-w-[330px] aspect-[9/16]' : 'aspect-video'
+            onClick={() => {
+              if (!isPreparingAudio && !exportingAction) {
+                void handleTogglePlay();
+              }
+            }}
+            className={`relative w-full overflow-hidden rounded-xl bg-slate-950 shadow-xl cursor-pointer group ${
+              format === '9:16' ? 'max-w-[336px] aspect-[9/16]' : 'aspect-video'
             }`}
           >
-            <img
-              key={scene.id}
-              src={scene.image}
-              alt={scene.title[lang]}
-              referrerPolicy="no-referrer"
-              className={`absolute inset-0 w-full h-full object-cover transition-transform duration-[3600ms] ease-linear ${
-                isPlaying ? 'scale-105' : 'scale-100'
-              }`}
+            <canvas
+              ref={stageCanvasRef}
+              className="w-full h-full block object-cover"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/55 to-slate-950/60" />
-
-            <div className="relative z-10 p-4 space-y-3">
-              <div className="flex items-center gap-1.5">
-                {SCENES.map((s, idx) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    aria-label={`Jump to scene ${idx + 1}`}
-                    onClick={() => {
-                      setCurrentSceneIdx(idx);
-                      setProgress(0);
-                    }}
-                    className="h-1.5 flex-1 rounded-sm bg-white/30 overflow-hidden cursor-pointer"
-                  >
-                    <div
-                      className="h-full bg-amber-400 transition-all duration-75"
-                      style={{
-                        width:
-                          idx < currentSceneIdx
-                            ? '100%'
-                            : idx === currentSceneIdx
-                            ? `${progress}%`
-                            : '0%',
-                      }}
-                    />
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center justify-between text-[11px] font-mono text-white/90">
-                <span className="font-bold tracking-wider">CHOY CHAT</span>
-                <span className="tabular-nums">{scene.step} / 03</span>
-              </div>
-            </div>
-
-            <div className="relative z-10 p-4 sm:p-5 space-y-2.5">
-              <div className="text-[11px] font-semibold text-amber-300 truncate">
-                {scene.kicker[lang]}
-              </div>
-              <h4
-                className={`${
-                  format === '9:16' ? 'text-xl' : 'text-xl sm:text-2xl'
-                } font-extrabold text-white leading-tight text-balance`}
-                style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
-              >
-                {scene.title[lang]}
-              </h4>
-              <p className="text-xs text-slate-200 leading-relaxed">
-                {scene.subtitle[lang]}
-              </p>
-
-              <div className="mt-2 rounded-xl bg-slate-950/90 border border-white/15 px-3.5 py-2.5 space-y-0.5">
-                <div className="text-[10px] font-bold text-amber-400 truncate">
-                  {scene.cta[lang]}
-                </div>
-                <div className="text-xs sm:text-sm font-mono font-extrabold text-white truncate">
-                  {effectiveCode ? `CODE: ${effectiveCode}` : 'CHOY CHAT · FREE SIGN UP'}
-                </div>
-                <div className="text-[10px] font-mono text-slate-400 truncate">
-                  {inviteUrl.replace(/^https?:\/\//i, '')}
+            {!isPlaying && !exportingAction && (
+              <div className="absolute inset-0 flex items-center justify-center bg-black/20 group-hover:bg-black/30 transition">
+                <div className="w-16 h-16 rounded-full bg-[#EA580C]/95 text-white shadow-lg flex items-center justify-center transition-transform group-hover:scale-105">
+                  {isPreparingAudio ? (
+                    <Loader2 className="w-7 h-7 animate-spin" />
+                  ) : (
+                    <Play className="w-7 h-7 ml-0.5 fill-current" />
+                  )}
                 </div>
               </div>
+            )}
+          </div>
+
+          {/* Interactive Timeline Cut Scrubber */}
+          <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+              Live 1:1 Broadcast Preview — identical to exported video
+            </span>
+            <div className="inline-flex items-center gap-1">
+              {cuts.map((c, idx) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  disabled={Boolean(exportingAction)}
+                  onClick={() => {
+                    const targetMs = (idx / cuts.length) * liveDurationMsRef.current + 120;
+                    elapsedBeforePauseRef.current = targetMs;
+                    setElapsedMs(targetMs);
+                  }}
+                  className={`px-2 py-1 rounded-md font-mono text-[10px] font-bold transition ${
+                    idx === activeCutIdx
+                      ? 'bg-[#0D4F2B] text-white'
+                      : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-slate-400'
+                  }`}
+                >
+                  C{idx + 1}
+                </button>
+              ))}
             </div>
           </div>
         </div>
 
-        {/* Right Column: Music & Voice Mixer + Playback + Export */}
+        {/* Right Column: Playback, Music/Voice Mixer, Clip Mode & Export */}
         <div className="lg:col-span-5 space-y-5">
           {/* Playback Controls */}
           <div className="space-y-2.5">
             <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Preview Playback
+              Commercial Preview Playback
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -1018,10 +1495,10 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                 )}
                 <span>
                   {isPreparingAudio
-                    ? 'Loading Audio...'
+                    ? 'Preparing Voice + Beat...'
                     : isPlaying
-                    ? 'Pause Preview'
-                    : 'Play with Audio'}
+                    ? 'Pause Ad'
+                    : 'Play Commercial'}
                 </span>
               </button>
               <button
@@ -1029,10 +1506,10 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                 onClick={() => {
                   stopLiveAudio();
                   setIsPlaying(false);
-                  setCurrentSceneIdx(0);
-                  setProgress(0);
+                  elapsedBeforePauseRef.current = 0;
+                  setElapsedMs(0);
                 }}
-                aria-label="Restart Preview"
+                aria-label="Restart Commercial"
                 className="p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition"
               >
                 <RotateCcw className="w-4 h-4" />
@@ -1121,43 +1598,34 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
             </div>
           </div>
 
-          {/* Scene / Clip Selector */}
+          {/* Commercial Cut Mode Selector */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Video Clip Mode
+                Commercial Ad Version
               </span>
               <button
                 type="button"
                 disabled={Boolean(exportingAction)}
-                onClick={() => {
-                  setClipMode('all');
-                  setCurrentSceneIdx(0);
-                  setProgress(0);
-                }}
+                onClick={() => setClipMode('all')}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
                   clipMode === 'all'
                     ? 'bg-[#0D4F2B] text-white'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                All 3 Scenes Reel
+                Full 6-Cut Commercial
               </button>
             </div>
             <div className="space-y-1.5">
-              {SCENES.map((s, idx) => {
-                const typedIdx = idx as 0 | 1 | 2;
-                const active = clipMode === typedIdx || (clipMode === 'all' && idx === currentSceneIdx);
+              {SCENE_TABS.map((tab) => {
+                const active = clipMode === tab.id;
                 return (
                   <button
-                    key={s.id}
+                    key={tab.id}
                     type="button"
                     disabled={Boolean(exportingAction)}
-                    onClick={() => {
-                      setClipMode(typedIdx);
-                      setCurrentSceneIdx(idx);
-                      setProgress(0);
-                    }}
+                    onClick={() => setClipMode(tab.id)}
                     className={`w-full text-left px-3.5 py-2 rounded-xl border transition flex items-center justify-between gap-3 ${
                       active
                         ? 'border-[#0D4F2B] dark:border-emerald-400 bg-emerald-50/60 dark:bg-emerald-950/30'
@@ -1166,14 +1634,14 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        {clipMode === typedIdx ? `Solo Poster ${s.step} Video` : `Scene ${s.step}`}
+                        {active ? `Active · 3-Cut Ad Spot ${tab.step}` : `3-Cut Spot ${tab.step}`}
                       </div>
                       <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                        {s.title[lang]}
+                        {tab.title[lang]}
                       </div>
                     </div>
                     <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
-                      {s.step}
+                      {tab.step}
                     </span>
                   </button>
                 );
@@ -1184,7 +1652,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
           {/* Download & Share Video Export Actions */}
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
             <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Export &amp; Share Finished Video (With Audio)
+              Export &amp; Share Realistic Commercial (With Audio)
             </div>
 
             {exportingAction && (
@@ -1192,7 +1660,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                 <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
                   <span className="inline-flex items-center gap-1.5">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-[#EA580C]" />
-                    Mixing music, voiceover &amp; {format} video...
+                    Rendering cinema cuts, captions, voiceover &amp; beat...
                   </span>
                   <span className="font-mono tabular-nums font-bold">{exportProgress}%</span>
                 </div>
@@ -1213,7 +1681,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                 className="flex-1 px-4 py-2.5 rounded-xl bg-[#EA580C] hover:bg-[#DC4F08] text-white text-xs font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition disabled:opacity-60"
               >
                 <Download className="w-4 h-4" />
-                <span>{exportingAction === 'download' ? 'Rendering...' : 'Download Video'}</span>
+                <span>{exportingAction === 'download' ? 'Rendering...' : 'Download Commercial'}</span>
               </button>
               <button
                 type="button"
@@ -1222,7 +1690,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                 className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-900 dark:text-white text-xs font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition disabled:opacity-60"
               >
                 <Share2 className="w-4 h-4" />
-                <span>{exportingAction === 'share' ? 'Preparing...' : 'Share Video'}</span>
+                <span>{exportingAction === 'share' ? 'Preparing...' : 'Share Commercial'}</span>
               </button>
             </div>
 
@@ -1232,7 +1700,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
               className="w-full px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
             >
               {copiedCaption ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedCaption ? 'Copied Video Caption + Link' : 'Copy Video Caption & Invite Link'}</span>
+              <span>{copiedCaption ? 'Copied Commercial Caption + Link' : 'Copy Ad Caption & Invite Link'}</span>
             </button>
           </div>
 
