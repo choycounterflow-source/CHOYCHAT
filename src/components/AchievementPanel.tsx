@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { UserDashboardData } from './UserDashboardPanels';
 import { SubscriptionCrownBadge, isSubscriptionActive, getSubscriptionCrownLabel } from './SubscriptionCrownBadge';
+import { PromoAdKitPanel } from './PromoAdKitPanel';
 
 export interface AchievementMilestoneRow {
   tier: number;
@@ -1043,6 +1044,12 @@ export const AchievementPanel: React.FC<AchievementPanelProps> = ({
           </div>
         </div>
       )}
+      {/* SHAREABLE PROMO POSTERS & INVITE AD KIT */}
+      <PromoAdKitPanel
+        referralCode={referralCode}
+        userName={currentUser.name}
+        compact
+      />
     </div>
   );
 };

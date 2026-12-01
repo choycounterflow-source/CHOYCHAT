@@ -28,6 +28,10 @@ import {
 import { capturePendingReferralCodeFromUrl } from '../utils/deviceFingerprint';
 import { PWAInstallButton } from './PWAInstallButton';
 import { OfflineIndicator } from './OfflineIndicator';
+import { PromoAdKitPanel } from './PromoAdKitPanel';
+import promoAllInOneImg from '../assets/images/promo_poster_allinone_1796099796317.jpg';
+import promoRewardsImg from '../assets/images/promo_poster_rewards_1796099796971.jpg';
+import promoStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
 
 export type PublicBlogCategory =
   | 'CHOY CHAT'
@@ -561,55 +565,54 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
                 <div className="lg:col-span-6 space-y-6">
                   <p className="text-xs font-semibold uppercase tracking-widest text-[#0D4F2B] dark:text-emerald-400">
-                    Local Food Delivery · Neighborhood Marketplace · Private Messaging
+                    Private Chat · Local Food · Choy Wallet · CHOY STORE Rewards
                   </p>
                   <h1
-                    className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.1] text-slate-950 dark:text-white"
+                    className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.08] text-slate-950 dark:text-white text-balance"
                     style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
                   >
-                    Fresh meals from local kitchens, delivered with privacy first.
+                    Chat, order local food, and earn real rewards in one fast app.
                   </h1>
                   <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-                    Choy Chat connects households, independent neighborhood restaurants, and trusted local riders in one fast web app. Order with a public Display Name while your legal verification stays encrypted and admin-only.
+                    Choy Chat brings private messaging, HD video calls, neighborhood kitchens, Choy Wallet, and CHOY STORE gift redemptions together—plus automatic Invite &amp; Earn coins and free VIP Crown coupons.
                   </p>
 
                   <div className="flex flex-wrap items-center gap-3 pt-1">
                     <button
                       type="button"
                       onClick={() => navigateTo('auth', 'register')}
-                      className="px-6 py-3 rounded-xl bg-[#EA580C] hover:bg-[#DC4F08] text-white text-sm font-bold inline-flex items-center gap-2 transition"
+                      className="px-6 py-3 rounded-xl bg-[#EA580C] hover:bg-[#DC4F08] text-white text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap transition"
                     >
-                      <span>Create Customer Account</span>
+                      <span>Create Free Account</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => openBlogByCategory('All')}
-                      className="px-6 py-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:border-slate-400 text-slate-900 dark:text-white text-sm font-semibold inline-flex items-center gap-2 transition"
+                    <a
+                      href="#promo-ad-kit"
+                      className="px-6 py-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:border-slate-400 text-slate-900 dark:text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap transition"
                     >
                       <BookOpen className="w-4 h-4 text-[#0D4F2B] dark:text-emerald-400" />
-                      <span>Read The Choy Journal</span>
-                    </button>
+                      <span>Download Promo Posters</span>
+                    </a>
                   </div>
 
-                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-4 max-w-md">
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-4 max-w-lg">
+                    <div>
+                      <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
+                        120 CHOY
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">First 3 Invites Reward</div>
+                    </div>
+                    <div>
+                      <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
+                        2 Free
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">1-Mo VIP Crowns (4th &amp; 5th)</div>
+                    </div>
                     <div>
                       <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
                         100%
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Private ID Vault</div>
-                    </div>
-                    <div>
-                      <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
-                        AES-256
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Encrypted Legal Names</div>
-                    </div>
-                    <div>
-                      <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
-                        {articles.length}+
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Local Food Guides</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Admin-Verified Cash-In</div>
                     </div>
                   </div>
                 </div>
@@ -617,13 +620,136 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
                 <div className="lg:col-span-6">
                   <figure className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 shadow-sm">
                     <img
-                      src="/assets/images/hero_local_food_delivery_1795763680017.jpg"
-                      alt="Fresh local street food counter and delivery bags ready for neighborhood dispatch"
+                      src={promoAllInOneImg}
+                      alt="Friends enjoying freshly cooked local food and drinks while sharing Choy Chat together"
                       referrerPolicy="no-referrer"
-                      className="w-full aspect-video object-cover"
+                      className="w-full aspect-[4/3] object-cover"
                     />
                   </figure>
                 </div>
+              </div>
+            </section>
+
+            {/* Why Customers Switch to Choy Chat — High-Converting Visual Campaign */}
+            <section
+              aria-labelledby="why-join-heading"
+              className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16 space-y-10"
+            >
+              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-t border-slate-200 dark:border-slate-800 pt-10">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="text-xs font-semibold text-[#0D4F2B] dark:text-emerald-400">
+                    <span>Why Join Choy Chat</span>
+                    <span className="mx-2 text-slate-400" aria-hidden="true">·</span>
+                    <span>Real Rewards</span>
+                    <span className="mx-2 text-slate-400" aria-hidden="true">·</span>
+                    <span>Verified Security</span>
+                  </div>
+                  <h2
+                    id="why-join-heading"
+                    className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white text-balance"
+                    style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                  >
+                    More than a messenger—every chat, order, and invite works for you.
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('auth', 'register')}
+                  className="px-5 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap self-start md:self-auto transition"
+                >
+                  <span>Join Choy Chat Free</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Asymmetric 2-Column Proof Grid: Invite & Earn + CHOY STORE */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+                {/* Left Marquee Card (7 cols): Invite & Earn Reward Ladder */}
+                <div className="lg:col-span-7 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between">
+                  <div className="relative aspect-[16/9] bg-slate-900 overflow-hidden">
+                    <img
+                      src={promoRewardsImg}
+                      alt="Gold Choy reward coins and emerald metallic VIP Crown card on dark stone"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/40 to-transparent" />
+                    <div className="absolute bottom-4 left-5 right-5 space-y-1">
+                      <div className="text-xs font-semibold text-amber-300">
+                        01. Invite &amp; Earn · Automatic Achievement Table
+                      </div>
+                      <h3
+                        className="text-xl sm:text-2xl font-extrabold text-white text-balance"
+                        style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                      >
+                        Invite 5 Friends, Claim 120 Coins &amp; 2 Free Monthly VIP Crowns
+                      </h3>
+                    </div>
+                  </div>
+                  <div className="p-5 sm:p-6 space-y-4">
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Every friend who signs up with your code on a unique device automatically unlocks rewards inside your Achievement Table—including Crown coupons you can activate whenever you choose.
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      {[
+                        { step: '1st Invite', reward: '20 Coins' },
+                        { step: '2nd Invite', reward: '40 Coins' },
+                        { step: '3rd Invite', reward: '60 Coins' },
+                        { step: '4th Invite', reward: '1-Mo Starter' },
+                        { step: '5th Invite', reward: '1-Mo Enterprise' },
+                      ].map((tier) => (
+                        <div key={tier.step} className="py-1">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">{tier.step}</div>
+                          <div className="text-xs font-bold font-mono tabular-nums text-slate-950 dark:text-amber-300 mt-0.5">
+                            {tier.reward}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Card (5 cols): CHOY STORE & Verified Desk */}
+                <div className="lg:col-span-5 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between">
+                  <div className="relative aspect-[4/3] bg-slate-900 overflow-hidden">
+                    <img
+                      src={promoStoreImg}
+                      alt="CHOY STORE redeemable rewards including matte tumbler, hoodie, cafe box, and voucher card"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/35 to-transparent" />
+                    <div className="absolute bottom-4 left-5 right-5 space-y-1">
+                      <div className="text-xs font-semibold text-emerald-300">
+                        02. CHOY STORE · Real Redemptions
+                      </div>
+                      <h3
+                        className="text-xl font-extrabold text-white text-balance"
+                        style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                      >
+                        Redeem Coins for Load, GCash Vouchers &amp; Merch
+                      </h3>
+                    </div>
+                  </div>
+                  <div className="p-5 sm:p-6 space-y-3">
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Exchange Choy Coins directly inside CHOY STORE with live order tracking, unique claim codes, on-duty Agent assistance, and Admin-only official Cash-In receiving accounts.
+                    </p>
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+                      <span className="text-slate-500 dark:text-slate-400">Cash-In Safety</span>
+                      <span className="font-semibold text-[#0D4F2B] dark:text-emerald-400">
+                        Official Admin Account Only
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Embedded Shareable Promo Posters & Copy Kit */}
+              <div id="promo-ad-kit" className="pt-4 scroll-mt-20">
+                <PromoAdKitPanel
+                  onCreateAccount={() => navigateTo('auth', 'register')}
+                />
               </div>
             </section>
 

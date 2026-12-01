@@ -135,6 +135,7 @@ import { ChoyStorePanel } from './components/ChoyStorePanel';
 import { AchievementPanel } from './components/AchievementPanel';
 import { AdminCsvDiaryPanel } from './components/AdminCsvDiaryPanel';
 import { AgentCenterPanel } from './components/AgentCenterPanel';
+import { PromoAdKitPanel } from './components/PromoAdKitPanel';
 import { copyCsvToClipboard, exportAndLogCsv } from './utils/adminCsvDiary';
 import { getOrCreateClientDeviceId, clearPendingReferralCode } from './utils/deviceFingerprint';
 import { SidebarRealisticIcon, type SidebarIconId } from './components/SidebarRealisticIcon';
@@ -464,6 +465,7 @@ const VALID_PERSISTED_TABS = new Set<string>([
   'admin_agents',
   'admin_csv_diary',
   'agent_desk',
+  'promo_kit',
   'choyai',
   'github',
   'people',
@@ -758,6 +760,7 @@ export default function App() {
     | 'admin_agents'
     | 'admin_csv_diary'
     | 'agent_desk'
+    | 'promo_kit'
     | 'choyai'
     | 'github'
     | 'people'
@@ -2197,6 +2200,7 @@ export default function App() {
     | 'admin_agents'
     | 'admin_csv_diary'
     | 'agent_desk'
+    | 'promo_kit'
     | 'choyai'
     | 'github'
     | 'people'
@@ -2362,6 +2366,7 @@ export default function App() {
     if (tab === 'agent_desk') return 'Agent Duty Desk';
     if (tab === 'admin_agents') return 'Set Up: Create Agent';
     if (tab === 'admin_csv_diary') return 'Admin CSV Diary';
+    if (tab === 'promo_kit') return 'Promo Ad Kit';
     if (tab === 'ledger') return 'Ledger';
     if (tab === 'analytics') return 'Analytics';
     if (tab === 'admin_dashboard') return 'Admin Dashboard';
@@ -9554,6 +9559,7 @@ export default function App() {
                     { id: 'videos', label: 'Videos', iconId: 'videos' },
                     { id: 'analytics', label: 'Analytics', iconId: 'analytics' },
                     { id: 'choyai', label: 'Choy AI', iconId: 'choyai' },
+                    { id: 'promo_kit', label: 'Promo Ad Kit', iconId: 'achievements' },
                     { id: 'github', label: 'GitHub Intelligence', iconId: 'github' },
                   ] as const
                 ).map((item) => {
@@ -15286,6 +15292,14 @@ export default function App() {
             />
           )}
 
+          {/* PROMO AD KIT & DOWNLOADABLE CAMPAIGN POSTERS */}
+          {activeTab === 'promo_kit' && currentUser && (
+            <PromoAdKitPanel
+              userName={currentUser.name}
+              authToken={authToken}
+            />
+          )}
+
           {/* NEWSFEED SETUP (ADMIN ONLY SIDEBAR VIEW) */}
           {activeTab === 'admin_newsfeeds' && isAdmin && (
             <div className="max-w-3xl mx-auto space-y-4">
@@ -16673,6 +16687,7 @@ export default function App() {
                         { id: 'videos', label: 'Videos', iconId: 'videos' },
                         { id: 'analytics', label: 'Analytics', iconId: 'analytics' },
                         { id: 'choyai', label: 'Choy AI', iconId: 'choyai' },
+                        { id: 'promo_kit', label: 'Promo Ad Kit', iconId: 'achievements' },
                         { id: 'github', label: 'GitHub Intelligence', iconId: 'github' },
                       ] as const
                     ).map((item) => {
