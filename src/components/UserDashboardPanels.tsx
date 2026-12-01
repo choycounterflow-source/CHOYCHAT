@@ -55,6 +55,7 @@ import {
   Lock,
   KeyRound,
   Zap,
+  Receipt,
   ReceiptText,
 } from 'lucide-react';
 import { WalletPinLockGate } from './WalletPinLockGate';
@@ -3046,6 +3047,19 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   }
 
 
+
+  if (section === 'business_invoices') {
+    return (
+      <div className="max-w-4xl mx-auto space-y-4">
+        {renderSectionBackBar(
+          'Online Business Invoicing',
+          'Create professional billing invoices and payment links for your online business',
+          <Receipt className="w-5 h-5" />
+        )}
+        <BusinessInvoicingPanel currentUser={currentUser} authToken={authToken || undefined} />
+      </div>
+    );
+  }
 
   if (section === 'marketplace') {
     return (
