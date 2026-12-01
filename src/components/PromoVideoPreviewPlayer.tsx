@@ -38,6 +38,7 @@ export interface VideoPresetSync {
   clipMode: 'all' | 0 | 1 | 2;
   voiceName: PromoVoiceId;
   musicStyle: PromoMusicStyle;
+  deliveryMode?: 'commercial' | 'song_jingle';
   nonce: number;
 }
 
@@ -51,6 +52,7 @@ interface PromoVideoPreviewPlayerProps {
 
 type VideoAspectFormat = '9:16' | '16:9';
 type ClipMode = 'all' | 0 | 1 | 2;
+type VoiceDeliveryMode = 'commercial' | 'song_jingle';
 
 interface CommercialCut {
   id: string;
@@ -310,6 +312,56 @@ function buildVoiceScriptBatches(
   return [
     'Stop scrolling! Usa ka app lang para sa libre private chat, group chat, HD video calls, ug fresh local food delivery — mao ni ang Choy Chat! Order diretso sa trusted local kitchens nga naay verified agents ug Choy Wallet. Plus pag-invite ug lima ka friends para automatic makuha ang 20, 40, ug 60 Choy Coins — 120 Choy Coins plus libre Starter ug Enterprise VIP Crowns sa imong Achievement Table!',
     `I-baylo imong Choy Coins sa CHOY STORE ug tinuod nga GCash vouchers, mobile load, insulated tumblers, hoodies, ug cafe boxes nga pwede ma-track anytime! I-share kini sa imong Facebook, Messenger barkada, ug TikTok Reels para magsugod ug kita karon. ${codeLine}`,
+  ];
+}
+
+function buildSongJingleBatches(
+  lang: PromoLanguage,
+  referralCode: string,
+  clipMode: ClipMode = 'all'
+): string[] {
+  const codeShout = referralCode
+    ? lang === 'bisaya'
+      ? `Gamita ang code ${referralCode}, register na karon dayon!`
+      : `Drop referral code ${referralCode}, join the Choy Chat crew!`
+    : lang === 'bisaya'
+    ? 'Sign up na ug libre, Choy Chat para nimo!'
+    : 'Sign up free today, Choy Chat is the way!';
+
+  if (clipMode === 0) {
+    return [
+      lang === 'english'
+        ? `Hey hey, stop the scroll right now, Choy Chat shows you how! One fast app for private chat, crystal HD calls at that! Order local food right to your door, earn real coins at the CHOY STORE! ${codeShout}`
+        : `Hey yo, hunong sa pag-scroll, Choy Chat na ang app nga all-in-one ug cool! Libre private chat ug HD video call, fresh local food delivery dire sa imo hall! Naay Choy Wallet ug rewards nga tinuod, ${codeShout}`,
+    ];
+  }
+
+  if (clipMode === 1) {
+    return [
+      lang === 'english'
+        ? `Choy Chat, Choy Chat, invite five friends back-to-back! Twenty, forty, sixty coins drop fast, one hundred twenty Choy Coins stacked to last! Fourth invite gets a Starter Crown free, fifth brings Enterprise VIP! ${codeShout}`
+        : `Choy Chat, Choy Chat, imbitar ug lima ka barkada dayon! Baynte, kwarenta, sayisenta coins ang sunod-sunod nga baon! One hundred twenty Choy Coins plus duha ka VIP Crowns libre! ${codeShout}`,
+    ];
+  }
+
+  if (clipMode === 2) {
+    return [
+      lang === 'english'
+        ? `Cash in your coins at the CHOY STORE tonight, GCash vouchers and mobile load shining bright! Grab a tumbler, a hoodie, and a cafe box too, track every prize straight to you! ${codeShout}`
+        : `I-baylo ang Choy Coins sa CHOY STORE karon, GCash vouchers ug mobile load ma-angkon! Naa pay tumbler, hoodie, ug cafe treats nga bag-o, live delivery tracking diretso sa imo! ${codeShout}`,
+    ];
+  }
+
+  if (lang === 'english') {
+    return [
+      'Choy Chat, Choy Chat, one app does it all! Private chat, group chat, crystal HD video call! Fresh local kitchens delivering hot to your door, safe Choy Wallet and verified agents for sure!',
+      `Invite five friends, watch your wallet shine bright: twenty, forty, sixty coins — one-twenty coins in sight! Starter and Enterprise VIP Crowns unlock free, redeem GCash, load, tumblers, and hoodies at CHOY STORE! ${codeShout}`,
+    ];
+  }
+
+  return [
+    'Choy Chat, Choy Chat, usa ka app lang tanan! Libre chat, group chat, ug HD video call sa tanan! Fresh local food order diretso sa imong balay, safe nga Choy Wallet ug verified agents kanunay!',
+    `Imbitar ug lima ka barkada, coins mosaka dayon: baynte, kwarenta, sayisenta — one-twenty Choy Coins ma-angkon! Duha ka VIP Crowns libre sa Achievement Table, i-redeem ug GCash, load, hoodie ug tumbler sa CHOY STORE! ${codeShout}`,
   ];
 }
 
@@ -835,6 +887,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   const [clipMode, setClipMode] = useState<ClipMode>('all');
   const [musicStyle, setMusicStyle] = useState<PromoMusicStyle>('upbeat_pop');
   const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [voiceDelivery, setVoiceDelivery] = useState<VoiceDeliveryMode>('commercial');
   const [voiceName, setVoiceName] = useState<PromoVoiceId>('Kore');
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -871,13 +924,31 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   const effectiveCode = referralCode.trim().toUpperCase();
   const cuts = useMemo(() => getCutsForMode(clipMode), [clipMode]);
   const defaultDurationMs = clipMode === 'all' ? 28000 : 12000;
-  const bpm = musicStyle === 'warm_cafe' ? 98 : musicStyle === 'hype_beat' ? 124 : 116;
+  const bpm =
+    musicStyle === 'jingle_pop'
+      ? 120
+      : musicStyle === 'rap_anthem'
+      ? 104
+      : musicStyle === 'warm_cafe'
+      ? 98
+      : musicStyle === 'hype_beat'
+      ? 124
+      : 116;
   const voiceScriptBatches = useMemo(
-    () => buildVoiceScriptBatches(lang, effectiveCode, clipMode),
-    [lang, effectiveCode, clipMode]
+    () =>
+      voiceDelivery === 'song_jingle'
+        ? buildSongJingleBatches(lang, effectiveCode, clipMode)
+        : buildVoiceScriptBatches(lang, effectiveCode, clipMode),
+    [voiceDelivery, lang, effectiveCode, clipMode]
   );
   const voiceScript = useMemo(() => voiceScriptBatches.join(' '), [voiceScriptBatches]);
   const captionChunks = useMemo(() => buildCaptionChunks(voiceScript), [voiceScript]);
+  const ttsStyleHint =
+    voiceDelivery === 'song_jingle'
+      ? lang === 'bisaya'
+        ? 'Upbeat, rhythmic Filipino pop-jingle rapper and energetic commercial singer chanting catchy rhyming Bisaya and English lyrics on beat'
+        : 'Upbeat, rhythmic pop-jingle rapper and energetic commercial singer performing catchy rhyming lyrics on beat'
+      : 'upbeat, energetic commercial presenter';
 
   // Preload all commercial scene photographs into memory once
   useEffect(() => {
@@ -945,7 +1016,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     liveDurationMsRef.current = defaultDurationMs;
     setElapsedMs(0);
     setReadyShareVideo(null);
-  }, [musicStyle, voiceEnabled, voiceName, lang, clipMode, format, effectiveCode, defaultDurationMs, stopLiveAudio]);
+  }, [musicStyle, voiceEnabled, voiceDelivery, voiceName, lang, clipMode, format, effectiveCode, defaultDurationMs, stopLiveAudio]);
 
   useEffect(() => {
     if (!externalPreset) return;
@@ -953,12 +1024,16 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     setIsPlaying(false);
     setClipMode(externalPreset.clipMode);
     setVoiceEnabled(true);
+    const nextDelivery = externalPreset.deliveryMode || 'commercial';
+    setVoiceDelivery(nextDelivery);
     setVoiceName(externalPreset.voiceName);
     setMusicStyle(externalPreset.musicStyle);
     elapsedBeforePauseRef.current = 0;
     setElapsedMs(0);
     setFeedback(
-      externalPreset.clipMode === 'all'
+      nextDelivery === 'song_jingle'
+        ? `Loaded Choy Chat Song / Rap Jingle with ${externalPreset.voiceName} vocals & song beat!`
+        : externalPreset.clipMode === 'all'
         ? 'Loaded Full 6-Cut Commercial Reel with AI Voiceover & Background Music.'
         : `Loaded Poster 0${externalPreset.clipMode + 1} Commercial Spot with ${externalPreset.voiceName} Voiceover & Background Music.`
     );
@@ -1069,7 +1144,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         const { wavBuffers } = await fetchMultiPartPromoVoiceoverWavs({
           segments: voiceScriptBatches,
           voiceName,
-          style: 'upbeat, energetic commercial presenter',
+          style: ttsStyleHint,
           authToken,
         });
         if (wavBuffers.length > 0 && ctx) {
@@ -1142,7 +1217,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     voiceIncluded: boolean;
     voiceError?: string;
   }> => {
-    const cacheKey = `v4_${format}_${clipMode}_${lang}_${effectiveCode}_${inviteUrl}_${musicStyle}_${voiceEnabled ? voiceName : 'novoice'}`;
+    const cacheKey = `v5_${format}_${clipMode}_${lang}_${effectiveCode}_${inviteUrl}_${musicStyle}_${voiceDelivery}_${voiceEnabled ? voiceName : 'novoice'}`;
     if (lastVideoBlobRef.current && lastVideoBlobRef.current.key === cacheKey) {
       if (preUnlockedCtx) {
         void preUnlockedCtx.close().catch(() => {});
@@ -1184,7 +1259,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         ? fetchMultiPartPromoVoiceoverWavs({
             segments: voiceScriptBatches,
             voiceName,
-            style: 'upbeat, energetic commercial presenter',
+            style: ttsStyleHint,
             authToken,
           })
         : Promise.resolve({ wavBuffers: [] as ArrayBuffer[], error: undefined }),
@@ -1441,7 +1516,9 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     inviteUrl,
     musicStyle,
     voiceEnabled,
+    voiceDelivery,
     voiceName,
+    ttsStyleHint,
     authToken,
     voiceScriptBatches,
     defaultDurationMs,
@@ -1811,19 +1888,62 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
               </div>
 
               {voiceEnabled && (
-                <select
-                  aria-label="Narrator Voice"
-                  value={voiceName}
-                  disabled={Boolean(exportingAction)}
-                  onChange={(e) => setVoiceName(e.target.value as PromoVoiceId)}
-                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                >
-                  {PROMO_VOICE_OPTIONS.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label} — {v.role}
-                    </option>
-                  ))}
-                </select>
+                <>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={Boolean(exportingAction)}
+                      onClick={() => {
+                        setVoiceDelivery('commercial');
+                        if (musicStyle === 'jingle_pop' || musicStyle === 'rap_anthem') {
+                          setMusicStyle('upbeat_pop');
+                        }
+                      }}
+                      className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border transition ${
+                        voiceDelivery === 'commercial'
+                          ? 'bg-[#0D4F2B] border-[#0D4F2B] text-white'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-400'
+                      }`}
+                    >
+                      Commercial Announcer
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(exportingAction)}
+                      onClick={() => {
+                        setVoiceDelivery('song_jingle');
+                        if (
+                          musicStyle !== 'jingle_pop' &&
+                          musicStyle !== 'rap_anthem' &&
+                          musicStyle !== 'none'
+                        ) {
+                          setMusicStyle('jingle_pop');
+                        }
+                      }}
+                      className={`px-2.5 py-2 rounded-lg text-[11px] font-bold border transition ${
+                        voiceDelivery === 'song_jingle'
+                          ? 'bg-[#EA580C] border-[#EA580C] text-white'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-400'
+                      }`}
+                    >
+                      Song / Rap Jingle
+                    </button>
+                  </div>
+
+                  <select
+                    aria-label="Narrator Voice"
+                    value={voiceName}
+                    disabled={Boolean(exportingAction)}
+                    onChange={(e) => setVoiceName(e.target.value as PromoVoiceId)}
+                    className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    {PROMO_VOICE_OPTIONS.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label} — {v.role}
+                      </option>
+                    ))}
+                  </select>
+                </>
               )}
             </div>
           </div>

@@ -34,7 +34,7 @@ import {
 
 export type PromoLanguage = 'bisaya' | 'english';
 export type PromoPosterId = 'all_in_one' | 'invite_earn' | 'choy_store';
-export type PromoScriptId = 'all_combined' | 'facebook' | 'messenger' | 'tiktok';
+export type PromoScriptId = 'all_combined' | 'song_jingle' | 'facebook' | 'messenger' | 'tiktok';
 
 interface PromoAdKitPanelProps {
   referralCode?: string;
@@ -64,6 +64,7 @@ interface PosterTemplate {
 
 const SCRIPT_AUDIO_PRESETS: Record<PromoScriptId, { voice: PromoVoiceId; music: PromoMusicStyle }> = {
   all_combined: { voice: 'Kore', music: 'upbeat_pop' },
+  song_jingle: { voice: 'Puck', music: 'jingle_pop' },
   facebook: { voice: 'Kore', music: 'upbeat_pop' },
   messenger: { voice: 'Zephyr', music: 'warm_cafe' },
   tiktok: { voice: 'Puck', music: 'hype_beat' },
@@ -552,6 +553,26 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         `"Tap the link in bio or comment HOW to start free today!" (${inviteUrl}${effectiveCode ? ` · Code: ${effectiveCode}` : ''})`,
       ].join('\n');
 
+      const songTextEn = [
+        '[CHORUS — CATCHY JINGLE HOOK]',
+        'Choy Chat, Choy Chat, one app does it all!',
+        'Private chat, group chat, crystal HD video call!',
+        '',
+        '[VERSE 1 — LOCAL FOOD & WALLET]',
+        'Fresh local kitchens delivering hot to your door,',
+        'Safe Choy Wallet and verified agents for sure!',
+        '',
+        '[VERSE 2 — 120 COINS & CHOY STORE]',
+        'Invite five friends, watch your wallet shine bright:',
+        'Twenty, forty, sixty coins — 120 Coins in sight!',
+        'Starter and Enterprise VIP Crowns unlock free,',
+        'Redeem GCash, load, tumblers, and hoodies at CHOY STORE!',
+        '',
+        '[OUTRO / CTA]',
+        `Sign up free today: ${inviteUrl}`,
+        codeLineEn,
+      ].join('\n');
+
       return {
         all_combined: {
           title: 'All 6 Scripts Combined (3 Posters + 3 Channels)',
@@ -578,6 +599,17 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
           voiceSegments: [
             `${posterScriptsList[0]} ${posterScriptsList[1]}`,
             `${posterScriptsList[2]} ${msgText} Register free today! ${effectiveCode ? `Use referral code ${effectiveCode}!` : ''}`,
+          ],
+        },
+        song_jingle: {
+          title: 'Choy Chat Song / Rap Jingle (Free Built-In)',
+          subtitle: 'Rhythmic AI jingle vocals + catchy pop or rap beat — ready to play, download WAV, or load into Video Studio',
+          text: songTextEn,
+          voiceSegments: [
+            'Choy Chat, Choy Chat, one app does it all! Private chat, group chat, crystal HD video call! Fresh local kitchens delivering hot to your door, safe Choy Wallet and verified agents for sure!',
+            `Invite five friends, watch your wallet shine bright: twenty, forty, sixty coins — one-twenty coins in sight! Starter and Enterprise VIP Crowns unlock free, redeem GCash, load, tumblers, and hoodies at CHOY STORE! ${
+              effectiveCode ? `Drop referral code ${effectiveCode}, join the Choy Chat crew!` : 'Sign up free today, Choy Chat is the way!'
+            }`,
           ],
         },
         facebook: {
@@ -639,6 +671,26 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       `"Comment ug HOW o i-click ang link sa bio para makasugod ka karon dayon!" (${inviteUrl}${effectiveCode ? ` · Code: ${effectiveCode}` : ''})`,
     ].join('\n');
 
+    const songTextBisaya = [
+      '[CHORUS — CATCHY JINGLE HOOK]',
+      'Choy Chat, Choy Chat, usa ka app lang tanan!',
+      'Libre chat, group chat, ug HD video call sa tanan!',
+      '',
+      '[VERSE 1 — FOOD STORE & WALLET]',
+      'Fresh local food order diretso sa imong balay,',
+      'Safe nga Choy Wallet ug verified agents kanunay!',
+      '',
+      '[VERSE 2 — 120 COINS & CHOY STORE]',
+      'Imbitar ug lima ka barkada, coins mosaka dayon:',
+      'Baynte, kwarenta, sayisenta — 120 Choy Coins ma-angkon!',
+      'Duha ka VIP Crowns libre sa Achievement Table,',
+      'I-redeem ug GCash, load, hoodie ug tumbler sa CHOY STORE!',
+      '',
+      '[OUTRO / CTA]',
+      `Register na nga libre: ${inviteUrl}`,
+      codeLineBisaya,
+    ].join('\n');
+
     return {
       all_combined: {
         title: 'All 6 Scripts Combined (3 Posters + 3 Channels)',
@@ -665,6 +717,17 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         voiceSegments: [
           `${posterScriptsList[0]} ${posterScriptsList[1]}`,
           `${posterScriptsList[2]} ${msgBisaya} Apil na karon dayon! ${effectiveCode ? `Gamita ang code ${effectiveCode}!` : ''}`,
+        ],
+      },
+      song_jingle: {
+        title: 'Choy Chat Song / Rap Jingle (Free Built-In)',
+        subtitle: 'Rhythmic AI jingle vocals + catchy pop o rap beat — paminawa, i-download WAV, o i-load sa Video Studio',
+        text: songTextBisaya,
+        voiceSegments: [
+          'Choy Chat, Choy Chat, usa ka app lang tanan! Libre chat, group chat, ug HD video call sa tanan! Fresh local food order diretso sa imong balay, safe nga Choy Wallet ug verified agents kanunay!',
+          `Imbitar ug lima ka barkada, coins mosaka dayon: baynte, kwarenta, sayisenta — one-twenty Choy Coins ma-angkon! Duha ka VIP Crowns libre sa Achievement Table, i-redeem ug GCash, load, hoodie ug tumbler sa CHOY STORE! ${
+            effectiveCode ? `Gamita ang code ${effectiveCode}, register na karon dayon!` : 'Sign up na ug libre, Choy Chat para nimo!'
+          }`,
         ],
       },
       facebook: {
@@ -791,6 +854,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
     segments: string[];
     voiceName: PromoVoiceId;
     musicStyle: PromoMusicStyle;
+    isSongMode?: boolean;
   }) => {
     const isSameActive =
       playingAudioKey === params.audioKey || loadingAudioKey === params.audioKey;
@@ -804,10 +868,13 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
     setStatusMessage(null);
 
     try {
-      const voiceStyle =
-        lang === 'bisaya'
-          ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
-          : 'Upbeat, friendly, persuasive commercial narrator';
+      const voiceStyle = params.isSongMode
+        ? lang === 'bisaya'
+          ? 'Upbeat, rhythmic Filipino pop-jingle rapper and energetic commercial singer chanting catchy rhyming Bisaya and English lyrics on beat'
+          : 'Upbeat, rhythmic pop-jingle rapper and energetic commercial singer performing catchy rhyming lyrics on beat'
+        : lang === 'bisaya'
+        ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
+        : 'Upbeat, friendly, persuasive commercial narrator';
 
       const { wavBuffers, error } = await fetchMultiPartPromoVoiceoverWavs({
         segments: params.segments,
@@ -934,6 +1001,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       segments: activeScript.voiceSegments,
       voiceName: scriptVoice,
       musicStyle: scriptMusic,
+      isSongMode: activeScriptId === 'song_jingle',
     });
   };
 
@@ -959,24 +1027,45 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       clipMode: poster.sceneIdx,
       voiceName: poster.defaultVoice,
       musicStyle: poster.defaultMusic,
+      deliveryMode: 'commercial',
       nonce: Date.now(),
     });
     videoSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+
+  const handleLoadSongInVideo = () => {
+    stopAllPanelAudio();
+    setVideoPreset({
+      clipMode: 'all',
+      voiceName: scriptVoice,
+      musicStyle:
+        scriptMusic === 'jingle_pop' || scriptMusic === 'rap_anthem'
+          ? scriptMusic
+          : 'jingle_pop',
+      deliveryMode: 'song_jingle',
+      nonce: Date.now(),
+    });
+    videoSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const getScriptVoiceStyleHint = () =>
+    activeScriptId === 'song_jingle'
+      ? lang === 'bisaya'
+        ? 'Upbeat, rhythmic Filipino pop-jingle rapper and energetic commercial singer chanting catchy rhyming Bisaya and English lyrics on beat'
+        : 'Upbeat, rhythmic pop-jingle rapper and energetic commercial singer performing catchy rhyming lyrics on beat'
+      : lang === 'bisaya'
+      ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
+      : 'Upbeat, friendly, persuasive commercial narrator';
 
   const handleDownloadScriptWav = async () => {
     setIsDownloadingWav(true);
     setStatusMessage(null);
     const activeScript = scripts[activeScriptId];
     try {
-      const voiceStyle =
-        lang === 'bisaya'
-          ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
-          : 'Upbeat, friendly, persuasive commercial narrator';
       const { wavBuffers, error } = await fetchMultiPartPromoVoiceoverWavs({
         segments: activeScript.voiceSegments,
         voiceName: scriptVoice,
-        style: voiceStyle,
+        style: getScriptVoiceStyleHint(),
         authToken,
       });
       if (wavBuffers.length === 0) {
@@ -1007,14 +1096,10 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
     setStatusMessage(null);
     const activeScript = scripts[activeScriptId];
     try {
-      const voiceStyle =
-        lang === 'bisaya'
-          ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
-          : 'Upbeat, friendly, persuasive commercial narrator';
       const { wavBuffers, error } = await fetchMultiPartPromoVoiceoverWavs({
         segments: activeScript.voiceSegments,
         voiceName: scriptVoice,
-        style: voiceStyle,
+        style: getScriptVoiceStyleHint(),
         authToken,
       });
       if (wavBuffers.length === 0) {
@@ -1398,6 +1483,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             {(
               [
                 { id: 'all_combined', label: 'All 6 Combined', Icon: Sparkles },
+                { id: 'song_jingle', label: 'Song / Jingle', Icon: Music },
                 { id: 'facebook', label: 'Facebook', Icon: Megaphone },
                 { id: 'messenger', label: 'Messenger', Icon: MessageSquare },
                 { id: 'tiktok', label: 'TikTok / Reels', Icon: Video },
@@ -1431,6 +1517,16 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {activeScriptId === 'song_jingle' && (
+                <button
+                  type="button"
+                  onClick={handleLoadSongInVideo}
+                  className="px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                >
+                  <Film className="w-3.5 h-3.5" />
+                  <span>Load Song in Video Ad</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={isDownloadingWav}

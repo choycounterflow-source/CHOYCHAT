@@ -2,7 +2,13 @@
 // Generates upbeat multi-instrument background beats via Web Audio API
 // and fetches cached server-side Gemini TTS voiceover WAVs for ad scripts & video export.
 
-export type PromoMusicStyle = 'upbeat_pop' | 'warm_cafe' | 'hype_beat' | 'none';
+export type PromoMusicStyle =
+  | 'jingle_pop'
+  | 'rap_anthem'
+  | 'upbeat_pop'
+  | 'warm_cafe'
+  | 'hype_beat'
+  | 'none';
 export type PromoVoiceId = 'Kore' | 'Puck' | 'Zephyr' | 'Fenrir';
 
 export const PROMO_MUSIC_OPTIONS: Array<{
@@ -10,6 +16,8 @@ export const PROMO_MUSIC_OPTIONS: Array<{
   label: string;
   bpmLabel: string;
 }> = [
+  { id: 'jingle_pop', label: 'Choy Chat Song Jingle', bpmLabel: '120 BPM' },
+  { id: 'rap_anthem', label: 'Choy Chat Rap Anthem', bpmLabel: '104 BPM' },
   { id: 'upbeat_pop', label: 'Upbeat Promo Pop', bpmLabel: '116 BPM' },
   { id: 'warm_cafe', label: 'Warm Cafe Chill', bpmLabel: '98 BPM' },
   { id: 'hype_beat', label: 'TikTok Hype Beat', bpmLabel: '124 BPM' },
@@ -307,7 +315,16 @@ export function schedulePromoMusicTrack(
 
   const noiseBuffer = createNoiseBuffer(ctx);
 
-  const bpm = style === 'warm_cafe' ? 98 : style === 'hype_beat' ? 124 : 116;
+  const bpm =
+    style === 'jingle_pop'
+      ? 120
+      : style === 'rap_anthem'
+      ? 104
+      : style === 'warm_cafe'
+      ? 98
+      : style === 'hype_beat'
+      ? 124
+      : 116;
   const stepSec = 60 / bpm / 2; // eighth-note grid
 
   // 4-bar chord progressions (freqs in Hz)
@@ -335,8 +352,22 @@ export function schedulePromoMusicTrack(
   ];
   const bassHype = [110.0, 87.31, 130.81, 98.0];
 
-  const chords = style === 'warm_cafe' ? chordsCafe : style === 'hype_beat' ? chordsHype : chordsUpbeat;
-  const bass = style === 'warm_cafe' ? bassCafe : style === 'hype_beat' ? bassHype : bassUpbeat;
+  // Catchy bright pop jingle melody notes (C5-E5-G5-A5-G5-E5 hook!)
+  const jingleHook = [523.25, 659.25, 783.99, 783.99, 880.0, 783.99, 659.25, 587.33];
+  const rapHook = [440.0, 0, 523.25, 587.33, 659.25, 0, 523.25, 440.0];
+
+  const chords =
+    style === 'warm_cafe'
+      ? chordsCafe
+      : style === 'hype_beat' || style === 'rap_anthem'
+      ? chordsHype
+      : chordsUpbeat;
+  const bass =
+    style === 'warm_cafe'
+      ? bassCafe
+      : style === 'hype_beat' || style === 'rap_anthem'
+      ? bassHype
+      : bassUpbeat;
 
   const totalSteps = Math.floor(durationSec / stepSec);
 
@@ -347,7 +378,45 @@ export function schedulePromoMusicTrack(
     const chord = chords[barIdx];
     const bassFreq = bass[barIdx];
 
-    if (style === 'upbeat_pop') {
+    if (style === 'jingle_pop') {
+      // Bouncy commercial song jingle: 4-on-floor kick, hand-clap snare, bubbly bass, and singable synth hook
+      if (stepInBar % 2 === 0) {
+        triggerKick(ctx, master, t, 0.52);
+      }
+      if (stepInBar === 2 || stepInBar === 6) {
+        triggerHatOrSnare(ctx, master, noiseBuffer, t, true, 0.24);
+      } else {
+        triggerHatOrSnare(ctx, master, noiseBuffer, t, false, 0.09);
+      }
+      if (stepInBar === 0 || stepInBar === 2 || stepInBar === 4 || stepInBar === 6) {
+        triggerPluckOrPad(ctx, master, bassFreq, t, stepSec * 1.4, 'triangle', 0.34);
+      }
+      if (stepInBar === 0 || stepInBar === 4) {
+        chord.forEach((f) => triggerPluckOrPad(ctx, master, f, t, stepSec * 3.4, 'sine', 0.14));
+      }
+      const melodyFreq = jingleHook[stepInBar] * (barIdx === 3 ? 0.8909 : 1);
+      triggerPluckOrPad(ctx, master, melodyFreq, t, stepSec * 0.9, 'triangle', 0.14);
+    } else if (style === 'rap_anthem') {
+      // Rhythmic anthem beat: deep sub kick, crisp boom-bap clap, rolling hats & brassy hook
+      if (stepInBar === 0 || stepInBar === 3 || stepInBar === 5) {
+        triggerKick(ctx, master, t, 0.68);
+      }
+      if (stepInBar === 2 || stepInBar === 6) {
+        triggerHatOrSnare(ctx, master, noiseBuffer, t, true, 0.3);
+      } else {
+        triggerHatOrSnare(ctx, master, noiseBuffer, t, false, stepInBar % 2 === 1 ? 0.12 : 0.07);
+      }
+      if (stepInBar === 0 || stepInBar === 3) {
+        triggerPluckOrPad(ctx, master, bassFreq * 0.75, t, stepSec * 2.5, 'sine', 0.42);
+      }
+      if (stepInBar === 0 || stepInBar === 4) {
+        chord.forEach((f) => triggerPluckOrPad(ctx, master, f, t, stepSec * 2.2, 'triangle', 0.11));
+      }
+      const hookFreq = rapHook[stepInBar];
+      if (hookFreq > 0) {
+        triggerPluckOrPad(ctx, master, hookFreq, t, stepSec * 0.95, 'sawtooth', 0.065);
+      }
+    } else if (style === 'upbeat_pop') {
       if (stepInBar === 0 || stepInBar === 4 || stepInBar === 6) {
         triggerKick(ctx, master, t, 0.55);
       }
