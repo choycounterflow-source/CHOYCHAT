@@ -131,6 +131,9 @@ import {
   type InvestPanelView,
 } from './components/InvestPanel';
 import { LoanPanel } from './components/LoanPanel';
+import { ChoyStorePanel } from './components/ChoyStorePanel';
+import { AchievementPanel } from './components/AchievementPanel';
+import { getOrCreateClientDeviceId, clearPendingReferralCode } from './utils/deviceFingerprint';
 import { SidebarRealisticIcon, type SidebarIconId } from './components/SidebarRealisticIcon';
 import { getSwertresDrawWindow } from './components/SwertresBallRow';
 import {
@@ -432,6 +435,8 @@ const VALID_PERSISTED_TABS = new Set<string>([
   'wallet',
   'choy_pro',
   'choy_wallet',
+  'choy_store',
+  'achievements',
   'subscription',
   'rules',
   'acknowledgment',
@@ -721,6 +726,8 @@ export default function App() {
     | 'wallet'
     | 'choy_pro'
     | 'choy_wallet'
+    | 'choy_store'
+    | 'achievements'
     | 'subscription'
     | 'rules'
     | 'acknowledgment'
@@ -787,6 +794,11 @@ export default function App() {
     const saved = readPersistedNavState();
     return saved.loanView === 'admin' ? 'admin' : saved.loanView === 'history' ? 'history' : 'dashboard';
   });
+  const [choyStoreView, setChoyStoreView] = useState<'store' | 'orders' | 'admin'>(() => {
+    const saved = readPersistedNavState();
+    return saved.choyStoreView === 'admin' ? 'admin' : saved.choyStoreView === 'orders' ? 'orders' : 'store';
+  });
+  const [unclaimedAchievementsCount, setUnclaimedAchievementsCount] = useState(0);
   const [choyProgramsConfig, setChoyProgramsConfig] = useState<ChoyProgramsConfig>(DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG);
   const [isUserSidebarGroupOpen, setIsUserSidebarGroupOpen] = useState(true);
   const [userDashboardData, setUserDashboardData] = useState<UserDashboardData>({
@@ -1877,6 +1889,7 @@ export default function App() {
           activeChatMobileView,
           investView,
           loanView,
+          choyStoreView,
           paymentTerminalView,
           adminChoySetupTab,
           feedCategoryFilter,
@@ -1891,6 +1904,7 @@ export default function App() {
     activeChatMobileView,
     investView,
     loanView,
+    choyStoreView,
     paymentTerminalView,
     adminChoySetupTab,
     feedCategoryFilter,
@@ -2144,6 +2158,8 @@ export default function App() {
     | 'wallet'
     | 'choy_pro'
     | 'choy_wallet'
+    | 'choy_store'
+    | 'achievements'
     | 'subscription'
     | 'rules'
     | 'acknowledgment'
@@ -2278,6 +2294,7 @@ export default function App() {
     if (tab === 'marketplace') return !featureToggles.marketplace;
     if (tab === 'wallet') return !featureToggles.wallet;
     if (tab === 'choy_wallet') return !featureToggles.choyWallet;
+    if (tab === 'choy_store') return !featureToggles.choyStore;
     if (tab === 'choy_pro') return !featureToggles.choyPro;
     if (tab === 'subscription') return !featureToggles.subscription;
     if (tab === 'payment_terminal') return !featureToggles.paymentTerminal;
@@ -2304,6 +2321,8 @@ export default function App() {
     if (tab === 'wallet') return 'Choy Wallet';
     if (tab === 'choy_pro') return 'Choy Pro';
     if (tab === 'choy_wallet') return 'Choy Coins';
+    if (tab === 'choy_store') return 'CHOY STORE';
+    if (tab === 'achievements') return 'Achievement';
     if (tab === 'subscription') return 'Subscription';
     if (tab === 'rules') return 'Rules';
     if (tab === 'acknowledgment') return 'Acknowledgment';
@@ -5727,21 +5746,46 @@ export default function App() {
     };
   }, [currentUser?.id]);
 
+  // Fetch unclaimed Achievement count on sign-in so sidebar counter stays live
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setUnclaimedAchievementsCount(0);
+      return;
+    }
+    let cancelled = false;
+    const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    fetch('/api/choy/achievements/state', { credentials: 'include', headers })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data && typeof data.unclaimedCount === 'number') {
+          setUnclaimedAchievementsCount(data.unclaimedCount);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, authToken]);
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
     setAuthSubmitting(true);
     try {
-
+      const deviceId = getOrCreateClientDeviceId();
       const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const body =
         authMode === 'register'
-          ? { name: authName.trim(), phone: authPhone.trim(), pin: authPin.trim() }
-          : { phone: authPhone.trim(), pin: authPin.trim() };
+          ? { name: authName.trim(), phone: authPhone.trim(), pin: authPin.trim(), deviceId }
+          : { phone: authPhone.trim(), pin: authPin.trim(), deviceId };
       const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Choy-Device-Id': deviceId,
+        },
         body: JSON.stringify(body)
       });
       const data = await res.json();
@@ -5772,17 +5816,20 @@ export default function App() {
     setLoginError('');
     setAuthSubmitting(true);
     try {
+      const deviceId = payload.deviceId || getOrCreateClientDeviceId();
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
+          'X-Choy-Device-Id': deviceId,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, deviceId }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Customer registration failed');
+      clearPendingReferralCode();
       setAuthToken(data.token);
       setCurrentUser(data.user);
       setAuthPin('');
@@ -9300,6 +9347,8 @@ export default function App() {
                 { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
                 { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
                 { id: 'choy_wallet', label: 'Choy Coins', iconId: 'choy_wallet' },
+                { id: 'choy_store', label: 'CHOY STORE', iconId: 'choy_store' },
+                { id: 'achievements', label: 'Achievement', iconId: 'achievements' },
                 { id: 'choy_pro', label: 'Choy Pro', iconId: 'choy_pro' },
                 { id: 'subscription', label: 'Subscription', iconId: 'subscription' },
                 { id: 'wallet', label: 'Choy Wallet', iconId: 'wallet' },
@@ -9320,6 +9369,8 @@ export default function App() {
                   ? activeTab === 'invest' && investView !== 'admin'
                   : item.id === 'loan'
                   ? activeTab === 'loan' && loanView !== 'admin'
+                  : item.id === 'choy_store'
+                  ? activeTab === 'choy_store' && choyStoreView !== 'admin'
                   : activeTab === item.id;
               return (
                 <button
@@ -9334,6 +9385,9 @@ export default function App() {
                     }
                     if (item.id === 'loan') {
                       setLoanView('dashboard');
+                    }
+                    if (item.id === 'choy_store') {
+                      setChoyStoreView('store');
                     }
                     setActiveTab(item.id);
                   }}
@@ -9361,6 +9415,15 @@ export default function App() {
                       }`}
                     >
                       {unreadChatRoomsCount}
+                    </span>
+                  )}
+                  {item.id === 'achievements' && unclaimedAchievementsCount > 0 && (
+                    <span
+                      className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+                        isActive ? 'text-white/95' : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {unclaimedAchievementsCount}
                     </span>
                   )}
                   {item.id === 'saved' && (userDashboardData.bookmarkedPostIds?.length || 0) > 0 && (
@@ -9507,6 +9570,16 @@ export default function App() {
                         onClick: () => {
                           setAdminChoySetupTab('choy_wallet');
                           setActiveTab('admin_choy_setup');
+                        },
+                      },
+                      {
+                        key: 'admin_choy_store',
+                        label: 'Set Up: CHOY STORE',
+                        iconId: 'admin_choy_store' as SidebarIconId,
+                        isActive: activeTab === 'choy_store' && choyStoreView === 'admin',
+                        onClick: () => {
+                          setChoyStoreView('admin');
+                          setActiveTab('choy_store');
                         },
                       },
                       {
@@ -11489,6 +11562,10 @@ export default function App() {
               onOpenAdminChoySetup={(subTab) => {
                 setAdminChoySetupTab(subTab);
                 setActiveTab('admin_choy_setup');
+              }}
+              onOpenChoyStore={() => {
+                setChoyStoreView('store');
+                setActiveTab('choy_store');
               }}
             />
           )}
@@ -15010,6 +15087,57 @@ export default function App() {
             />
           )}
 
+          {/* CHOY STORE — COINS REDEEM & ADMIN CATALOG */}
+          {!activeTabBlockedComingSoon && activeTab === 'choy_store' && currentUser && (
+            <ChoyStorePanel
+              currentUser={{
+                id: currentUser.id,
+                name: currentUser.name,
+                phone: currentUser.phone,
+                role: currentUser.role,
+              }}
+              authToken={authToken}
+              dashboard={userDashboardData}
+              choyProgramsConfig={choyProgramsConfig}
+              view={choyStoreView}
+              onViewChange={(next) => setChoyStoreView(next)}
+              onOwnDashboardUpdated={(next) => handleSetUserDashboardData(next)}
+              onConfigSaved={(next) => setChoyProgramsConfig(next)}
+              onOpenChoyCoins={() => setActiveTab('choy_wallet')}
+            />
+          )}
+
+          {/* ACHIEVEMENT & USER INVITE REFERRALS + CROWN COUPON CARD STOCK */}
+          {activeTab === 'achievements' && currentUser && (
+            <AchievementPanel
+              currentUser={{
+                id: currentUser.id,
+                name: currentUser.name,
+                phone: currentUser.phone,
+                role: currentUser.role,
+              }}
+              authToken={authToken}
+              dashboard={userDashboardData}
+              onOwnDashboardUpdated={(next) => {
+                handleSetUserDashboardData(next);
+                setUserDashboardMeta((prev) => ({
+                  ...prev,
+                  [currentUser.id]: {
+                    publicShowName: next.publicShowName,
+                    choyProActive: next.choyProActive,
+                    subscriptionPlan: next.subscriptionPlan,
+                    subscriptionStatus: next.subscriptionStatus,
+                  },
+                }));
+              }}
+              onUnclaimedCountChanged={(count) => setUnclaimedAchievementsCount(count)}
+              onOpenChoyStore={() => {
+                setChoyStoreView('store');
+                setActiveTab('choy_store');
+              }}
+            />
+          )}
+
           {/* NEWSFEED SETUP (ADMIN ONLY SIDEBAR VIEW) */}
           {activeTab === 'admin_newsfeeds' && isAdmin && (
             <div className="max-w-3xl mx-auto space-y-4">
@@ -16260,6 +16388,8 @@ export default function App() {
                     { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
                     { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
                     { id: 'choy_wallet', label: 'Choy Coins', iconId: 'choy_wallet' },
+                    { id: 'choy_store', label: 'CHOY STORE', iconId: 'choy_store' },
+                    { id: 'achievements', label: 'Achievement', iconId: 'achievements' },
                     { id: 'choy_pro', label: 'Choy Pro', iconId: 'choy_pro' },
                     { id: 'subscription', label: 'Subscription', iconId: 'subscription' },
                     { id: 'wallet', label: 'Choy Wallet', iconId: 'wallet' },
@@ -16281,6 +16411,8 @@ export default function App() {
                       ? activeTab === 'invest' && investView !== 'admin'
                       : item.id === 'loan'
                       ? activeTab === 'loan' && loanView !== 'admin'
+                      : item.id === 'choy_store'
+                      ? activeTab === 'choy_store' && choyStoreView !== 'admin'
                       : activeTab === item.id;
                   return (
                     <button
@@ -16295,6 +16427,9 @@ export default function App() {
                         }
                         if (item.id === 'loan') {
                           setLoanView('dashboard');
+                        }
+                        if (item.id === 'choy_store') {
+                          setChoyStoreView('store');
                         }
                         setActiveTab(item.id);
                         setIsMenuDrawerOpen(false);
@@ -16314,6 +16449,15 @@ export default function App() {
                               isActive ? 'text-amber-200' : 'text-amber-500 dark:text-amber-400'
                             }`}
                           />
+                        </span>
+                      )}
+                      {item.id === 'achievements' && unclaimedAchievementsCount > 0 && (
+                        <span
+                          className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
+                            isActive ? 'text-white/95' : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {unclaimedAchievementsCount}
                         </span>
                       )}
                       {item.id === 'saved' && (userDashboardData.bookmarkedPostIds?.length || 0) > 0 && (
@@ -16472,6 +16616,17 @@ export default function App() {
                             onClick: () => {
                               setAdminChoySetupTab('choy_wallet');
                               setActiveTab('admin_choy_setup');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_choy_store',
+                            label: 'Set Up: CHOY STORE',
+                            iconId: 'admin_choy_store' as SidebarIconId,
+                            isActive: activeTab === 'choy_store' && choyStoreView === 'admin',
+                            onClick: () => {
+                              setChoyStoreView('admin');
+                              setActiveTab('choy_store');
                               setIsMenuDrawerOpen(false);
                             },
                           },

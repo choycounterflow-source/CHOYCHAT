@@ -259,6 +259,7 @@ export interface ChoyPromoItem {
 
 export interface ChoyFeatureToggles {
   marketplace: boolean;
+  choyStore: boolean;
   wallet: boolean;
   choyWallet: boolean;
   choyPro: boolean;
@@ -275,6 +276,207 @@ export interface ChoyFeatureToggles {
   swertresLive: boolean;
   nbaHub: boolean;
 }
+
+export type ChoyStoreCategory = 'vouchers' | 'merch' | 'food' | 'perks';
+export type ChoyStoreFulfillmentKind = 'manual' | 'wallet_credit' | 'pro_pass';
+export type ChoyStoreImageKey =
+  | 'gcash_voucher'
+  | 'mobile_load'
+  | 'tumbler'
+  | 'hoodie'
+  | 'coffee_box'
+  | 'vip_pass';
+
+export interface StoredChoyStoreItem {
+  id: string;
+  title: string;
+  description: string;
+  category: ChoyStoreCategory;
+  coinCost: number;
+  stock: number;
+  fulfillmentKind: ChoyStoreFulfillmentKind;
+  walletCreditPhp?: number;
+  imageKey?: ChoyStoreImageKey;
+  imageUrl?: string;
+  featured?: boolean;
+  active: boolean;
+  redeemedCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredChoyStoreOrder {
+  id: string;
+  redemptionCode: string;
+  userId: string;
+  userName: string;
+  userPhone?: string;
+  itemId: string;
+  itemTitle: string;
+  category: ChoyStoreCategory;
+  fulfillmentKind: ChoyStoreFulfillmentKind;
+  quantity: number;
+  unitCoinCost: number;
+  totalCoins: number;
+  walletCreditPhp?: number;
+  recipientNote?: string;
+  status: 'pending' | 'processing' | 'fulfilled' | 'cancelled';
+  adminNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ReferralRewardKind = 'coins' | 'crown_coupon';
+export type CrownCouponPlan = 'starter' | 'vip_supporter';
+
+export interface ReferralMilestoneDefinition {
+  tier: number;
+  requiredInvites: number;
+  title: string;
+  description: string;
+  rewardKind: ReferralRewardKind;
+  coinsAmount?: number;
+  crownPlan?: CrownCouponPlan;
+  crownLabel?: string;
+  crownDurationDays?: number;
+  rewardLabel: string;
+}
+
+export const REFERRAL_MILESTONES: ReferralMilestoneDefinition[] = [
+  {
+    tier: 1,
+    requiredInvites: 1,
+    title: '1st Invite Milestone',
+    description: 'Invite your 1st verified friend from a unique device and IP address.',
+    rewardKind: 'coins',
+    coinsAmount: 20,
+    rewardLabel: '20 Choy Coins',
+  },
+  {
+    tier: 2,
+    requiredInvites: 2,
+    title: '2nd Invite Milestone',
+    description: 'Reach 2 verified invites who registered and logged in.',
+    rewardKind: 'coins',
+    coinsAmount: 40,
+    rewardLabel: '40 Choy Coins',
+  },
+  {
+    tier: 3,
+    requiredInvites: 3,
+    title: '3rd Invite Milestone',
+    description: 'Reach 3 verified invites who registered and logged in.',
+    rewardKind: 'coins',
+    coinsAmount: 60,
+    rewardLabel: '60 Choy Coins',
+  },
+  {
+    tier: 4,
+    requiredInvites: 4,
+    title: '4th Invite Milestone',
+    description: 'Unlock a 1-Month Free Starter Crown coupon card in your Card Stock.',
+    rewardKind: 'crown_coupon',
+    crownPlan: 'starter',
+    crownLabel: 'Starter Crown',
+    crownDurationDays: 30,
+    rewardLabel: '1 Month Free Starter Crown',
+  },
+  {
+    tier: 5,
+    requiredInvites: 5,
+    title: '5th Invite Milestone',
+    description: 'Unlock a 1-Month Free Enterprise Crown coupon card in your Card Stock.',
+    rewardKind: 'crown_coupon',
+    crownPlan: 'vip_supporter',
+    crownLabel: 'Enterprise Crown',
+    crownDurationDays: 30,
+    rewardLabel: '1 Month Free Enterprise Crown',
+  },
+];
+
+export interface StoredDeviceIpRegistryEntry {
+  firstUserId: string;
+  firstUserName: string;
+  registeredAt: string;
+  accountUserIds: string[];
+}
+
+export interface StoredReferralRecord {
+  id: string;
+  inviterUserId: string;
+  inviterName: string;
+  inviteeUserId: string;
+  inviteeName: string;
+  referralCodeUsed: string;
+  inviteeIp: string;
+  inviteeDeviceId: string;
+  status: 'pending_login' | 'qualified' | 'blocked_duplicate';
+  blockReason?: string;
+  registeredAt: string;
+  qualifiedAt?: string;
+}
+
+export interface StoredAchievementRecord {
+  id: string;
+  userId: string;
+  tier: number;
+  title: string;
+  description: string;
+  rewardKind: ReferralRewardKind;
+  coinsAmount?: number;
+  crownPlan?: CrownCouponPlan;
+  crownLabel?: string;
+  crownDurationDays?: number;
+  rewardLabel: string;
+  sourceReferralId?: string;
+  sourceInviteeName?: string;
+  status: 'unclaimed' | 'claimed';
+  earnedAt: string;
+  claimedAt?: string;
+  issuedCouponId?: string;
+}
+
+export interface StoredCrownCoupon {
+  id: string;
+  code: string;
+  userId: string;
+  achievementId: string;
+  tier: number;
+  crownPlan: CrownCouponPlan;
+  title: string;
+  crownLabel: string;
+  durationDays: number;
+  status: 'available' | 'used';
+  claimedAt: string;
+  usedAt?: string;
+  expiresAt?: string;
+}
+
+export interface StoredReferralAchievementState {
+  userCodes: Record<string, string>;
+  registeredIps: Record<string, StoredDeviceIpRegistryEntry>;
+  registeredDevices: Record<string, StoredDeviceIpRegistryEntry>;
+  userLastKnownIp: Record<string, string>;
+  userLastKnownDevice: Record<string, string>;
+  referrals: StoredReferralRecord[];
+  achievements: StoredAchievementRecord[];
+  coupons: StoredCrownCoupon[];
+  updatedAt: string;
+}
+
+const DEFAULT_REFERRAL_ACHIEVEMENT_STATE: StoredReferralAchievementState = {
+  userCodes: {},
+  registeredIps: {},
+  registeredDevices: {},
+  userLastKnownIp: {},
+  userLastKnownDevice: {},
+  referrals: [],
+  achievements: [],
+  coupons: [],
+  updatedAt: new Date().toISOString(),
+};
 
 export interface StoredSwertresOfficialResult {
   drawTime: string;
@@ -1107,6 +1309,7 @@ export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
   promos: [],
   featureToggles: {
     marketplace: true,
+    choyStore: true,
     wallet: true,
     choyWallet: true,
     choyPro: true,
@@ -1193,6 +1396,100 @@ export const DEFAULT_INVEST_PRODUCTS: StoredInvestProduct[] = [
     durationDays: 30,
     badge: 'VIP',
     active: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+export const DEFAULT_CHOY_STORE_ITEMS: StoredChoyStoreItem[] = [
+  {
+    id: 'store_gcash_voucher_100',
+    title: '₱100 Choy Wallet Cash Voucher',
+    description: 'Instantly credits ₱100.00 directly into your Choy Wallet balance with an official redemption code.',
+    category: 'vouchers',
+    coinCost: 1000,
+    stock: 200,
+    fulfillmentKind: 'wallet_credit',
+    walletCreditPhp: 100,
+    imageKey: 'gcash_voucher',
+    featured: true,
+    active: true,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_mobile_load_100',
+    title: '₱100 Prepaid Mobile Load',
+    description: 'Regular ₱100 load or promo credit for Globe, TM, Smart, TNT, or DITO. Enter your mobile number at checkout.',
+    category: 'vouchers',
+    coinCost: 950,
+    stock: 150,
+    fulfillmentKind: 'manual',
+    imageKey: 'mobile_load',
+    featured: true,
+    active: true,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_insulated_tumbler',
+    title: 'Choy Signature Insulated Tumbler',
+    description: 'Double-walled 16oz matte forest-green stainless tumbler with brushed brass lid. Keeps drinks cold for 18 hours.',
+    category: 'merch',
+    coinCost: 2500,
+    stock: 40,
+    fulfillmentKind: 'manual',
+    imageKey: 'tumbler',
+    featured: true,
+    active: true,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_heavyweight_hoodie',
+    title: 'Choy Heavyweight Cotton Hoodie',
+    description: '420gsm washed charcoal cotton fleece pullover hoodie with relaxed structured fit. Specify size (S–XXL) in note.',
+    category: 'merch',
+    coinCost: 4200,
+    stock: 25,
+    fulfillmentKind: 'manual',
+    imageKey: 'hoodie',
+    featured: false,
+    active: true,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_coffee_pastry_box',
+    title: 'Artisanal Iced Coffee & Pastry Box',
+    description: 'One signature iced latte paired with two freshly baked butter croissants — redeemable for pickup or local delivery.',
+    category: 'food',
+    coinCost: 1200,
+    stock: 60,
+    fulfillmentKind: 'manual',
+    imageKey: 'coffee_box',
+    featured: false,
+    active: true,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_pro_vip_pass',
+    title: '30-Day Choy Pro VIP Pass',
+    description: 'Instant activation of Choy Pro VIP perks, golden crown badge, priority tools, and zero platform fees for 30 days.',
+    category: 'perks',
+    coinCost: 1500,
+    stock: 500,
+    fulfillmentKind: 'pro_pass',
+    imageKey: 'vip_pass',
+    featured: true,
+    active: true,
+    redeemedCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   },
@@ -1320,6 +1617,7 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
     promos,
     featureToggles: {
       marketplace: rawToggles.marketplace !== false,
+      choyStore: rawToggles.choyStore !== false,
       wallet: rawToggles.wallet !== false,
       choyWallet: rawToggles.choyWallet !== false,
       choyPro: rawToggles.choyPro !== false,
@@ -1713,6 +2011,19 @@ export class ChoyStore {
   private memLoanConfig: StoredLoanConfig = { ...DEFAULT_LOAN_CONFIG };
   private memLoanApplications: StoredLoanApplication[] = [];
   private memLoanPayments: StoredLoanPayment[] = [];
+  private memChoyStoreItems: StoredChoyStoreItem[] = [...DEFAULT_CHOY_STORE_ITEMS];
+  private memChoyStoreOrders: StoredChoyStoreOrder[] = [];
+  private memReferralState: StoredReferralAchievementState = {
+    ...DEFAULT_REFERRAL_ACHIEVEMENT_STATE,
+    userCodes: {},
+    registeredIps: {},
+    registeredDevices: {},
+    userLastKnownIp: {},
+    userLastKnownDevice: {},
+    referrals: [],
+    achievements: [],
+    coupons: [],
+  };
   private memPrivateKycAssets: StoredPrivateKycAsset[] = [];
   private memActivityLogs: StoredSystemActivityLog[] = [
     {
@@ -1999,6 +2310,17 @@ export class ChoyStore {
       if (Array.isArray(data.loanPayments)) {
         this.memLoanPayments = data.loanPayments as StoredLoanPayment[];
       }
+      if (Array.isArray(data.choyStoreItems) && data.choyStoreItems.length > 0) {
+        this.memChoyStoreItems = data.choyStoreItems as StoredChoyStoreItem[];
+      }
+      if (Array.isArray(data.choyStoreOrders)) {
+        this.memChoyStoreOrders = data.choyStoreOrders as StoredChoyStoreOrder[];
+      }
+      if (data.referralState && typeof data.referralState === 'object') {
+        this.memReferralState = this.normalizeReferralAchievementState(
+          data.referralState as Partial<StoredReferralAchievementState>
+        );
+      }
       if (Array.isArray(data.privateKycAssets)) {
         this.memPrivateKycAssets = data.privateKycAssets as StoredPrivateKycAsset[];
       }
@@ -2089,6 +2411,9 @@ export class ChoyStore {
           loanConfig: this.memLoanConfig,
           loanApplications: this.memLoanApplications,
           loanPayments: this.memLoanPayments,
+          choyStoreItems: this.memChoyStoreItems,
+          choyStoreOrders: this.memChoyStoreOrders,
+          referralState: this.memReferralState,
           privateKycAssets: this.memPrivateKycAssets,
           activityLogs: this.memActivityLogs,
           errorLogs: this.memErrorLogs,
@@ -6275,6 +6600,129 @@ export class ChoyStore {
     this.memLoanPayments = cleaned;
     await this.persistMemory();
     return cleaned;
+  }
+
+  public async listChoyStoreItems(): Promise<StoredChoyStoreItem[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['choy_store_items']);
+      if (Array.isArray(res.rows[0]?.data)) {
+        return res.rows[0].data as StoredChoyStoreItem[];
+      }
+      return [...DEFAULT_CHOY_STORE_ITEMS];
+    }
+    return [...this.memChoyStoreItems];
+  }
+
+  public async saveChoyStoreItems(items: StoredChoyStoreItem[]): Promise<StoredChoyStoreItem[]> {
+    await this.ready();
+    const cleaned = items.slice(0, 200);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['choy_store_items', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memChoyStoreItems = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async listChoyStoreOrders(): Promise<StoredChoyStoreOrder[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['choy_store_orders']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredChoyStoreOrder[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memChoyStoreOrders].sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+  }
+
+  public async saveChoyStoreOrders(orders: StoredChoyStoreOrder[]): Promise<StoredChoyStoreOrder[]> {
+    await this.ready();
+    const cleaned = orders.slice(0, 2000);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['choy_store_orders', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memChoyStoreOrders = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  private normalizeReferralAchievementState(
+    raw?: Partial<StoredReferralAchievementState> | null
+  ): StoredReferralAchievementState {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      userCodes: src.userCodes && typeof src.userCodes === 'object' ? { ...src.userCodes } : {},
+      registeredIps:
+        src.registeredIps && typeof src.registeredIps === 'object' ? { ...src.registeredIps } : {},
+      registeredDevices:
+        src.registeredDevices && typeof src.registeredDevices === 'object'
+          ? { ...src.registeredDevices }
+          : {},
+      userLastKnownIp:
+        src.userLastKnownIp && typeof src.userLastKnownIp === 'object'
+          ? { ...src.userLastKnownIp }
+          : {},
+      userLastKnownDevice:
+        src.userLastKnownDevice && typeof src.userLastKnownDevice === 'object'
+          ? { ...src.userLastKnownDevice }
+          : {},
+      referrals: Array.isArray(src.referrals) ? src.referrals.slice(0, 5000) : [],
+      achievements: Array.isArray(src.achievements) ? src.achievements.slice(0, 5000) : [],
+      coupons: Array.isArray(src.coupons) ? src.coupons.slice(0, 5000) : [],
+      updatedAt: typeof src.updatedAt === 'string' && src.updatedAt ? src.updatedAt : new Date().toISOString(),
+    };
+  }
+
+  public async getReferralAchievementState(): Promise<StoredReferralAchievementState> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', [
+        'referral_achievements_v1',
+      ]);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeReferralAchievementState(
+          res.rows[0].data as Partial<StoredReferralAchievementState>
+        );
+      }
+      return this.normalizeReferralAchievementState(DEFAULT_REFERRAL_ACHIEVEMENT_STATE);
+    }
+    return this.normalizeReferralAchievementState(this.memReferralState);
+  }
+
+  public async saveReferralAchievementState(
+    next: StoredReferralAchievementState
+  ): Promise<StoredReferralAchievementState> {
+    await this.ready();
+    const normalized = this.normalizeReferralAchievementState({
+      ...next,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['referral_achievements_v1', JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memReferralState = normalized;
+    await this.persistMemory();
+    return normalized;
   }
 
   private mapPaymentTerminalTxRow(r: Record<string, unknown>): StoredPaymentTerminalTx {

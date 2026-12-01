@@ -254,6 +254,7 @@ interface UserDashboardSectionProps {
   onDashboardUpdated?: (next: UserDashboardData) => void;
   choyProgramsConfig?: ChoyProgramsConfig;
   onOpenAdminChoySetup?: (tab: AdminChoySetupTab) => void;
+  onOpenChoyStore?: () => void;
   authToken?: string | null;
   posts?: SavedFeedPostItem[];
   onToggleBookmarkPost?: (postId: string, mode?: 'toggle' | 'remove') => void;
@@ -395,6 +396,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   onDashboardUpdated,
   choyProgramsConfig,
   onOpenAdminChoySetup,
+  onOpenChoyStore,
   authToken,
   posts = [],
   onToggleBookmarkPost,
@@ -1940,16 +1942,28 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               {walletCfg.topUpInstructions}
             </div>
           </div>
-          {currentUser.role === 'admin' && onOpenAdminChoySetup && (
-            <button
-              type="button"
-              onClick={() => onOpenAdminChoySetup('choy_wallet')}
-              className="px-4 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-900 text-amber-300 text-xs font-black inline-flex items-center gap-1.5 shadow shrink-0 transition"
-            >
-              <Settings2 className="w-4 h-4" />
-              <span>Admin Set Up Choy Coins</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenChoyStore && (
+              <button
+                type="button"
+                onClick={() => onOpenChoyStore()}
+                className="px-4 py-2.5 rounded-xl bg-white hover:bg-amber-50 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 shadow transition"
+              >
+                <ShoppingBag className="w-4 h-4 text-amber-600" />
+                <span>Redeem in CHOY STORE</span>
+              </button>
+            )}
+            {currentUser.role === 'admin' && onOpenAdminChoySetup && (
+              <button
+                type="button"
+                onClick={() => onOpenAdminChoySetup('choy_wallet')}
+                className="px-4 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-900 text-amber-300 text-xs font-black inline-flex items-center gap-1.5 shadow transition"
+              >
+                <Settings2 className="w-4 h-4" />
+                <span>Admin Set Up Choy Coins</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Realistic ChoyBank Virtual Card */}

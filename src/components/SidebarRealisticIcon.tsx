@@ -12,6 +12,8 @@ export type SidebarIconId =
   | 'messages'
   | 'groupchat'
   | 'marketplace'
+  | 'choy_store'
+  | 'achievements'
   | 'payment_terminal'
   | 'choy_wallet'
   | 'choy_pro'
@@ -36,6 +38,7 @@ export type SidebarIconId =
   | 'admin_choy_pro'
   | 'admin_choy_promo'
   | 'admin_choy_wallet'
+  | 'admin_choy_store'
   | 'admin_payment_terminal'
   | 'admin_invest'
   | 'admin_loan'
@@ -78,6 +81,8 @@ const STUDIO_MATERIALS: Record<SidebarIconId, StudioMaterial> = {
   messages: { rim: '#38BDF8', accentLight: '#7DD3FC', accentMid: '#0284C7', accentDark: '#0C4A6E', glow: '#38BDF8' },
   groupchat: { rim: '#818CF8', accentLight: '#C7D2FE', accentMid: '#4F46E5', accentDark: '#312E81', glow: '#6366F1' },
   marketplace: { rim: '#FB923C', accentLight: '#FED7AA', accentMid: '#EA580C', accentDark: '#9A3412', glow: '#F97316' },
+  choy_store: { rim: '#FBBF24', accentLight: '#FEF3C7', accentMid: '#D97706', accentDark: '#78350F', glow: '#F59E0B' },
+  achievements: { rim: '#FCD34D', accentLight: '#FEF9C3', accentMid: '#D97706', accentDark: '#78350F', glow: '#F59E0B' },
   payment_terminal: { rim: '#38BDF8', accentLight: '#BAE6FD', accentMid: '#0284C7', accentDark: '#0C4A6E', glow: '#0EA5E9' },
   choy_wallet: { rim: '#FBBF24', accentLight: '#FDE68A', accentMid: '#D97706', accentDark: '#78350F', glow: '#F59E0B' },
   choy_pro: { rim: '#FCD34D', accentLight: '#FEF08A', accentMid: '#D97706', accentDark: '#713F12', glow: '#F59E0B' },
@@ -103,6 +108,7 @@ const STUDIO_MATERIALS: Record<SidebarIconId, StudioMaterial> = {
   admin_choy_pro: { rim: '#FCD34D', accentLight: '#FEF9C3', accentMid: '#D97706', accentDark: '#713F12', glow: '#F59E0B' },
   admin_choy_promo: { rim: '#FB7185', accentLight: '#FFE4E6', accentMid: '#E11D48', accentDark: '#881337', glow: '#F43F5E' },
   admin_choy_wallet: { rim: '#FBBF24', accentLight: '#FEF3C7', accentMid: '#D97706', accentDark: '#78350F', glow: '#F59E0B' },
+  admin_choy_store: { rim: '#FBBF24', accentLight: '#FEF3C7', accentMid: '#D97706', accentDark: '#78350F', glow: '#F59E0B' },
   admin_payment_terminal: { rim: '#38BDF8', accentLight: '#E0F2FE', accentMid: '#0284C7', accentDark: '#0C4A6E', glow: '#0EA5E9' },
   admin_invest: { rim: '#60A5FA', accentLight: '#DBEAFE', accentMid: '#2563EB', accentDark: '#172554', glow: '#3B82F6' },
   admin_loan: { rim: '#FB923C', accentLight: '#FFEDD5', accentMid: '#EA580C', accentDark: '#7C2D12', glow: '#F97316' },
@@ -198,6 +204,16 @@ function renderStudioSculpt(
           <circle cx="24.5" cy="17.5" r="1.2" fill={gold} />
         </g>
       );
+    case 'choy_store':
+    case 'admin_choy_store':
+      return (
+        <g filter={`url(#${ids.shadow})`}>
+          <path d="M9.5 15.5l2.2-5h16.6l2.2 5z" fill={gold} stroke="#FEF3C7" strokeWidth="0.8" strokeLinejoin="round" />
+          <rect x="10.5" y="15.5" width="19" height="14.5" rx="2.5" fill={accent} stroke="#FDE68A" strokeWidth="0.9" />
+          <circle cx="20" cy="23" r="4.6" fill={gold} stroke="#FEF9C3" strokeWidth="0.9" />
+          <circle cx="20" cy="23" r="2.2" fill="#78350F" opacity="0.85" />
+        </g>
+      );
     case 'payment_terminal':
     case 'admin_payment_terminal':
       return (
@@ -238,6 +254,18 @@ function renderStudioSculpt(
           <circle cx="13.5" cy="23.8" r="1.3" fill="#FFFFFF" />
           <circle cx="26.5" cy="23.8" r="1.3" fill="#FFFFFF" />
           <circle cx="20" cy="10.2" r="1.5" fill="#FEF9C3" />
+        </g>
+      );
+    case 'achievements':
+      return (
+        <g filter={`url(#${ids.shadow})`}>
+          {/* Sculpted championship trophy cup & pedestal */}
+          <path d="M13 10h14v7.5c0 4-3.1 7-7 7s-7-3-7-7V10z" fill={gold} stroke="#FEF08A" strokeWidth="0.9" />
+          <path d="M13 12.2H9.5c0 3.6 1.8 5.5 4.2 5.8" fill="none" stroke={gold} strokeWidth="2.1" strokeLinecap="round" />
+          <path d="M27 12.2h3.5c0 3.6-1.8 5.5-4.2 5.8" fill="none" stroke={gold} strokeWidth="2.1" strokeLinecap="round" />
+          <rect x="18.2" y="24.2" width="3.6" height="4.2" rx="1" fill={gold} />
+          <rect x="13.5" y="28.2" width="13" height="3.2" rx="1.4" fill={metal} stroke="#FEF08A" strokeWidth="0.7" />
+          <circle cx="20" cy="16.5" r="2.2" fill="#FFFFFF" opacity="0.9" />
         </g>
       );
     case 'subscription':

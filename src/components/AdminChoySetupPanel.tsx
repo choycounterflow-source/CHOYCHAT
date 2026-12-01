@@ -8,6 +8,7 @@ import {
   CreditCard,
   Crown,
   FileCheck2,
+  Gift,
   Loader2,
   Mail,
   MessageSquare,
@@ -47,6 +48,7 @@ export interface ChoyPromoItem {
 
 export interface ChoyFeatureToggles {
   marketplace: boolean;
+  choyStore: boolean;
   wallet: boolean;
   choyWallet: boolean;
   choyPro: boolean;
@@ -66,6 +68,7 @@ export interface ChoyFeatureToggles {
 
 export const DEFAULT_FEATURE_TOGGLES: ChoyFeatureToggles = {
   marketplace: true,
+  choyStore: true,
   wallet: true,
   choyWallet: true,
   choyPro: true,
@@ -176,6 +179,12 @@ const FEATURE_TOGGLE_CATALOG: Array<{
     label: 'Food Store & Marketplace',
     description: 'Food, Groceries, Medicines, and Appliances ordering store',
     icon: ShoppingBag,
+  },
+  {
+    key: 'choyStore',
+    label: 'CHOY STORE',
+    description: 'Redeem Choy Coins for vouchers, mobile load, merch, treats, and VIP passes',
+    icon: Gift,
   },
   {
     key: 'wallet',
@@ -526,6 +535,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
       marketplace: enabled,
       wallet: enabled,
       choyWallet: enabled,
+      choyStore: enabled,
       choyPro: enabled,
       subscription: enabled,
       paymentTerminal: enabled,

@@ -25,6 +25,7 @@ import {
   CustomerRegistrationForm,
   type CustomerRegistrationPayload,
 } from './CustomerRegistrationForm';
+import { capturePendingReferralCodeFromUrl } from '../utils/deviceFingerprint';
 import { PWAInstallButton } from './PWAInstallButton';
 import { OfflineIndicator } from './OfflineIndicator';
 
@@ -285,8 +286,16 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
   onFirstRunAdminSubmit,
   onCustomerRegisterSubmit,
 }) => {
-  const [page, setPage] = useState<PublicPageId>('home');
+  const [page, setPage] = useState<PublicPageId>(() =>
+    capturePendingReferralCodeFromUrl() ? 'auth' : 'home'
+  );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    if (capturePendingReferralCodeFromUrl()) {
+      setAuthMode('register');
+    }
+  }, [setAuthMode]);
   const [articles, setArticles] = useState<PublicBlogPost[]>(FALLBACK_PUBLIC_ARTICLES);
   const [featuredFood, setFeaturedFood] = useState<FeaturedFoodDish[]>(FALLBACK_FEATURED_FOOD);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');

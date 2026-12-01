@@ -38,6 +38,16 @@ import {
   type StoredAnnouncement,
   type StoredChatGroup,
   type WalletTxItem,
+  type StoredChoyStoreItem,
+  type StoredChoyStoreOrder,
+  type ChoyStoreCategory,
+  type ChoyStoreFulfillmentKind,
+  type ChoyStoreImageKey,
+  REFERRAL_MILESTONES,
+  type StoredReferralAchievementState,
+  type StoredReferralRecord,
+  type StoredAchievementRecord,
+  type StoredCrownCoupon,
   type PaymentTerminalChannelId,
   type PaymentTerminalPurpose,
   type StoredPaymentTerminalTx,
@@ -1712,6 +1722,352 @@ app.get('/api/admin/private-kyc/file/:assetId', requireAuth, requireAdmin, async
   }
 });
 
+const DEVICE_COOKIE_NAME = 'choy_device_id';
+
+function readCookieByName(req: Request, name: string): string {
+  const raw = req.headers.cookie;
+  if (!raw) return '';
+  const parts = raw.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return '';
+}
+
+function extractNormalizedClientIp(req: Request): string {
+  const cfIp = typeof req.headers['cf-connecting-ip'] === 'string' ? req.headers['cf-connecting-ip'].trim() : '';
+  const xff = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : '';
+  const remote = req.socket?.remoteAddress || req.ip || '';
+  const raw = cfIp || xff || remote || 'unknown';
+  return raw.replace(/^::ffff:/i, '').trim().toLowerCase().slice(0, 64) || 'unknown';
+}
+
+function resolveClientDeviceId(req: Request): string {
+  const fromCookie = readCookieByName(req, DEVICE_COOKIE_NAME).trim();
+  if (/^[a-zA-Z0-9_-]{12,64}$/.test(fromCookie)) {
+    return fromCookie;
+  }
+  const fromHeader = typeof req.headers['x-choy-device-id'] === 'string' ? req.headers['x-choy-device-id'].trim() : '';
+  if (/^[a-zA-Z0-9_-]{12,64}$/.test(fromHeader)) {
+    return fromHeader;
+  }
+  const fromBody = typeof req.body?.deviceId === 'string' ? req.body.deviceId.trim() : '';
+  if (/^[a-zA-Z0-9_-]{12,64}$/.test(fromBody)) {
+    return fromBody;
+  }
+  return `dev_${crypto.randomBytes(16).toString('hex')}`;
+}
+
+function appendDeviceIdCookie(req: Request, res: Response, deviceId: string) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
+  const attrs = [
+    `${DEVICE_COOKIE_NAME}=${encodeURIComponent(deviceId)}`,
+    'Path=/',
+    'HttpOnly',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+    `Max-Age=${60 * 60 * 24 * 365}`,
+  ];
+  if (isHttps) {
+    attrs.push('Secure');
+    attrs.push('Partitioned');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+function generateUniqueReferralCode(existingCodes: Set<string>): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const bytes = crypto.randomBytes(6);
+    let suffix = '';
+    for (let i = 0; i < 6; i++) {
+      suffix += chars[bytes[i] % chars.length];
+    }
+    const candidate = `CHOY-${suffix}`;
+    if (!existingCodes.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `CHOY-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+function ensureUserReferralCodeInState(state: StoredReferralAchievementState, userId: string): { code: string; changed: boolean } {
+  const existing = state.userCodes[userId];
+  if (existing && /^[A-Z0-9-]{6,24}$/.test(existing)) {
+    return { code: existing, changed: false };
+  }
+  const used = new Set(Object.values(state.userCodes));
+  const code = generateUniqueReferralCode(used);
+  state.userCodes[userId] = code;
+  return { code, changed: true };
+}
+
+function generateCrownCouponCode(crownPlan: 'starter' | 'vip_supporter'): string {
+  const prefix = crownPlan === 'vip_supporter' ? 'CROWN-ENT-' : 'CROWN-STR-';
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(6);
+  let suffix = '';
+  for (let i = 0; i < 6; i++) {
+    suffix += chars[bytes[i] % chars.length];
+  }
+  return `${prefix}${suffix}`;
+}
+
+function syncInviterAchievementMilestones(
+  state: StoredReferralAchievementState,
+  inviterUserId: string,
+  triggerReferral?: StoredReferralRecord
+): number {
+  const qualifiedCount = state.referrals.filter(
+    (r) => r.inviterUserId === inviterUserId && r.status === 'qualified'
+  ).length;
+  const now = new Date().toISOString();
+  let newlyAwarded = 0;
+
+  for (const milestone of REFERRAL_MILESTONES) {
+    if (qualifiedCount < milestone.requiredInvites) continue;
+    const alreadyExists = state.achievements.some(
+      (a) => a.userId === inviterUserId && a.tier === milestone.tier
+    );
+    if (alreadyExists) continue;
+
+    const record: StoredAchievementRecord = {
+      id: `ach_${Date.now().toString(36)}_${milestone.tier}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: inviterUserId,
+      tier: milestone.tier,
+      title: milestone.title,
+      description: milestone.description,
+      rewardKind: milestone.rewardKind,
+      coinsAmount: milestone.coinsAmount,
+      crownPlan: milestone.crownPlan,
+      crownLabel: milestone.crownLabel,
+      crownDurationDays: milestone.crownDurationDays,
+      rewardLabel: milestone.rewardLabel,
+      sourceReferralId: triggerReferral?.id,
+      sourceInviteeName: triggerReferral?.inviteeName,
+      status: 'unclaimed',
+      earnedAt: now,
+    };
+    state.achievements.unshift(record);
+    newlyAwarded += 1;
+  }
+  return newlyAwarded;
+}
+
+async function processRegistrationReferralAndRegistry(params: {
+  user: StoredUser;
+  rawReferralCode: string;
+  clientIp: string;
+  deviceId: string;
+}): Promise<{ outcome: 'none' | 'qualified' | 'blocked_duplicate' | 'invalid_code'; message?: string }> {
+  const state = await store.getReferralAchievementState();
+  const now = new Date().toISOString();
+  const cleanIp = params.clientIp || 'unknown';
+  const cleanDevice = params.deviceId || 'unknown';
+
+  // Ensure the newly registered user immediately has their own referral code
+  ensureUserReferralCodeInState(state, params.user.id);
+
+  // Check BEFORE mutating registry whether this IP or device has EVER registered an account previously
+  const priorIpEntry = cleanIp !== 'unknown' ? state.registeredIps[cleanIp] : undefined;
+  const priorDeviceEntry = cleanDevice !== 'unknown' ? state.registeredDevices[cleanDevice] : undefined;
+  const ipAlreadyUsedByAnother = Boolean(
+    priorIpEntry && priorIpEntry.accountUserIds.some((uid) => uid !== params.user.id)
+  );
+  const deviceAlreadyUsedByAnother = Boolean(
+    priorDeviceEntry && priorDeviceEntry.accountUserIds.some((uid) => uid !== params.user.id)
+  );
+
+  // Always record this account's IP and Device in the registry (even if no referral code was entered)
+  if (cleanIp !== 'unknown') {
+    if (!state.registeredIps[cleanIp]) {
+      state.registeredIps[cleanIp] = {
+        firstUserId: params.user.id,
+        firstUserName: params.user.name,
+        registeredAt: now,
+        accountUserIds: [params.user.id],
+      };
+    } else if (!state.registeredIps[cleanIp].accountUserIds.includes(params.user.id)) {
+      state.registeredIps[cleanIp].accountUserIds.push(params.user.id);
+    }
+    state.userLastKnownIp[params.user.id] = cleanIp;
+  }
+  if (cleanDevice !== 'unknown') {
+    if (!state.registeredDevices[cleanDevice]) {
+      state.registeredDevices[cleanDevice] = {
+        firstUserId: params.user.id,
+        firstUserName: params.user.name,
+        registeredAt: now,
+        accountUserIds: [params.user.id],
+      };
+    } else if (!state.registeredDevices[cleanDevice].accountUserIds.includes(params.user.id)) {
+      state.registeredDevices[cleanDevice].accountUserIds.push(params.user.id);
+    }
+    state.userLastKnownDevice[params.user.id] = cleanDevice;
+  }
+
+  const normalizedCode = params.rawReferralCode
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .trim();
+
+  if (!normalizedCode) {
+    await store.saveReferralAchievementState(state);
+    return { outcome: 'none' };
+  }
+
+  // Locate inviter by referral code
+  const inviterEntry = Object.entries(state.userCodes).find(([, code]) => code === normalizedCode);
+  if (!inviterEntry) {
+    await store.saveReferralAchievementState(state);
+    return { outcome: 'invalid_code', message: 'Referral code was not found.' };
+  }
+
+  const inviterUserId = inviterEntry[0];
+  if (inviterUserId === params.user.id) {
+    await store.saveReferralAchievementState(state);
+    return { outcome: 'blocked_duplicate', message: 'Self-referral is not allowed.' };
+  }
+
+  const inviterUser = await store.getUserById(inviterUserId);
+  const inviterName = inviterUser?.name || 'Member';
+
+  // Enforce strict 1-device / 1-IP anti-abuse rule (also check against inviter's own IP / Device)
+  const matchesInviterIp = cleanIp !== 'unknown' && state.userLastKnownIp[inviterUserId] === cleanIp;
+  const matchesInviterDevice = cleanDevice !== 'unknown' && state.userLastKnownDevice[inviterUserId] === cleanDevice;
+
+  const duplicateReasonParts: string[] = [];
+  if (ipAlreadyUsedByAnother || matchesInviterIp) duplicateReasonParts.push('IP address already registered');
+  if (deviceAlreadyUsedByAnother || matchesInviterDevice) duplicateReasonParts.push('device already registered');
+
+  if (duplicateReasonParts.length > 0) {
+    const blockedRecord: StoredReferralRecord = {
+      id: `ref_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      inviterUserId,
+      inviterName,
+      inviteeUserId: params.user.id,
+      inviteeName: params.user.name,
+      referralCodeUsed: normalizedCode,
+      inviteeIp: cleanIp,
+      inviteeDeviceId: cleanDevice,
+      status: 'blocked_duplicate',
+      blockReason: `Not eligible: same ${duplicateReasonParts.join(' and ')} on another account.`,
+      registeredAt: now,
+    };
+    state.referrals.unshift(blockedRecord);
+    await store.saveReferralAchievementState(state);
+    broadcastSync('achievements');
+    return {
+      outcome: 'blocked_duplicate',
+      message: blockedRecord.blockReason,
+    };
+  }
+
+  // Qualified! Account created and logged in immediately with unique IP + unique Device
+  const qualifiedRecord: StoredReferralRecord = {
+    id: `ref_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+    inviterUserId,
+    inviterName,
+    inviteeUserId: params.user.id,
+    inviteeName: params.user.name,
+    referralCodeUsed: normalizedCode,
+    inviteeIp: cleanIp,
+    inviteeDeviceId: cleanDevice,
+    status: 'qualified',
+    registeredAt: now,
+    qualifiedAt: now,
+  };
+  state.referrals.unshift(qualifiedRecord);
+  syncInviterAchievementMilestones(state, inviterUserId, qualifiedRecord);
+  await store.saveReferralAchievementState(state);
+  broadcastSync('achievements');
+  return {
+    outcome: 'qualified',
+    message: `Invite verified! ${inviterName} received credit toward their Achievement rewards.`,
+  };
+}
+
+async function recordLoginDeviceIpAndVerifyReferral(user: StoredUser, clientIp: string, deviceId: string) {
+  const state = await store.getReferralAchievementState();
+  const now = new Date().toISOString();
+  const cleanIp = clientIp || 'unknown';
+  const cleanDevice = deviceId || 'unknown';
+  let changed = ensureUserReferralCodeInState(state, user.id).changed;
+
+  if (cleanIp !== 'unknown') {
+    if (state.userLastKnownIp[user.id] !== cleanIp) {
+      state.userLastKnownIp[user.id] = cleanIp;
+      changed = true;
+    }
+    if (!state.registeredIps[cleanIp]) {
+      state.registeredIps[cleanIp] = {
+        firstUserId: user.id,
+        firstUserName: user.name,
+        registeredAt: now,
+        accountUserIds: [user.id],
+      };
+      changed = true;
+    } else if (!state.registeredIps[cleanIp].accountUserIds.includes(user.id)) {
+      state.registeredIps[cleanIp].accountUserIds.push(user.id);
+      changed = true;
+    }
+  }
+
+  if (cleanDevice !== 'unknown') {
+    if (state.userLastKnownDevice[user.id] !== cleanDevice) {
+      state.userLastKnownDevice[user.id] = cleanDevice;
+      changed = true;
+    }
+    if (!state.registeredDevices[cleanDevice]) {
+      state.registeredDevices[cleanDevice] = {
+        firstUserId: user.id,
+        firstUserName: user.name,
+        registeredAt: now,
+        accountUserIds: [user.id],
+      };
+      changed = true;
+    } else if (!state.registeredDevices[cleanDevice].accountUserIds.includes(user.id)) {
+      state.registeredDevices[cleanDevice].accountUserIds.push(user.id);
+      changed = true;
+    }
+  }
+
+  // If any referral for this invitee is still waiting for first login, finalize it now
+  const pendingIdx = state.referrals.findIndex(
+    (r) => r.inviteeUserId === user.id && r.status === 'pending_login'
+  );
+  if (pendingIdx >= 0) {
+    const rec = state.referrals[pendingIdx];
+    const matchesInviterIp = cleanIp !== 'unknown' && state.userLastKnownIp[rec.inviterUserId] === cleanIp;
+    const matchesInviterDevice = cleanDevice !== 'unknown' && state.userLastKnownDevice[rec.inviterUserId] === cleanDevice;
+    if (matchesInviterIp || matchesInviterDevice) {
+      state.referrals[pendingIdx] = {
+        ...rec,
+        status: 'blocked_duplicate',
+        blockReason: 'Not eligible: same device or IP address as inviter.',
+      };
+    } else {
+      const qualified = { ...rec, status: 'qualified' as const, qualifiedAt: now };
+      state.referrals[pendingIdx] = qualified;
+      syncInviterAchievementMilestones(state, rec.inviterUserId, qualified);
+    }
+    changed = true;
+    broadcastSync('achievements');
+  }
+
+  if (changed) {
+    await store.saveReferralAchievementState(state);
+  }
+}
+
 app.post('/api/auth/register', async (req, res) => {
   try {
     await store.ready();
@@ -1719,6 +2075,7 @@ app.post('/api/auth/register', async (req, res) => {
     const realName = typeof req.body?.realName === 'string' ? req.body.realName.trim().slice(0, 120) : '';
     const phone = typeof req.body?.phone === 'string' ? normalizePhone(req.body.phone) : '';
     const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    const referralCodeInput = typeof req.body?.referralCode === 'string' ? req.body.referralCode.trim().slice(0, 32) : '';
     const privateValidIdAssetId =
       typeof req.body?.privateValidIdAssetId === 'string' ? req.body.privateValidIdAssetId.trim() : '';
     const privateRealAvatarAssetId =
@@ -1781,17 +2138,34 @@ app.post('/api/auth/register', async (req, res) => {
       await store.saveUserDashboard(dash);
     }
 
+    const clientIp = extractNormalizedClientIp(req);
+    const deviceId = resolveClientDeviceId(req);
+    const referralResult = await processRegistrationReferralAndRegistry({
+      user,
+      rawReferralCode: referralCodeInput,
+      clientIp,
+      deviceId,
+    });
+
     await store.appendActivityLog({
       category: 'auth',
       actor: user.name,
-      message: `${user.name} registered a new customer account${privateValidIdAssetId ? ' with private KYC upload' : ''}.`,
+      message: `${user.name} registered a new customer account${privateValidIdAssetId ? ' with private KYC upload' : ''}${
+        referralResult.outcome === 'qualified'
+          ? ' (verified referral)'
+          : referralResult.outcome === 'blocked_duplicate'
+          ? ' (referral blocked: duplicate device/IP)'
+          : ''
+      }.`,
     });
 
     const token = signSessionToken(user.id, user.role);
     setSessionCookie(req, res, token);
+    appendDeviceIdCookie(req, res, deviceId);
     broadcastSync('users');
     return res.status(201).json({
       token,
+      referralResult,
       user: {
         id: user.id,
         name: user.name,
@@ -1823,13 +2197,18 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Phone and PIN are required' });
     }
 
+    const clientIp = extractNormalizedClientIp(req);
+    const deviceId = resolveClientDeviceId(req);
+
     // Check configured process.env ADMIN_PIN override first
     const envAdminPin = stripOuterQuotes(process.env.ADMIN_PIN || '');
     const envAdminPhone = normalizePhone(stripOuterQuotes(process.env.ADMIN_PHONE || '09361223978'));
     if (envAdminPin && timingSafeStringEqual(phone, envAdminPhone) && timingSafeStringEqual(pin, envAdminPin)) {
       const adminUser = await store.ensureEnvAdminUser(envAdminPhone);
+      await recordLoginDeviceIpAndVerifyReferral(adminUser, clientIp, deviceId);
       const token = signSessionToken(adminUser.id, 'admin');
       setSessionCookie(req, res, token);
+      appendDeviceIdCookie(req, res, deviceId);
       return res.json({
         token,
         user: {
@@ -1854,8 +2233,10 @@ app.post('/api/auth/login', async (req, res) => {
       await store.updateUserStatus(user.id, 'approved');
       user.status = 'approved';
     }
+    await recordLoginDeviceIpAndVerifyReferral(user, clientIp, deviceId);
     const token = signSessionToken(user.id, user.role);
     setSessionCookie(req, res, token);
+    appendDeviceIdCookie(req, res, deviceId);
     return res.json({
       token,
       user: {
@@ -11501,6 +11882,798 @@ app.patch('/api/choy/admin/loan/payments/:id', requireAuth, requireAdmin, async 
     return res.json({ ok: true, payment: updatedPayment, payments: nextPayments, applications: nextApps });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to review loan payment.' });
+  }
+});
+
+/* ==================== CHOY STORE (COINS REDEEM) ROUTES ==================== */
+const CHOY_STORE_CATEGORIES = new Set<ChoyStoreCategory>(['vouchers', 'merch', 'food', 'perks']);
+const CHOY_STORE_FULFILLMENT_KINDS = new Set<ChoyStoreFulfillmentKind>(['manual', 'wallet_credit', 'pro_pass']);
+const CHOY_STORE_IMAGE_KEYS = new Set<ChoyStoreImageKey>([
+  'gcash_voucher',
+  'mobile_load',
+  'tumbler',
+  'hoodie',
+  'coffee_box',
+  'vip_pass',
+]);
+
+function sanitizeChoyStoreImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 900_000) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/assets/') || trimmed.startsWith('/src/assets/')) {
+    return trimmed.slice(0, 500);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString().slice(0, 1200);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function generateRedemptionCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(6);
+  let code = 'CHOY-';
+  for (let i = 0; i < 6; i++) {
+    code += chars[bytes[i] % chars.length];
+  }
+  return code;
+}
+
+app.get('/api/choy/store/state', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [programs, items, allOrders, dash] = await Promise.all([
+      store.getChoyProgramsConfig(),
+      store.listChoyStoreItems(),
+      store.listChoyStoreOrders(),
+      store.getUserDashboard(user.id),
+    ]);
+    const storeEnabled = programs.featureToggles?.choyStore !== false;
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const visibleItems = isAdminUser ? items : items.filter((item) => item.active !== false);
+    const myOrders = allOrders.filter((o) => o.userId === user.id);
+    return res.json({
+      ok: true,
+      storeEnabled,
+      items: visibleItems,
+      myOrders,
+      choyWalletBalance: Number(dash.choyWalletBalance || 0),
+      walletBalance: Number(dash.walletBalance || 0),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load CHOY STORE.' });
+  }
+});
+
+app.post('/api/choy/store/redeem', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const [programs, items, allOrders, dash] = await Promise.all([
+      store.getChoyProgramsConfig(),
+      store.listChoyStoreItems(),
+      store.listChoyStoreOrders(),
+      store.getUserDashboard(user.id),
+    ]);
+    const storeEnabled = programs.featureToggles?.choyStore !== false;
+    if (!storeEnabled && !isAdminUser) {
+      return res.status(403).json({ error: 'CHOY STORE is currently disabled by Admin (Coming Soon).' });
+    }
+
+    const body = req.body || {};
+    const itemId = typeof body.itemId === 'string' ? body.itemId.trim().slice(0, 80) : '';
+    const rawQty = Number(body.quantity ?? 1);
+    const quantity = Number.isInteger(rawQty) ? rawQty : Math.floor(rawQty);
+    const recipientNote =
+      typeof body.recipientNote === 'string' ? body.recipientNote.trim().slice(0, 240) : '';
+
+    if (!itemId) {
+      return res.status(400).json({ error: 'Select a CHOY STORE item to redeem.' });
+    }
+    if (!Number.isFinite(quantity) || quantity < 1 || quantity > 10) {
+      return res.status(400).json({ error: 'Quantity must be between 1 and 10.' });
+    }
+
+    const itemIdx = items.findIndex((it) => it.id === itemId);
+    if (itemIdx === -1) {
+      return res.status(404).json({ error: 'Selected store reward was not found.' });
+    }
+    const item = items[itemIdx];
+    if (!item.active && !isAdminUser) {
+      return res.status(400).json({ error: 'This reward is currently unavailable.' });
+    }
+    if (item.stock < quantity) {
+      return res.status(400).json({
+        error: item.stock <= 0 ? 'This item is currently out of stock.' : `Only ${item.stock} left in stock.`,
+      });
+    }
+    if (item.fulfillmentKind === 'manual' && !recipientNote) {
+      return res.status(400).json({
+        error: 'Please enter delivery details, mobile number, or pickup instructions.',
+      });
+    }
+
+    const unitCoinCost = Math.max(1, Math.round(Number(item.coinCost) || 0));
+    const totalCoins = Math.round(unitCoinCost * quantity);
+    const currentCoins = Number(dash.choyWalletBalance || 0);
+    if (currentCoins < totalCoins) {
+      return res.status(400).json({
+        error: `Insufficient Choy Coins. You need ${totalCoins.toLocaleString()} CHOY (available: ${currentCoins.toLocaleString()} CHOY).`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const redemptionCode = generateRedemptionCode();
+    const makeStoreTxId = () => `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+
+    dash.choyWalletBalance = Math.round((currentCoins - totalCoins) * 100) / 100;
+    const newTxs: WalletTxItem[] = [
+      {
+        id: makeStoreTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: -totalCoins,
+        note: `CHOY STORE Redeem: ${item.title}${quantity > 1 ? ` ×${quantity}` : ''} (${redemptionCode})`,
+        createdAt: now,
+      },
+    ];
+
+    let orderStatus: StoredChoyStoreOrder['status'] = 'pending';
+    let creditedPhpTotal: number | undefined;
+
+    if (item.fulfillmentKind === 'wallet_credit' && Number(item.walletCreditPhp) > 0) {
+      creditedPhpTotal = Math.round(Number(item.walletCreditPhp) * quantity * 100) / 100;
+      dash.walletBalance = Math.round((Number(dash.walletBalance || 0) + creditedPhpTotal) * 100) / 100;
+      newTxs.unshift({
+        id: makeStoreTxId(),
+        walletType: 'wallet',
+        kind: 'reward',
+        amount: creditedPhpTotal,
+        note: `CHOY STORE Voucher Credit: ${item.title} (+₱${creditedPhpTotal.toFixed(2)} · ${redemptionCode})`,
+        createdAt: now,
+      });
+      orderStatus = 'fulfilled';
+    } else if (item.fulfillmentKind === 'pro_pass') {
+      dash.choyProActive = true;
+      if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
+      dash.subscriptionPlan = 'choy_pro_monthly';
+      dash.subscriptionStatus = 'active';
+      dash.subscriptionAutoRenew = false;
+      const baseMs = Math.max(Date.now(), dash.subscriptionRenewAt ? new Date(dash.subscriptionRenewAt).getTime() || 0 : 0);
+      dash.subscriptionRenewAt = new Date(baseMs + 30 * quantity * 24 * 60 * 60 * 1000).toISOString();
+      orderStatus = 'fulfilled';
+    }
+
+    dash.transactions = [...newTxs, ...dash.transactions].slice(0, 60);
+
+    const updatedItem: StoredChoyStoreItem = {
+      ...item,
+      stock: Math.max(0, item.stock - quantity),
+      redeemedCount: Math.max(0, Number(item.redeemedCount || 0)) + quantity,
+      updatedAt: now,
+    };
+    const nextItems = [...items];
+    nextItems[itemIdx] = updatedItem;
+
+    const order: StoredChoyStoreOrder = {
+      id: `csord_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      redemptionCode,
+      userId: user.id,
+      userName: user.name,
+      userPhone: user.phone,
+      itemId: item.id,
+      itemTitle: item.title,
+      category: item.category,
+      fulfillmentKind: item.fulfillmentKind,
+      quantity,
+      unitCoinCost,
+      totalCoins,
+      walletCreditPhp: creditedPhpTotal,
+      recipientNote: recipientNote || undefined,
+      status: orderStatus,
+      adminNote:
+        orderStatus === 'fulfilled'
+          ? item.fulfillmentKind === 'wallet_credit'
+            ? `Credited ₱${creditedPhpTotal?.toFixed(2)} instantly to Choy Wallet.`
+            : `Activated ${30 * quantity}-day Choy Pro VIP Pass instantly.`
+          : undefined,
+      reviewedBy: orderStatus === 'fulfilled' ? 'Instant Fulfillment' : undefined,
+      reviewedAt: orderStatus === 'fulfilled' ? now : undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const [savedDash, savedItems, savedOrders] = await Promise.all([
+      store.saveUserDashboard(dash),
+      store.saveChoyStoreItems(nextItems),
+      store.saveChoyStoreOrders([order, ...allOrders]),
+    ]);
+
+    await store.recordChoyBankFlow({
+      asset: 'coins',
+      direction: 'user_out',
+      amount: totalCoins,
+      userId: user.id,
+      userName: user.name,
+      source: 'choy_store_redeem',
+      note: `CHOY STORE: ${item.title} ×${quantity} (${redemptionCode})`,
+    });
+    if (creditedPhpTotal && creditedPhpTotal > 0) {
+      await store.recordChoyBankFlow({
+        asset: 'wallet',
+        direction: 'user_in',
+        amount: creditedPhpTotal,
+        userId: user.id,
+        userName: user.name,
+        source: 'choy_store_voucher',
+        note: `CHOY STORE Voucher Credit: ₱${creditedPhpTotal.toFixed(2)} (${redemptionCode})`,
+      });
+    }
+
+    broadcastSync('users');
+    broadcastSync('store');
+    const visibleItems = isAdminUser ? savedItems : savedItems.filter((it) => it.active !== false);
+    const myOrders = savedOrders.filter((o) => o.userId === user.id);
+
+    return res.status(201).json({
+      ok: true,
+      order,
+      item: updatedItem,
+      items: visibleItems,
+      myOrders,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to redeem item.' });
+  }
+});
+
+app.get('/api/choy/admin/store/overview', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [programs, items, orders] = await Promise.all([
+      store.getChoyProgramsConfig(),
+      store.listChoyStoreItems(),
+      store.listChoyStoreOrders(),
+    ]);
+    return res.json({
+      ok: true,
+      storeEnabled: programs.featureToggles?.choyStore !== false,
+      items,
+      orders,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load CHOY STORE admin overview.' });
+  }
+});
+
+app.post('/api/choy/admin/store/items', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 90) : '';
+    const description = typeof body.description === 'string' ? body.description.trim().slice(0, 260) : '';
+    const category: ChoyStoreCategory = CHOY_STORE_CATEGORIES.has(body.category) ? body.category : 'merch';
+    const fulfillmentKind: ChoyStoreFulfillmentKind = CHOY_STORE_FULFILLMENT_KINDS.has(body.fulfillmentKind)
+      ? body.fulfillmentKind
+      : 'manual';
+    const coinCost = Math.round(Number(body.coinCost));
+    const stock = Math.max(0, Math.min(100000, Math.round(Number(body.stock ?? 20))));
+    const rawCreditPhp = Number(body.walletCreditPhp);
+    const walletCreditPhp =
+      fulfillmentKind === 'wallet_credit' && Number.isFinite(rawCreditPhp)
+        ? Math.max(1, Math.min(100000, Math.round(rawCreditPhp * 100) / 100))
+        : undefined;
+    const imageKey: ChoyStoreImageKey | undefined = CHOY_STORE_IMAGE_KEYS.has(body.imageKey)
+      ? body.imageKey
+      : undefined;
+    const imageUrl = sanitizeChoyStoreImageUrl(body.imageUrl);
+
+    if (!title || title.length < 2) {
+      return res.status(400).json({ error: 'Item title is required.' });
+    }
+    if (!Number.isFinite(coinCost) || coinCost < 1 || coinCost > 10_000_000) {
+      return res.status(400).json({ error: 'Coin cost must be between 1 and 10,000,000 CHOY.' });
+    }
+    if (fulfillmentKind === 'wallet_credit' && (!walletCreditPhp || walletCreditPhp < 1)) {
+      return res.status(400).json({ error: 'Wallet credit amount (PHP) must be at least 1.' });
+    }
+
+    const now = new Date().toISOString();
+    const newItem: StoredChoyStoreItem = {
+      id: `store_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      title,
+      description: description || 'Redeemable reward from CHOY STORE.',
+      category,
+      coinCost,
+      stock,
+      fulfillmentKind,
+      walletCreditPhp,
+      imageKey,
+      imageUrl,
+      featured: Boolean(body.featured),
+      active: body.active !== false,
+      redeemedCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const existing = await store.listChoyStoreItems();
+    const saved = await store.saveChoyStoreItems([newItem, ...existing]);
+    broadcastSync('store');
+    return res.status(201).json({ ok: true, item: newItem, items: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create store item.' });
+  }
+});
+
+app.put('/api/choy/admin/store/items/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const itemId = String(req.params.id || '').trim();
+    const items = await store.listChoyStoreItems();
+    const idx = items.findIndex((it) => it.id === itemId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Store item not found.' });
+    }
+    const existing = items[idx];
+    const body = req.body || {};
+
+    const nextFulfillment: ChoyStoreFulfillmentKind = CHOY_STORE_FULFILLMENT_KINDS.has(body.fulfillmentKind)
+      ? body.fulfillmentKind
+      : existing.fulfillmentKind;
+    const nextCoinCost =
+      body.coinCost !== undefined ? Math.max(1, Math.min(10_000_000, Math.round(Number(body.coinCost)))) : existing.coinCost;
+    const nextStock =
+      body.stock !== undefined ? Math.max(0, Math.min(100000, Math.round(Number(body.stock)))) : existing.stock;
+
+    const updated: StoredChoyStoreItem = {
+      ...existing,
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 90) : existing.title,
+      description:
+        typeof body.description === 'string' && body.description.trim()
+          ? body.description.trim().slice(0, 260)
+          : existing.description,
+      category: CHOY_STORE_CATEGORIES.has(body.category) ? body.category : existing.category,
+      fulfillmentKind: nextFulfillment,
+      coinCost: Number.isFinite(nextCoinCost) ? nextCoinCost : existing.coinCost,
+      stock: Number.isFinite(nextStock) ? nextStock : existing.stock,
+      walletCreditPhp:
+        nextFulfillment === 'wallet_credit'
+          ? (() => {
+              const raw = Number(body.walletCreditPhp ?? existing.walletCreditPhp ?? 100);
+              return Number.isFinite(raw) ? Math.max(1, Math.min(100000, Math.round(raw * 100) / 100)) : 100;
+            })()
+          : undefined,
+      imageKey: CHOY_STORE_IMAGE_KEYS.has(body.imageKey) ? body.imageKey : existing.imageKey,
+      imageUrl: body.imageUrl === '' ? undefined : body.imageUrl !== undefined ? sanitizeChoyStoreImageUrl(body.imageUrl) : existing.imageUrl,
+      featured: typeof body.featured === 'boolean' ? body.featured : existing.featured,
+      active: typeof body.active === 'boolean' ? body.active : existing.active,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextList = [...items];
+    nextList[idx] = updated;
+    const saved = await store.saveChoyStoreItems(nextList);
+    broadcastSync('store');
+    return res.json({ ok: true, item: updated, items: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update store item.' });
+  }
+});
+
+app.delete('/api/choy/admin/store/items/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const itemId = String(req.params.id || '').trim();
+    const items = await store.listChoyStoreItems();
+    const nextList = items.filter((it) => it.id !== itemId);
+    if (nextList.length === items.length) {
+      return res.status(404).json({ error: 'Store item not found.' });
+    }
+    const saved = await store.saveChoyStoreItems(nextList);
+    broadcastSync('store');
+    return res.json({ ok: true, items: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete store item.' });
+  }
+});
+
+app.patch('/api/choy/admin/store/orders/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const adminUser = req.choyUser!;
+    const orderId = String(req.params.id || '').trim();
+    const rawStatus = String(req.body?.status || '').trim();
+    const adminNote = typeof req.body?.adminNote === 'string' ? req.body.adminNote.trim().slice(0, 240) : undefined;
+    if (!['pending', 'processing', 'fulfilled', 'cancelled'].includes(rawStatus)) {
+      return res.status(400).json({ error: 'Invalid redemption order status.' });
+    }
+
+    const [orders, items] = await Promise.all([store.listChoyStoreOrders(), store.listChoyStoreItems()]);
+    const idx = orders.findIndex((o) => o.id === orderId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Redemption order not found.' });
+    }
+
+    const existing = orders[idx];
+    const nextStatus = rawStatus as StoredChoyStoreOrder['status'];
+    const now = new Date().toISOString();
+
+    if (existing.status === 'cancelled' && nextStatus !== 'cancelled') {
+      return res.status(400).json({ error: 'Cancelled and refunded orders cannot be reopened.' });
+    }
+    if (nextStatus === 'cancelled' && existing.status === 'fulfilled' && existing.fulfillmentKind !== 'manual') {
+      return res.status(400).json({ error: 'Instant fulfilled wallet or VIP redemptions cannot be cancelled after delivery.' });
+    }
+
+    if (nextStatus === 'cancelled' && existing.status !== 'cancelled') {
+      // Idempotent refund of member's Choy Coins + restore item stock
+      const memberDash = await store.getUserDashboard(existing.userId);
+      const refundCoins = Math.max(0, Number(existing.totalCoins || 0));
+      if (refundCoins > 0) {
+        memberDash.choyWalletBalance = Math.round((Number(memberDash.choyWalletBalance || 0) + refundCoins) * 100) / 100;
+        memberDash.transactions = [
+          {
+            id: `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: 'choy_wallet' as const,
+            kind: 'reward' as const,
+            amount: refundCoins,
+            note: `CHOY STORE Refund: ${existing.itemTitle} (${existing.redemptionCode})${adminNote ? ` · ${adminNote}` : ''}`,
+            createdAt: now,
+          },
+          ...memberDash.transactions,
+        ].slice(0, 60);
+        await store.saveUserDashboard(memberDash);
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_in',
+          amount: refundCoins,
+          userId: existing.userId,
+          userName: existing.userName,
+          source: 'choy_store_refund',
+          note: `CHOY STORE Cancelled Refund (${existing.redemptionCode})`,
+        });
+      }
+      const itemIdx = items.findIndex((it) => it.id === existing.itemId);
+      if (itemIdx >= 0) {
+        const nextItems = [...items];
+        nextItems[itemIdx] = {
+          ...nextItems[itemIdx],
+          stock: nextItems[itemIdx].stock + existing.quantity,
+          redeemedCount: Math.max(0, Number(nextItems[itemIdx].redeemedCount || 0) - existing.quantity),
+          updatedAt: now,
+        };
+        await store.saveChoyStoreItems(nextItems);
+      }
+      broadcastSync('users');
+    }
+
+    const updatedOrder: StoredChoyStoreOrder = {
+      ...existing,
+      status: nextStatus,
+      adminNote: adminNote !== undefined ? adminNote : existing.adminNote,
+      reviewedBy: adminUser.name,
+      reviewedAt: now,
+      updatedAt: now,
+    };
+
+    const nextOrders = [...orders];
+    nextOrders[idx] = updatedOrder;
+    const savedOrders = await store.saveChoyStoreOrders(nextOrders);
+    const latestItems = await store.listChoyStoreItems();
+    broadcastSync('store');
+    return res.json({ ok: true, order: updatedOrder, orders: savedOrders, items: latestItems });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update redemption order.' });
+  }
+});
+
+/* ==================== USER REFERRALS, ACHIEVEMENTS & CROWN COUPONS ==================== */
+function buildClientAchievementPayload(
+  state: StoredReferralAchievementState,
+  userId: string,
+  dash: {
+    choyWalletBalance?: number;
+    subscriptionPlan?: string;
+    subscriptionStatus?: string;
+    subscriptionRenewAt?: string;
+  }
+) {
+  const referralCode = state.userCodes[userId] || '';
+  const myReferrals = state.referrals
+    .filter((r) => r.inviterUserId === userId)
+    .sort((a, b) => String(b.registeredAt || '').localeCompare(String(a.registeredAt || '')));
+  const qualifiedInviteCount = myReferrals.filter((r) => r.status === 'qualified').length;
+  const blockedInviteCount = myReferrals.filter((r) => r.status === 'blocked_duplicate').length;
+
+  const myAchievements = state.achievements.filter((a) => a.userId === userId);
+  const myCoupons = state.coupons
+    .filter((c) => c.userId === userId)
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'available' ? -1 : 1;
+      return String(b.claimedAt || '').localeCompare(String(a.claimedAt || ''));
+    });
+
+  const milestones = REFERRAL_MILESTONES.map((def) => {
+    const rec = myAchievements.find((a) => a.tier === def.tier) || null;
+    const linkedCoupon = rec?.issuedCouponId
+      ? myCoupons.find((c) => c.id === rec.issuedCouponId) || null
+      : null;
+    return {
+      tier: def.tier,
+      requiredInvites: def.requiredInvites,
+      title: def.title,
+      description: def.description,
+      rewardKind: def.rewardKind,
+      coinsAmount: def.coinsAmount,
+      crownPlan: def.crownPlan,
+      crownLabel: def.crownLabel,
+      crownDurationDays: def.crownDurationDays,
+      rewardLabel: def.rewardLabel,
+      achievementId: rec?.id || null,
+      status: rec ? rec.status : ('locked' as const),
+      earnedAt: rec?.earnedAt || null,
+      claimedAt: rec?.claimedAt || null,
+      sourceInviteeName: rec?.sourceInviteeName || null,
+      issuedCouponId: rec?.issuedCouponId || null,
+      issuedCouponCode: linkedCoupon?.code || null,
+      issuedCouponStatus: linkedCoupon?.status || null,
+    };
+  });
+
+  const unclaimedCount = myAchievements.filter((a) => a.status === 'unclaimed').length;
+  const availableCouponCount = myCoupons.filter((c) => c.status === 'available').length;
+  const totalCoinsClaimed = myAchievements
+    .filter((a) => a.status === 'claimed' && a.rewardKind === 'coins')
+    .reduce((sum, a) => sum + Number(a.coinsAmount || 0), 0);
+
+  // Sanitize referral history (never expose raw IP addresses or full device IDs to client)
+  const sanitizedReferrals = myReferrals.map((r) => ({
+    id: r.id,
+    inviteeName: r.inviteeName,
+    status: r.status,
+    blockReason: r.blockReason || null,
+    registeredAt: r.registeredAt,
+    qualifiedAt: r.qualifiedAt || null,
+  }));
+
+  return {
+    ok: true,
+    referralCode,
+    qualifiedInviteCount,
+    blockedInviteCount,
+    unclaimedCount,
+    availableCouponCount,
+    totalCoinsClaimed,
+    milestones,
+    coupons: myCoupons,
+    referrals: sanitizedReferrals,
+    choyWalletBalance: Number(dash.choyWalletBalance || 0),
+    subscriptionPlan: dash.subscriptionPlan || 'free',
+    subscriptionStatus: dash.subscriptionStatus || 'active',
+    subscriptionRenewAt: dash.subscriptionRenewAt || null,
+  };
+}
+
+app.get('/api/choy/achievements/state', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [state, dash] = await Promise.all([
+      store.getReferralAchievementState(),
+      store.getUserDashboard(user.id),
+    ]);
+    const ensured = ensureUserReferralCodeInState(state, user.id);
+    // Keep milestone achievements synced in case referrals were added
+    const newlyAwarded = syncInviterAchievementMilestones(state, user.id);
+    if (ensured.changed || newlyAwarded > 0) {
+      await store.saveReferralAchievementState(state);
+    }
+    return res.json(buildClientAchievementPayload(state, user.id, dash));
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Achievements.' });
+  }
+});
+
+function verifyCookieMutationOrigin(req: Request): boolean {
+  if (req.headers.authorization?.startsWith('Bearer ')) return true;
+  if (req.headers['x-requested-with'] === 'XMLHttpRequest') return true;
+  const origin = req.headers.origin;
+  const expectedHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  if (typeof origin === 'string' && expectedHost) {
+    try {
+      return new URL(origin).host === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+app.post('/api/choy/achievements/:id/claim', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieMutationOrigin(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    const user = req.choyUser!;
+    const achievementId = String(req.params.id || '').trim();
+    if (!achievementId) {
+      return res.status(400).json({ error: 'Achievement ID is required.' });
+    }
+
+    const [state, dash] = await Promise.all([
+      store.getReferralAchievementState(),
+      store.getUserDashboard(user.id),
+    ]);
+
+    const idx = state.achievements.findIndex((a) => a.id === achievementId && a.userId === user.id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Achievement reward not found.' });
+    }
+    const achievement = state.achievements[idx];
+    if (achievement.status === 'claimed') {
+      return res.status(400).json({ error: 'This achievement reward has already been claimed.' });
+    }
+
+    const now = new Date().toISOString();
+    let issuedCoupon: StoredCrownCoupon | null = null;
+    let savedDash = dash;
+
+    if (achievement.rewardKind === 'coins') {
+      const coins = Math.max(0, Math.round(Number(achievement.coinsAmount || 0)));
+      if (coins > 0) {
+        dash.choyWalletBalance = Math.round((Number(dash.choyWalletBalance || 0) + coins) * 100) / 100;
+        dash.transactions = [
+          {
+            id: `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: 'choy_wallet' as const,
+            kind: 'reward' as const,
+            amount: coins,
+            note: `Achievement Claim: ${achievement.title} (+${coins} CHOY)`,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        savedDash = await store.saveUserDashboard(dash);
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_in',
+          amount: coins,
+          userId: user.id,
+          userName: user.name,
+          source: 'referral_achievement',
+          note: `Achievement Claim: ${achievement.title} (+${coins} CHOY)`,
+        });
+      }
+      state.achievements[idx] = {
+        ...achievement,
+        status: 'claimed',
+        claimedAt: now,
+      };
+    } else if (achievement.rewardKind === 'crown_coupon') {
+      const crownPlan = achievement.crownPlan === 'vip_supporter' ? 'vip_supporter' : 'starter';
+      const crownLabel = crownPlan === 'vip_supporter' ? 'Enterprise Crown' : 'Starter Crown';
+      const durationDays = Math.max(1, Number(achievement.crownDurationDays || 30));
+      const coupon: StoredCrownCoupon = {
+        id: `cpn_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        code: generateCrownCouponCode(crownPlan),
+        userId: user.id,
+        achievementId: achievement.id,
+        tier: achievement.tier,
+        crownPlan,
+        title: `1 Month Free ${crownLabel}`,
+        crownLabel,
+        durationDays,
+        status: 'available',
+        claimedAt: now,
+      };
+      issuedCoupon = coupon;
+      state.coupons.unshift(coupon);
+      state.achievements[idx] = {
+        ...achievement,
+        status: 'claimed',
+        claimedAt: now,
+        issuedCouponId: coupon.id,
+      };
+    }
+
+    await store.saveReferralAchievementState(state);
+    broadcastSync('users');
+    broadcastSync('achievements');
+
+    return res.json({
+      ...buildClientAchievementPayload(state, user.id, savedDash),
+      claimedAchievement: state.achievements[idx],
+      issuedCoupon,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to claim achievement.' });
+  }
+});
+
+app.post('/api/choy/achievements/coupons/:id/use', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieMutationOrigin(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    const user = req.choyUser!;
+    const couponId = String(req.params.id || '').trim();
+    if (!couponId) {
+      return res.status(400).json({ error: 'Coupon ID is required.' });
+    }
+
+    const [state, dash] = await Promise.all([
+      store.getReferralAchievementState(),
+      store.getUserDashboard(user.id),
+    ]);
+
+    const idx = state.coupons.findIndex((c) => c.id === couponId && c.userId === user.id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Crown coupon not found in your Card Stock.' });
+    }
+    const coupon = state.coupons[idx];
+    if (coupon.status !== 'available') {
+      return res.status(400).json({ error: 'This Crown coupon has already been used.' });
+    }
+
+    const now = new Date().toISOString();
+    const durationDays = Math.max(1, Number(coupon.durationDays || 30));
+    const currentRenewMs = dash.subscriptionRenewAt ? new Date(dash.subscriptionRenewAt).getTime() || 0 : 0;
+    const baseMs = Math.max(Date.now(), currentRenewMs);
+    const expiresAt = new Date(baseMs + durationDays * 24 * 60 * 60 * 1000).toISOString();
+
+    // Activate crown tier — preserve higher Enterprise tier if already active while adding +30 days
+    const targetPlan =
+      dash.subscriptionPlan === 'vip_supporter' && dash.subscriptionStatus === 'active' && currentRenewMs > Date.now()
+        ? 'vip_supporter'
+        : coupon.crownPlan;
+
+    dash.choyProActive = true;
+    if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
+    dash.subscriptionPlan = targetPlan;
+    dash.subscriptionStatus = 'active';
+    dash.subscriptionAutoRenew = false;
+    dash.subscriptionRenewAt = expiresAt;
+    dash.transactions = [
+      {
+        id: `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        walletType: 'wallet' as const,
+        kind: 'subscription' as const,
+        amount: 0,
+        note: `Crown Coupon Activated: ${coupon.title} (${coupon.code}) · Valid until ${expiresAt.slice(0, 10)}`,
+        createdAt: now,
+      },
+      ...dash.transactions,
+    ].slice(0, 60);
+
+    const savedDash = await store.saveUserDashboard(dash);
+    const usedCoupon: StoredCrownCoupon = {
+      ...coupon,
+      status: 'used',
+      usedAt: now,
+      expiresAt,
+    };
+    state.coupons[idx] = usedCoupon;
+    await store.saveReferralAchievementState(state);
+
+    broadcastSync('users');
+    broadcastSync('achievements');
+
+    return res.json({
+      ...buildClientAchievementPayload(state, user.id, savedDash),
+      activatedCoupon: usedCoupon,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to activate crown coupon.' });
   }
 });
 
