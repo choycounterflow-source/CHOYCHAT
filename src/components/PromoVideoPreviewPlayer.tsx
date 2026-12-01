@@ -5,6 +5,8 @@ import {
   Download,
   Film,
   Loader2,
+  Mic,
+  Music,
   Pause,
   Play,
   RotateCcw,
@@ -16,11 +18,22 @@ import promoAllInOneImg from '../assets/images/promo_poster_allinone_17960997963
 import promoRewardsImg from '../assets/images/promo_poster_rewards_1796099796971.jpg';
 import promoStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
 import type { PromoLanguage } from './PromoAdKitPanel';
+import {
+  fetchPromoVoiceoverWav,
+  PROMO_MUSIC_OPTIONS,
+  PROMO_VOICE_OPTIONS,
+  schedulePromoMusicTrack,
+  speakBrowserAdFallback,
+  stopBrowserSpeech,
+  type PromoMusicStyle,
+  type PromoVoiceId,
+} from '../utils/promoAudioEngine';
 
 interface PromoVideoPreviewPlayerProps {
   referralCode?: string;
   inviteUrl: string;
   lang: PromoLanguage;
+  authToken?: string | null;
 }
 
 type VideoAspectFormat = '9:16' | '16:9';
@@ -118,6 +131,14 @@ const SCENES: VideoScene[] = [
   },
 ];
 
+function buildVideoVoiceScript(lang: PromoLanguage, referralCode: string): string {
+  const codeLine = referralCode ? ` Use code ${referralCode} when you register today!` : ' Create your free account today!';
+  if (lang === 'english') {
+    return `Welcome to Choy Chat! Private messaging, HD video calls, fresh local food delivery, and real rewards in one fast app. Invite five friends and automatically unlock 120 Choy Coins plus two free monthly VIP Crowns in your Achievement Table. Redeem coins anytime at CHOY STORE for mobile load, GCash vouchers, and exclusive gear.${codeLine}`;
+  }
+  return `Apil na sa Choy Chat! Usa ka app para sa libre chat, video call, pagkaon, ug rewards. Pag-invite ug lima ka friends para maka-kuha ug 120 Choy Coins plus duha ka libre nga monthly VIP Crowns sa Achievement Table, ug i-redeem sa CHOY STORE ug load, GCash voucher, ug merch.${codeLine}`;
+}
+
 function wrapLines(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -174,7 +195,7 @@ function drawVideoFrame(
   height: number,
   images: Array<HTMLImageElement | null>,
   sceneIdx: number,
-  sceneProgress: number, // 0..1
+  sceneProgress: number,
   lang: PromoLanguage,
   referralCode: string,
   inviteUrl: string,
@@ -186,7 +207,6 @@ function drawVideoFrame(
   ctx.fillStyle = '#060C1F';
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle Ken Burns zoom on background photo
   if (img) {
     const zoom = 1 + sceneProgress * 0.08;
     const baseScale = Math.max(width / img.width, height / img.height);
@@ -197,7 +217,6 @@ function drawVideoFrame(
     ctx.drawImage(img, dx, dy, drawW, drawH);
   }
 
-  // Contrast scrim
   const scrim = ctx.createLinearGradient(0, 0, 0, height);
   scrim.addColorStop(0, 'rgba(6, 12, 31, 0.72)');
   scrim.addColorStop(0.38, 'rgba(6, 12, 31, 0.35)');
@@ -209,7 +228,6 @@ function drawVideoFrame(
   const padX = isPortrait ? 52 : 68;
   const contentW = width - padX * 2;
 
-  // Top progress bars
   const barY = isPortrait ? 38 : 30;
   const gap = 10;
   const barW = (contentW - gap * (SCENES.length - 1)) / SCENES.length;
@@ -224,7 +242,6 @@ function drawVideoFrame(
     }
   }
 
-  // Top brand + step row
   const headerY = barY + 42;
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `800 ${isPortrait ? 26 : 24}px "Plus Jakarta Sans", system-ui, sans-serif`;
@@ -237,19 +254,16 @@ function drawVideoFrame(
   ctx.fillText(`SCENE ${scene.step} / 03`, width - padX, headerY);
   ctx.textAlign = 'left';
 
-  // Fade-in motion on text overlay
   const textAlpha = Math.min(1, sceneProgress * 4.5);
   ctx.save();
   ctx.globalAlpha = textAlpha;
 
   const baseBottomY = isPortrait ? height - 195 : height - 145;
 
-  // Kicker
   ctx.fillStyle = '#FCD34D';
   ctx.font = `700 ${isPortrait ? 21 : 19}px "Plus Jakarta Sans", system-ui, sans-serif`;
   ctx.fillText(scene.kicker[lang], padX, baseBottomY - (isPortrait ? 260 : 190));
 
-  // Headline
   ctx.fillStyle = '#FFFFFF';
   ctx.font = `800 ${isPortrait ? 46 : 42}px "Plus Jakarta Sans", system-ui, sans-serif`;
   const hLines = wrapLines(ctx, scene.title[lang], contentW, 2);
@@ -259,7 +273,6 @@ function drawVideoFrame(
     yCursor += isPortrait ? 56 : 50;
   }
 
-  // Subtitle
   ctx.fillStyle = '#E2E8F0';
   ctx.font = `400 ${isPortrait ? 24 : 21}px "DM Sans", system-ui, sans-serif`;
   const sLines = wrapLines(ctx, scene.subtitle[lang], contentW, 2);
@@ -269,7 +282,6 @@ function drawVideoFrame(
     yCursor += isPortrait ? 34 : 30;
   }
 
-  // CTA + Code Card at bottom
   const cardY = height - (isPortrait ? 164 : 124);
   const cardH = isPortrait ? 124 : 94;
   ctx.fillStyle = 'rgba(15, 27, 54, 0.94)';
@@ -302,9 +314,15 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   referralCode = '',
   inviteUrl,
   lang,
+  authToken,
 }) => {
   const [format, setFormat] = useState<VideoAspectFormat>('9:16');
+  const [musicStyle, setMusicStyle] = useState<PromoMusicStyle>('upbeat_pop');
+  const [voiceEnabled, setVoiceEnabled] = useState(true);
+  const [voiceName, setVoiceName] = useState<PromoVoiceId>('Kore');
+
   const [isPlaying, setIsPlaying] = useState(false);
+  const [isPreparingAudio, setIsPreparingAudio] = useState(false);
   const [currentSceneIdx, setCurrentSceneIdx] = useState(0);
   const [progress, setProgress] = useState(0);
   const [muted, setMuted] = useState(false);
@@ -313,38 +331,55 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   const [exportProgress, setExportProgress] = useState(0);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [copiedCaption, setCopiedCaption] = useState(false);
+
   const lastVideoBlobRef = useRef<{ key: string; blob: Blob; ext: 'mp4' | 'webm' } | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
+  const liveAudioCtxRef = useRef<AudioContext | null>(null);
+  const liveVoiceSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const liveMusicGainRef = useRef<GainNode | null>(null);
 
-  const sceneDurationMs = 3600;
   const effectiveCode = referralCode.trim().toUpperCase();
+  const sceneDurationMs = 3600;
 
-  const playSoftTransitionTone = useCallback((sceneIdx: number) => {
-    if (muted || typeof window === 'undefined') return;
-    try {
-      const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtor) return;
-      if (!audioCtxRef.current) audioCtxRef.current = new AudioCtor();
-      const ctx = audioCtxRef.current;
-      if (ctx.state === 'suspended') {
-        void ctx.resume();
+  const stopLiveAudio = useCallback(() => {
+    stopBrowserSpeech();
+    if (liveVoiceSourceRef.current) {
+      try {
+        liveVoiceSourceRef.current.stop();
+      } catch {
+        // ignore
       }
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      const freqs = [440, 554.37, 659.25];
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freqs[sceneIdx % freqs.length], ctx.currentTime);
-      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.05, ctx.currentTime + 0.04);
-      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.35);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.38);
-    } catch {
-      // Ignore audio errors
+      liveVoiceSourceRef.current = null;
     }
-  }, [muted]);
+    if (liveMusicGainRef.current && liveAudioCtxRef.current) {
+      try {
+        const now = liveAudioCtxRef.current.currentTime;
+        liveMusicGainRef.current.gain.cancelScheduledValues(now);
+        liveMusicGainRef.current.gain.setValueAtTime(0.0001, now);
+      } catch {
+        // ignore
+      }
+      liveMusicGainRef.current = null;
+    }
+    if (liveAudioCtxRef.current) {
+      void liveAudioCtxRef.current.close().catch(() => {});
+      liveAudioCtxRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopLiveAudio();
+    };
+  }, [stopLiveAudio]);
+
+  // Stop live playback cleanly when audio/language settings change
+  useEffect(() => {
+    if (isPlaying) {
+      stopLiveAudio();
+      setIsPlaying(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [musicStyle, voiceEnabled, voiceName, lang]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -354,11 +389,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     const timer = window.setInterval(() => {
       setProgress((prev) => {
         if (prev + stepPct >= 100) {
-          setCurrentSceneIdx((idx) => {
-            const next = (idx + 1) % SCENES.length;
-            playSoftTransitionTone(next);
-            return next;
-          });
+          setCurrentSceneIdx((idx) => (idx + 1) % SCENES.length);
           return 0;
         }
         return prev + stepPct;
@@ -366,10 +397,86 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     }, intervalMs);
 
     return () => window.clearInterval(timer);
-  }, [isPlaying, playSoftTransitionTone]);
+  }, [isPlaying]);
+
+  const handleTogglePlay = async () => {
+    if (isPlaying) {
+      stopLiveAudio();
+      setIsPlaying(false);
+      return;
+    }
+
+    setFeedback(null);
+
+    if (muted) {
+      setIsPlaying(true);
+      return;
+    }
+
+    setIsPreparingAudio(true);
+    try {
+      const AudioCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = AudioCtor ? new AudioCtor() : null;
+      if (ctx) {
+        if (ctx.state === 'suspended') await ctx.resume();
+        liveAudioCtxRef.current = ctx;
+      }
+
+      let decodedVoice: AudioBuffer | null = null;
+      let usedBrowserVoiceFallback = false;
+
+      if (voiceEnabled) {
+        const script = buildVideoVoiceScript(lang, effectiveCode);
+        const { wavBuffer } = await fetchPromoVoiceoverWav({
+          text: script,
+          voiceName,
+          style: 'Upbeat, bright commercial voiceover narrator',
+          authToken,
+        });
+        if (wavBuffer && ctx) {
+          decodedVoice = await ctx.decodeAudioData(wavBuffer.slice(0));
+        } else {
+          usedBrowserVoiceFallback = true;
+        }
+      }
+
+      if (ctx && musicStyle !== 'none') {
+        const loopSec = Math.max(18, decodedVoice ? decodedVoice.duration + 2 : 18);
+        liveMusicGainRef.current = schedulePromoMusicTrack(
+          ctx,
+          ctx.destination,
+          ctx.currentTime + 0.05,
+          loopSec,
+          musicStyle,
+          voiceEnabled ? 0.19 : 0.32
+        );
+      }
+
+      if (decodedVoice && ctx) {
+        const vSrc = ctx.createBufferSource();
+        vSrc.buffer = decodedVoice;
+        const vGain = ctx.createGain();
+        vGain.gain.value = 1.0;
+        vSrc.connect(vGain);
+        vGain.connect(ctx.destination);
+        vSrc.start(ctx.currentTime + 0.12);
+        liveVoiceSourceRef.current = vSrc;
+      } else if (usedBrowserVoiceFallback) {
+        speakBrowserAdFallback(buildVideoVoiceScript(lang, effectiveCode));
+      }
+
+      setIsPlaying(true);
+    } catch {
+      setIsPlaying(true);
+    } finally {
+      setIsPreparingAudio(false);
+    }
+  };
 
   const renderPromoVideoFile = useCallback(async (): Promise<{ blob: Blob; ext: 'mp4' | 'webm' }> => {
-    const cacheKey = `${format}_${lang}_${effectiveCode}_${inviteUrl}`;
+    const cacheKey = `${format}_${lang}_${effectiveCode}_${inviteUrl}_${musicStyle}_${voiceEnabled ? voiceName : 'novoice'}`;
     if (lastVideoBlobRef.current && lastVideoBlobRef.current.key === cacheKey) {
       return { blob: lastVideoBlobRef.current.blob, ext: lastVideoBlobRef.current.ext };
     }
@@ -391,26 +498,79 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       throw new Error('Video recording is not supported on this browser. Try Chrome, Edge, or Safari 16+.');
     }
 
-    const videoStream = canvas.captureStream(30);
-    // Add quiet pleasant background chord track so social platforms accept audio+video smoothly
-    let exportAudioCtx: AudioContext | null = null;
-    try {
-      const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtor) {
-        exportAudioCtx = new AudioCtor();
-        const dest = exportAudioCtx.createMediaStreamDestination();
-        const osc = exportAudioCtx.createOscillator();
-        const gain = exportAudioCtx.createGain();
-        osc.type = 'sine';
-        osc.frequency.value = 392; // soft G4 pad
-        gain.gain.value = 0.015;
-        osc.connect(gain);
-        gain.connect(dest);
-        osc.start();
-        dest.stream.getAudioTracks().forEach((t) => videoStream.addTrack(t));
+    const AudioCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const exportAudioCtx = AudioCtor ? new AudioCtor() : null;
+    let decodedVoiceBuffer: AudioBuffer | null = null;
+
+    if (voiceEnabled && exportAudioCtx) {
+      const voiceScript = buildVideoVoiceScript(lang, effectiveCode);
+      const { wavBuffer } = await fetchPromoVoiceoverWav({
+        text: voiceScript,
+        voiceName,
+        style: 'Upbeat, clear commercial voiceover narrator',
+        authToken,
+      });
+      if (wavBuffer) {
+        try {
+          decodedVoiceBuffer = await exportAudioCtx.decodeAudioData(wavBuffer.slice(0));
+        } catch {
+          decodedVoiceBuffer = null;
+        }
       }
-    } catch {
-      // Video-only stream fallback is fine
+    }
+
+    const videoStream = canvas.captureStream(30);
+    const totalMs = Math.max(
+      8400,
+      decodedVoiceBuffer ? Math.ceil(decodedVoiceBuffer.duration * 1000) + 900 : 8400
+    );
+    const totalSec = totalMs / 1000;
+    const perSceneMs = totalMs / SCENES.length;
+
+    if (exportAudioCtx) {
+      try {
+        if (exportAudioCtx.state === 'suspended') {
+          await exportAudioCtx.resume();
+        }
+        const dest = exportAudioCtx.createMediaStreamDestination();
+        const startAt = exportAudioCtx.currentTime + 0.05;
+
+        if (musicStyle !== 'none') {
+          schedulePromoMusicTrack(
+            exportAudioCtx,
+            dest,
+            startAt,
+            totalSec,
+            musicStyle,
+            decodedVoiceBuffer ? 0.18 : 0.34
+          );
+        } else if (!decodedVoiceBuffer) {
+          // Quiet keep-alive tone if both music and voice are disabled
+          const osc = exportAudioCtx.createOscillator();
+          const g = exportAudioCtx.createGain();
+          g.gain.value = 0.001;
+          osc.connect(g);
+          g.connect(dest);
+          osc.start(startAt);
+          osc.stop(startAt + totalSec);
+        }
+
+        if (decodedVoiceBuffer) {
+          const vSource = exportAudioCtx.createBufferSource();
+          vSource.buffer = decodedVoiceBuffer;
+          const vGain = exportAudioCtx.createGain();
+          vGain.gain.value = 1.0;
+          vSource.connect(vGain);
+          vGain.connect(dest);
+          vSource.start(startAt + 0.15);
+        }
+
+        dest.stream.getAudioTracks().forEach((t) => videoStream.addTrack(t));
+      } catch {
+        // Fallback to video-only stream if AudioContext mixing fails
+      }
     }
 
     const chunks: BlobPart[] = [];
@@ -421,9 +581,6 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) chunks.push(ev.data);
     };
-
-    const perSceneMs = 2600; // 7.8s crisp promo clip across 3 scenes
-    const totalMs = perSceneMs * SCENES.length;
 
     const blobPromise = new Promise<Blob>((resolve, reject) => {
       recorder.onstop = () => {
@@ -487,9 +644,11 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     const blob = await blobPromise;
     lastVideoBlobRef.current = { key: cacheKey, blob, ext };
     return { blob, ext };
-  }, [format, lang, effectiveCode, inviteUrl]);
+  }, [format, lang, effectiveCode, inviteUrl, musicStyle, voiceEnabled, voiceName, authToken]);
 
   const handleDownloadVideo = async () => {
+    stopLiveAudio();
+    setIsPlaying(false);
     setExportingAction('download');
     setExportProgress(0);
     setFeedback(null);
@@ -503,7 +662,9 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      setFeedback(`Video downloaded (${ext.toUpperCase()}) ready to upload on TikTok, Reels, or Facebook.`);
+      setFeedback(
+        `Video (${ext.toUpperCase()}) with ${musicStyle === 'none' ? 'no music' : 'background music'}${voiceEnabled ? ` + ${voiceName} voiceover` : ''} downloaded!`
+      );
     } catch (err: unknown) {
       setFeedback(err instanceof Error ? err.message : 'Unable to export video right now.');
     } finally {
@@ -513,6 +674,8 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   };
 
   const handleShareVideo = async () => {
+    stopLiveAudio();
+    setIsPlaying(false);
     setExportingAction('share');
     setExportProgress(0);
     setFeedback(null);
@@ -529,12 +692,11 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
           text: caption,
           files: [file],
         });
-        setFeedback('Promo video shared successfully.');
+        setFeedback('Promo video with audio shared successfully.');
         return;
       }
 
       if (navigator.share) {
-        // Trigger download alongside share sheet if file share isn't supported on desktop
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -548,11 +710,10 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
           text: caption,
           url: inviteUrl,
         });
-        setFeedback('Video downloaded & share sheet opened.');
+        setFeedback('Video with audio downloaded & share sheet opened.');
         return;
       }
 
-      // Desktop fallback: download video file + copy invite caption
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -562,7 +723,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       await navigator.clipboard?.writeText(caption);
-      setFeedback(`Video file (${ext.toUpperCase()}) downloaded and invite caption copied—ready to post!`);
+      setFeedback(`Video (${ext.toUpperCase()}) with audio downloaded and invite caption copied!`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
       if (msg.toLowerCase().includes('abort')) {
@@ -603,10 +764,10 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
             style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
           >
             <Film className="w-5 h-5 text-[#EA580C]" />
-            <span>01. Interactive Promo Video (Preview, Download &amp; Share)</span>
+            <span>01. Interactive Promo Video (Music + Voiceover + Export)</span>
           </h3>
           <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-            Preview the animated 3-scene video reel stamped with your referral code, then download or share it directly to TikTok, Reels, or Messenger.
+            Play your promo reel with background music and AI voiceover, then download or share the finished video stamped with your code.
           </p>
         </div>
 
@@ -644,7 +805,6 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
               format === '9:16' ? 'max-w-[330px] aspect-[9/16]' : 'aspect-video'
             }`}
           >
-            {/* Animated Scene Backdrop */}
             <img
               key={scene.id}
               src={scene.image}
@@ -656,7 +816,6 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
             />
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-slate-950/55 to-slate-950/60" />
 
-            {/* Top Segmented Progress Bars & Wordmark */}
             <div className="relative z-10 p-4 space-y-3">
               <div className="flex items-center gap-1.5">
                 {SCENES.map((s, idx) => (
@@ -687,13 +846,10 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
 
               <div className="flex items-center justify-between text-[11px] font-mono text-white/90">
                 <span className="font-bold tracking-wider">CHOY CHAT</span>
-                <span className="tabular-nums">
-                  {scene.step} / 03
-                </span>
+                <span className="tabular-nums">{scene.step} / 03</span>
               </div>
             </div>
 
-            {/* Bottom Story Overlay & Code Stamp */}
             <div className="relative z-10 p-4 sm:p-5 space-y-2.5">
               <div className="text-[11px] font-semibold text-amber-300 truncate">
                 {scene.kicker[lang]}
@@ -725,7 +881,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
           </div>
         </div>
 
-        {/* Right Column: Playback, Scene Picker, Download Video & Share Controls */}
+        {/* Right Column: Music & Voice Mixer + Playback + Export */}
         <div className="lg:col-span-5 space-y-5">
           {/* Playback Controls */}
           <div className="space-y-2.5">
@@ -735,19 +891,29 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => {
-                  const next = !isPlaying;
-                  if (next) playSoftTransitionTone(currentSceneIdx);
-                  setIsPlaying(next);
-                }}
-                className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition"
+                disabled={isPreparingAudio || Boolean(exportingAction)}
+                onClick={() => void handleTogglePlay()}
+                className="flex-1 px-4 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap transition disabled:opacity-60"
               >
-                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                <span>{isPlaying ? 'Pause Preview' : 'Play Video Preview'}</span>
+                {isPreparingAudio ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : isPlaying ? (
+                  <Pause className="w-4 h-4" />
+                ) : (
+                  <Play className="w-4 h-4" />
+                )}
+                <span>
+                  {isPreparingAudio
+                    ? 'Loading Audio...'
+                    : isPlaying
+                    ? 'Pause Preview'
+                    : 'Play with Audio'}
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  stopLiveAudio();
                   setIsPlaying(false);
                   setCurrentSceneIdx(0);
                   setProgress(0);
@@ -759,21 +925,94 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
               </button>
               <button
                 type="button"
-                onClick={() => setMuted((m) => !m)}
+                onClick={() => {
+                  const nextMuted = !muted;
+                  setMuted(nextMuted);
+                  if (nextMuted && isPlaying) {
+                    stopLiveAudio();
+                  }
+                }}
                 aria-label={muted ? 'Unmute Sound' : 'Mute Sound'}
                 className="p-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 transition"
               >
-                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />}
+                {muted ? (
+                  <VolumeX className="w-4 h-4 text-rose-500" />
+                ) : (
+                  <Volume2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                )}
               </button>
+            </div>
+          </div>
+
+          {/* Music & AI Voiceover Studio Controls */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 p-4 space-y-3.5">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="promo-video-music-select"
+                className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5"
+              >
+                <Music className="w-3.5 h-3.5 text-[#EA580C]" />
+                <span>Background Music Track</span>
+              </label>
+              <select
+                id="promo-video-music-select"
+                value={musicStyle}
+                disabled={Boolean(exportingAction)}
+                onChange={(e) => setMusicStyle(e.target.value as PromoMusicStyle)}
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              >
+                {PROMO_MUSIC_OPTIONS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} ({m.bpmLabel})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>AI Voiceover Narrator</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={Boolean(exportingAction)}
+                  onClick={() => setVoiceEnabled((v) => !v)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                    voiceEnabled
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {voiceEnabled ? 'Voice ON' : 'Voice OFF'}
+                </button>
+              </div>
+
+              {voiceEnabled && (
+                <select
+                  aria-label="Narrator Voice"
+                  value={voiceName}
+                  disabled={Boolean(exportingAction)}
+                  onChange={(e) => setVoiceName(e.target.value as PromoVoiceId)}
+                  className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                >
+                  {PROMO_VOICE_OPTIONS.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label} — {v.role}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 
           {/* Scene Selector */}
           <div className="space-y-2">
             <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Scenes Included in Export (8s Promo Reel)
+              Scenes Included in Video Export
             </div>
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               {SCENES.map((s, idx) => {
                 const active = idx === currentSceneIdx;
                 return (
@@ -784,7 +1023,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                       setCurrentSceneIdx(idx);
                       setProgress(0);
                     }}
-                    className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition flex items-center justify-between gap-3 ${
+                    className={`w-full text-left px-3.5 py-2 rounded-xl border transition flex items-center justify-between gap-3 ${
                       active
                         ? 'border-[#0D4F2B] dark:border-emerald-400 bg-emerald-50/60 dark:bg-emerald-950/30'
                         : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -799,7 +1038,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                       </div>
                     </div>
                     <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
-                      2.6s
+                      {s.step}
                     </span>
                   </button>
                 );
@@ -810,7 +1049,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
           {/* Download & Share Video Export Actions */}
           <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
             <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Export &amp; Share Video
+              Export &amp; Share Finished Video (With Audio)
             </div>
 
             {exportingAction && (
@@ -818,7 +1057,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                 <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
                   <span className="inline-flex items-center gap-1.5">
                     <Loader2 className="w-3.5 h-3.5 animate-spin text-[#EA580C]" />
-                    Rendering {format} video clip...
+                    Mixing music, voiceover &amp; {format} video...
                   </span>
                   <span className="font-mono tabular-nums font-bold">{exportProgress}%</span>
                 </div>

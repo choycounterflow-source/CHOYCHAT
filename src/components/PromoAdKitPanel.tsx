@@ -1,19 +1,34 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Copy,
   Download,
   Image as ImageIcon,
+  Loader2,
   Megaphone,
   MessageSquare,
+  Mic,
+  Music,
   Share2,
   Sparkles,
+  Square,
   Video,
+  Volume2,
 } from 'lucide-react';
 import posterAllInOneImg from '../assets/images/promo_poster_allinone_1796099796317.jpg';
 import posterRewardsImg from '../assets/images/promo_poster_rewards_1796099796971.jpg';
 import posterStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
 import { PromoVideoPreviewPlayer } from './PromoVideoPreviewPlayer';
+import {
+  fetchPromoVoiceoverWav,
+  PROMO_MUSIC_OPTIONS,
+  PROMO_VOICE_OPTIONS,
+  schedulePromoMusicTrack,
+  speakBrowserAdFallback,
+  stopBrowserSpeech,
+  type PromoMusicStyle,
+  type PromoVoiceId,
+} from '../utils/promoAudioEngine';
 
 export type PromoLanguage = 'bisaya' | 'english';
 export type PromoPosterId = 'all_in_one' | 'invite_earn' | 'choy_store';
@@ -346,6 +361,61 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [scriptVoice, setScriptVoice] = useState<PromoVoiceId>('Kore');
+  const [scriptMusic, setScriptMusic] = useState<PromoMusicStyle>('upbeat_pop');
+  const [isLoadingScriptAudio, setIsLoadingScriptAudio] = useState(false);
+  const [isPlayingScriptAudio, setIsPlayingScriptAudio] = useState(false);
+  const [isDownloadingWav, setIsDownloadingWav] = useState(false);
+
+  const scriptAudioCtxRef = useRef<AudioContext | null>(null);
+  const scriptVoiceSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const scriptMusicGainRef = useRef<GainNode | null>(null);
+  const scriptStopTimerRef = useRef<number | null>(null);
+  const scriptPlaybackRunIdRef = useRef(0);
+
+  const stopScriptAudio = useCallback(() => {
+    scriptPlaybackRunIdRef.current += 1;
+    stopBrowserSpeech();
+    if (scriptStopTimerRef.current !== null) {
+      window.clearTimeout(scriptStopTimerRef.current);
+      scriptStopTimerRef.current = null;
+    }
+    try {
+      scriptVoiceSourceRef.current?.stop();
+    } catch {
+      // ignore if already stopped
+    }
+    scriptVoiceSourceRef.current = null;
+    if (scriptMusicGainRef.current && scriptAudioCtxRef.current) {
+      try {
+        scriptMusicGainRef.current.gain.setTargetAtTime(
+          0.0001,
+          scriptAudioCtxRef.current.currentTime,
+          0.06
+        );
+      } catch {
+        // ignore
+      }
+    }
+    scriptMusicGainRef.current = null;
+    if (scriptAudioCtxRef.current) {
+      const ctx = scriptAudioCtxRef.current;
+      scriptAudioCtxRef.current = null;
+      ctx.close().catch(() => undefined);
+    }
+    setIsLoadingScriptAudio(false);
+    setIsPlayingScriptAudio(false);
+  }, []);
+
+  useEffect(() => {
+    stopScriptAudio();
+  }, [activeScriptId, lang, stopScriptAudio]);
+
+  useEffect(() => {
+    return () => {
+      stopScriptAudio();
+    };
+  }, [stopScriptAudio]);
 
   useEffect(() => {
     if (referralCode) {
@@ -573,6 +643,167 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
     }
   };
 
+  const handlePlayScriptAudio = async () => {
+    if (isPlayingScriptAudio || isLoadingScriptAudio) {
+      stopScriptAudio();
+      return;
+    }
+
+    const activeScript = scripts[activeScriptId];
+    const runId = scriptPlaybackRunIdRef.current + 1;
+    scriptPlaybackRunIdRef.current = runId;
+
+    setIsLoadingScriptAudio(true);
+    setStatusMessage(null);
+
+    try {
+      const voiceStyle =
+        lang === 'bisaya'
+          ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
+          : 'Upbeat, friendly, persuasive commercial narrator';
+
+      const { wavBuffer, error } = await fetchPromoVoiceoverWav({
+        text: activeScript.text,
+        voiceName: scriptVoice,
+        style: voiceStyle,
+        authToken,
+      });
+
+      if (scriptPlaybackRunIdRef.current !== runId) return;
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+      scriptAudioCtxRef.current = ctx;
+
+      if (wavBuffer) {
+        const decodedVoice = await ctx.decodeAudioData(wavBuffer.slice(0));
+        if (scriptPlaybackRunIdRef.current !== runId) {
+          ctx.close().catch(() => undefined);
+          return;
+        }
+
+        const totalDuration = Math.max(4, decodedVoice.duration + 0.8);
+        const startAt = ctx.currentTime + 0.08;
+
+        if (scriptMusic !== 'none') {
+          scriptMusicGainRef.current = schedulePromoMusicTrack(
+            ctx,
+            ctx.destination,
+            startAt,
+            totalDuration,
+            scriptMusic,
+            0.22
+          );
+        }
+
+        const voiceGain = ctx.createGain();
+        voiceGain.gain.setValueAtTime(1.0, startAt);
+        voiceGain.connect(ctx.destination);
+
+        const voiceSrc = ctx.createBufferSource();
+        voiceSrc.buffer = decodedVoice;
+        voiceSrc.connect(voiceGain);
+        voiceSrc.start(startAt);
+        scriptVoiceSourceRef.current = voiceSrc;
+
+        setIsLoadingScriptAudio(false);
+        setIsPlayingScriptAudio(true);
+        setStatusMessage(
+          `Playing ${activeScript.title} with ${scriptVoice} voiceover${
+            scriptMusic !== 'none' ? ' + background beat' : ''
+          }.`
+        );
+
+        scriptStopTimerRef.current = window.setTimeout(() => {
+          if (scriptPlaybackRunIdRef.current === runId) {
+            stopScriptAudio();
+          }
+        }, Math.ceil((totalDuration + 0.25) * 1000));
+        return;
+      }
+
+      // Fallback: play Web Audio music bed + browser Web Speech synthesis
+      const fallbackDuration = 22;
+      const startAt = ctx.currentTime + 0.08;
+      if (scriptMusic !== 'none') {
+        scriptMusicGainRef.current = schedulePromoMusicTrack(
+          ctx,
+          ctx.destination,
+          startAt,
+          fallbackDuration,
+          scriptMusic,
+          0.2
+        );
+      }
+
+      setIsLoadingScriptAudio(false);
+      setIsPlayingScriptAudio(true);
+      setStatusMessage(
+        error
+          ? `${error} Playing with background music & device voice.`
+          : 'Playing ad script with background music & device voice.'
+      );
+
+      speakBrowserAdFallback(activeScript.text, () => {
+        if (scriptPlaybackRunIdRef.current === runId) {
+          stopScriptAudio();
+        }
+      });
+
+      scriptStopTimerRef.current = window.setTimeout(() => {
+        if (scriptPlaybackRunIdRef.current === runId) {
+          stopScriptAudio();
+        }
+      }, (fallbackDuration + 0.5) * 1000);
+    } catch {
+      stopScriptAudio();
+      setStatusMessage('Unable to start script audio playback right now.');
+    }
+  };
+
+  const handleDownloadScriptWav = async () => {
+    setIsDownloadingWav(true);
+    setStatusMessage(null);
+    const activeScript = scripts[activeScriptId];
+    try {
+      const voiceStyle =
+        lang === 'bisaya'
+          ? 'Warm, energetic Filipino commercial presenter speaking conversational Bisaya and English'
+          : 'Upbeat, friendly, persuasive commercial narrator';
+      const { wavBuffer, error } = await fetchPromoVoiceoverWav({
+        text: activeScript.text,
+        voiceName: scriptVoice,
+        style: voiceStyle,
+        authToken,
+      });
+      if (!wavBuffer) {
+        setStatusMessage(error || 'AI voiceover WAV is currently unavailable.');
+        return;
+      }
+      const blob = new Blob([wavBuffer], { type: 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `choychat_${activeScriptId}_${lang}_${scriptVoice.toLowerCase()}.wav`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setStatusMessage(
+        `Downloaded "${activeScript.title}" voiceover (.wav) with ${scriptVoice} narrator.`
+      );
+    } catch {
+      setStatusMessage('Failed to download voiceover WAV.');
+    } finally {
+      setIsDownloadingWav(false);
+    }
+  };
+
   return (
     <div className={compact ? 'space-y-6' : 'max-w-6xl mx-auto space-y-8'}>
       {/* Header & Personalization Bar */}
@@ -688,6 +919,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         referralCode={effectiveCode}
         inviteUrl={inviteUrl}
         lang={lang}
+        authToken={authToken}
       />
 
       {/* SECTION 2: 3 DOWNLOADABLE CAMPAIGN POSTERS */}
@@ -868,7 +1100,20 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
                 {scripts[activeScriptId].subtitle}
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isDownloadingWav}
+                onClick={() => void handleDownloadScriptWav()}
+                className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition disabled:opacity-60"
+              >
+                {isDownloadingWav ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>{isDownloadingWav ? 'Generating WAV...' : 'Download Voice (.wav)'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() =>
@@ -892,6 +1137,84 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             </div>
           </div>
 
+          {/* Ad Script Voiceover & Music Studio Bar */}
+          <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/25 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-[#0D4F2B] text-white flex items-center justify-center shrink-0">
+                <Volume2 className="w-4 h-4" />
+              </div>
+              <div>
+                <div className="text-xs font-bold text-slate-950 dark:text-white">
+                  Ad Script Voiceover &amp; Music Studio
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  Paminawa ang ad script nga naay AI voiceover ug background beat sa dili pa i-post.
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs">
+                <Mic className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <select
+                  aria-label="Ad Script Voiceover Narrator"
+                  value={scriptVoice}
+                  onChange={(e) => setScriptVoice(e.target.value as PromoVoiceId)}
+                  className="bg-transparent text-xs font-semibold text-slate-900 dark:text-white focus:outline-none"
+                >
+                  {PROMO_VOICE_OPTIONS.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.label} · {v.role}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs">
+                <Music className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                <select
+                  aria-label="Ad Script Background Music"
+                  value={scriptMusic}
+                  onChange={(e) => setScriptMusic(e.target.value as PromoMusicStyle)}
+                  className="bg-transparent text-xs font-semibold text-slate-900 dark:text-white focus:outline-none"
+                >
+                  {PROMO_MUSIC_OPTIONS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label} ({m.bpmLabel})
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => void handlePlayScriptAudio()}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                  isPlayingScriptAudio || isLoadingScriptAudio
+                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                    : 'bg-[#0D4F2B] hover:bg-[#0A3E22] text-white'
+                }`}
+              >
+                {isLoadingScriptAudio ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>Preparing Audio...</span>
+                  </>
+                ) : isPlayingScriptAudio ? (
+                  <>
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>Stop Audio</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5" />
+                    <span>Play Voice + Music</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+
           <pre className="w-full rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 sm:p-5 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap font-sans leading-relaxed">
             {scripts[activeScriptId].text}
           </pre>
@@ -899,7 +1222,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-amber-500" />
-              Tip: Pair this script with one of the downloaded PNG posters above for higher clicks.
+              Tip: Pair this voiceover or script with the downloadable Video Preview &amp; PNG posters above.
             </span>
             <span className="font-mono tabular-nums">
               {scripts[activeScriptId].text.length} chars

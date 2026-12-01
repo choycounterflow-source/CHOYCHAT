@@ -13641,6 +13641,122 @@ app.get('/api/tts/welcome', requireAuth, async (_req: AuthedRequest, res: Respon
 });
 
 // ============================================================================
+// PROMO AD SCRIPT & VIDEO AI VOICEOVER TTS (CACHED & RATE-LIMITED)
+// ============================================================================
+const promoTtsCache = new Map<string, Buffer>();
+const promoTtsRateMap = new Map<string, number[]>();
+const ALLOWED_PROMO_VOICES = new Set(['Kore', 'Puck', 'Zephyr', 'Fenrir', 'Charon']);
+
+app.post('/api/tts/promo-voice', async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Forbidden: cross-origin promo voice requests are not allowed.' });
+    }
+
+    const clientIp = (
+      (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
+      req.ip ||
+      'unknown'
+    ).slice(0, 80);
+    const nowMs = Date.now();
+    const recentHits = (promoTtsRateMap.get(clientIp) || []).filter((ts) => nowMs - ts < 5 * 60 * 1000);
+    if (recentHits.length >= 25) {
+      return res.status(429).json({ error: 'Too many voiceover requests. Please wait a minute and try again.' });
+    }
+    recentHits.push(nowMs);
+    promoTtsRateMap.set(clientIp, recentHits);
+
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const cleanText = rawText
+      .replace(/\[[^\]]+\]/g, ' ')
+      .replace(/https?:\/\/\S+/gi, 'the link below')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1000);
+
+    if (!cleanText || cleanText.length < 4) {
+      return res.status(400).json({ error: 'Enter at least 4 characters of promo text for voiceover.' });
+    }
+
+    const rawVoice = typeof req.body?.voiceName === 'string' ? req.body.voiceName.trim() : 'Kore';
+    const voiceName = ALLOWED_PROMO_VOICES.has(rawVoice) ? rawVoice : 'Kore';
+    const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim() : '';
+    const style = (rawStyle || 'Upbeat, friendly, persuasive commercial narrator').slice(0, 160);
+
+    const cacheKey = crypto
+      .createHash('sha256')
+      .update(`${voiceName}|${style}|${cleanText}`)
+      .digest('hex');
+
+    const cachedWav = promoTtsCache.get(cacheKey);
+    if (cachedWav) {
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.send(cachedWav);
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Server Gemini TTS key is not configured. Using browser voice fallback during preview.',
+      });
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.8-flash-lite-tts',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: cleanText,
+              speechMetadata: { style },
+            },
+          ],
+        },
+      ],
+      config: {
+        responseModalities: ['AUDIO'],
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: { voiceName },
+          },
+        },
+      },
+    });
+
+    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+    if (!base64Audio) {
+      return res.status(502).json({ error: 'Voiceover synthesis returned empty audio.' });
+    }
+
+    const wavBuffer = Buffer.from(base64Audio, 'base64');
+    if (promoTtsCache.size >= 32) {
+      const oldestKey = promoTtsCache.keys().next().value;
+      if (oldestKey) promoTtsCache.delete(oldestKey);
+    }
+    promoTtsCache.set(cacheKey, wavBuffer);
+
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    return res.send(wavBuffer);
+  } catch (err: unknown) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'Could not generate promo voiceover.',
+    });
+  }
+});
+
+// ============================================================================
 // GAMES AUTO-CREDIT WINNER WALLET & SETTLEMENT SYNC
 // ============================================================================
 app.post('/api/choy/games/credit-win', requireAuth, async (req: AuthedRequest, res: Response) => {

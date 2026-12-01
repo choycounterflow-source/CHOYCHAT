@@ -1,0 +1,353 @@
+// Promo Music Synthesizer & AI Voiceover Utility
+// Generates upbeat multi-instrument background beats via Web Audio API
+// and fetches cached server-side Gemini TTS voiceover WAVs for ad scripts & video export.
+
+export type PromoMusicStyle = 'upbeat_pop' | 'warm_cafe' | 'hype_beat' | 'none';
+export type PromoVoiceId = 'Kore' | 'Puck' | 'Zephyr' | 'Fenrir';
+
+export const PROMO_MUSIC_OPTIONS: Array<{
+  id: PromoMusicStyle;
+  label: string;
+  bpmLabel: string;
+}> = [
+  { id: 'upbeat_pop', label: 'Upbeat Promo Pop', bpmLabel: '116 BPM' },
+  { id: 'warm_cafe', label: 'Warm Cafe Chill', bpmLabel: '98 BPM' },
+  { id: 'hype_beat', label: 'TikTok Hype Beat', bpmLabel: '124 BPM' },
+  { id: 'none', label: 'No Background Music', bpmLabel: 'Voice Only' },
+];
+
+export const PROMO_VOICE_OPTIONS: Array<{
+  id: PromoVoiceId;
+  label: string;
+  role: string;
+}> = [
+  { id: 'Kore', label: 'Kore', role: 'Warm & Persuasive' },
+  { id: 'Puck', label: 'Puck', role: 'Upbeat Male Host' },
+  { id: 'Zephyr', label: 'Zephyr', role: 'Bright Presenter' },
+  { id: 'Fenrir', label: 'Fenrir', role: 'Bold Announcer' },
+];
+
+const clientVoiceCache = new Map<string, ArrayBuffer>();
+
+export function prepareSpeakablePromoText(rawScript: string): string {
+  return rawScript
+    .replace(/\[[^\]]+\]/g, ' ')
+    .replace(/https?:\/\/\S+/gi, 'the link below')
+    .replace(/[·•|]/g, ', ')
+    .replace(/^[-\s]+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 950);
+}
+
+export async function fetchPromoVoiceoverWav(params: {
+  text: string;
+  voiceName: PromoVoiceId;
+  style?: string;
+  authToken?: string | null;
+}): Promise<{ wavBuffer: ArrayBuffer | null; error?: string }> {
+  const cleanText = prepareSpeakablePromoText(params.text);
+  if (!cleanText) {
+    return { wavBuffer: null, error: 'Script text is empty.' };
+  }
+  const style = params.style || 'Upbeat, friendly, persuasive commercial narrator';
+  const cacheKey = `${params.voiceName}|${style}|${cleanText}`;
+  const cached = clientVoiceCache.get(cacheKey);
+  if (cached) {
+    return { wavBuffer: cached.slice(0) };
+  }
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (params.authToken) {
+      headers.Authorization = `Bearer ${params.authToken}`;
+    }
+
+    const res = await fetch('/api/tts/promo-voice', {
+      method: 'POST',
+      credentials: 'include',
+      headers,
+      body: JSON.stringify({
+        text: cleanText,
+        voiceName: params.voiceName,
+        style,
+      }),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('audio')) {
+      let msg = 'AI Voiceover is unavailable right now.';
+      try {
+        const errJson = (await res.json()) as { error?: string };
+        if (errJson?.error) msg = errJson.error;
+      } catch {
+        // ignore JSON parse error
+      }
+      return { wavBuffer: null, error: msg };
+    }
+
+    const wavBuffer = await res.arrayBuffer();
+    if (wavBuffer.byteLength < 200) {
+      return { wavBuffer: null, error: 'Empty audio returned.' };
+    }
+
+    if (clientVoiceCache.size >= 18) {
+      const oldestKey = clientVoiceCache.keys().next().value;
+      if (oldestKey) clientVoiceCache.delete(oldestKey);
+    }
+    clientVoiceCache.set(cacheKey, wavBuffer.slice(0));
+    return { wavBuffer };
+  } catch (err: unknown) {
+    return {
+      wavBuffer: null,
+      error: err instanceof Error ? err.message : 'Network error loading voiceover.',
+    };
+  }
+}
+
+export function speakBrowserAdFallback(text: string, onEnd?: () => void): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    onEnd?.();
+    return;
+  }
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(prepareSpeakablePromoText(text));
+    utterance.lang = 'en-US';
+    utterance.rate = 1.03;
+    utterance.pitch = 1.05;
+    utterance.onend = () => onEnd?.();
+    utterance.onerror = () => onEnd?.();
+    const voices = window.speechSynthesis.getVoices();
+    const preferred =
+      voices.find((v) => /en/i.test(v.lang) && /natural|google|samantha|aria|zira/i.test(v.name)) ||
+      voices.find((v) => /en/i.test(v.lang));
+    if (preferred) utterance.voice = preferred;
+    window.speechSynthesis.speak(utterance);
+  } catch {
+    onEnd?.();
+  }
+}
+
+export function stopBrowserSpeech(): void {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+  } catch {
+    // ignore
+  }
+}
+
+// Create a small white noise buffer once per AudioContext for crisp hats & shakers
+function createNoiseBuffer(ctx: BaseAudioContext): AudioBuffer {
+  const sampleRate = ctx.sampleRate;
+  const length = Math.floor(sampleRate * 0.12);
+  const buffer = ctx.createBuffer(1, length, sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) {
+    data[i] = Math.random() * 2 - 1;
+  }
+  return buffer;
+}
+
+function triggerKick(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  time: number,
+  gainAmount: number
+) {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(145, time);
+  osc.frequency.exponentialRampToValueAtTime(42, time + 0.12);
+  gain.gain.setValueAtTime(0.0001, time);
+  gain.gain.exponentialRampToValueAtTime(gainAmount, time + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.22);
+  osc.connect(gain);
+  gain.connect(dest);
+  osc.start(time);
+  osc.stop(time + 0.24);
+}
+
+function triggerHatOrSnare(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  noiseBuffer: AudioBuffer,
+  time: number,
+  isSnare: boolean,
+  gainAmount: number
+) {
+  const src = ctx.createBufferSource();
+  src.buffer = noiseBuffer;
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = isSnare ? 'bandpass' : 'highpass';
+  filter.frequency.setValueAtTime(isSnare ? 1900 : 6200, time);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(gainAmount, time);
+  gain.gain.exponentialRampToValueAtTime(0.0001, time + (isSnare ? 0.11 : 0.045));
+
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(dest);
+  src.start(time);
+  src.stop(time + (isSnare ? 0.12 : 0.05));
+}
+
+function triggerPluckOrPad(
+  ctx: BaseAudioContext,
+  dest: AudioNode,
+  freq: number,
+  time: number,
+  duration: number,
+  type: OscillatorType,
+  gainAmount: number
+) {
+  const osc = ctx.createOscillator();
+  const filter = ctx.createBiquadFilter();
+  const gain = ctx.createGain();
+
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, time);
+
+  filter.type = 'lowpass';
+  filter.frequency.setValueAtTime(2400, time);
+  filter.frequency.exponentialRampToValueAtTime(650, time + duration);
+
+  gain.gain.setValueAtTime(0.0001, time);
+  gain.gain.exponentialRampToValueAtTime(gainAmount, time + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.0001, time + duration);
+
+  osc.connect(filter);
+  filter.connect(gain);
+  gain.connect(dest);
+  osc.start(time);
+  osc.stop(time + duration + 0.03);
+}
+
+/**
+ * Schedules a real multi-instrument promotional background music bed from
+ * `startTime` for `durationSec` onto `destination` inside any AudioContext.
+ * Returns the master music GainNode so callers can stop/duck smoothly.
+ */
+export function schedulePromoMusicTrack(
+  ctx: BaseAudioContext,
+  destination: AudioNode,
+  startTime: number,
+  durationSec: number,
+  style: PromoMusicStyle,
+  volume = 0.28
+): GainNode | null {
+  if (style === 'none' || durationSec <= 0.1) return null;
+
+  const master = ctx.createGain();
+  master.gain.setValueAtTime(0.0001, startTime);
+  master.gain.exponentialRampToValueAtTime(Math.max(0.02, volume), startTime + 0.18);
+  master.gain.setValueAtTime(Math.max(0.02, volume), Math.max(startTime + 0.2, startTime + durationSec - 0.35));
+  master.gain.exponentialRampToValueAtTime(0.0001, startTime + durationSec);
+  master.connect(destination);
+
+  const noiseBuffer = createNoiseBuffer(ctx);
+
+  const bpm = style === 'warm_cafe' ? 98 : style === 'hype_beat' ? 124 : 116;
+  const stepSec = 60 / bpm / 2; // eighth-note grid
+
+  // 4-bar chord progressions (freqs in Hz)
+  const chordsUpbeat = [
+    [261.63, 329.63, 392.0], // C
+    [196.0, 246.94, 293.66], // G
+    [220.0, 261.63, 329.63], // Am
+    [174.61, 220.0, 261.63], // F
+  ];
+  const bassUpbeat = [130.81, 98.0, 110.0, 87.31];
+
+  const chordsCafe = [
+    [174.61, 220.0, 261.63, 329.63], // Fmaj7
+    [164.81, 196.0, 246.94, 293.66], // Em7
+    [146.83, 174.61, 220.0, 261.63], // Dm7
+    [130.81, 164.81, 196.0, 246.94], // Cmaj7
+  ];
+  const bassCafe = [87.31, 82.41, 73.42, 65.41];
+
+  const chordsHype = [
+    [220.0, 261.63, 329.63], // Am
+    [174.61, 220.0, 261.63], // F
+    [261.63, 329.63, 392.0], // C
+    [196.0, 246.94, 293.66], // G
+  ];
+  const bassHype = [110.0, 87.31, 130.81, 98.0];
+
+  const chords = style === 'warm_cafe' ? chordsCafe : style === 'hype_beat' ? chordsHype : chordsUpbeat;
+  const bass = style === 'warm_cafe' ? bassCafe : style === 'hype_beat' ? bassHype : bassUpbeat;
+
+  const totalSteps = Math.floor(durationSec / stepSec);
+
+  for (let step = 0; step < totalSteps; step++) {
+    const t = startTime + step * stepSec;
+    const barIdx = Math.floor(step / 8) % chords.length;
+    const stepInBar = step % 8;
+    const chord = chords[barIdx];
+    const bassFreq = bass[barIdx];
+
+    if (style === 'upbeat_pop') {
+      if (stepInBar === 0 || stepInBar === 4 || stepInBar === 6) {
+        triggerKick(ctx, master, t, 0.55);
+      }
+      if (stepInBar === 2 || stepInBar === 6) {
+        triggerHatOrSnare(ctx, master, noiseBuffer, t, true, 0.22);
+      } else if (step % 2 === 1) {
+        triggerHatOrSnare(ctx, master, noiseBuffer, t, false, 0.1);
+      }
+      if (stepInBar === 0 || stepInBar === 3 || stepInBar === 6) {
+        triggerPluckOrPad(ctx, master, bassFreq, t, stepSec * 2.2, 'triangle', 0.34);
+      }
+      if (stepInBar === 0) {
+        chord.forEach((f) => triggerPluckOrPad(ctx, master, f, t, stepSec * 4.5, 'sine', 0.14));
+      }
+      const arpNote = chord[step % chord.length] * 2;
+      if (stepInBar % 2 === 0 || stepInBar === 5) {
+        triggerPluckOrPad(ctx, master, arpNote, t, stepSec * 0.85, 'triangle', 0.12);
+      }
+    } else if (style === 'warm_cafe') {
+      if (stepInBar === 0 || stepInBar === 5) {
+        triggerKick(ctx, master, t, 0.42);
+      }
+      if (stepInBar === 2 || stepInBar === 6) {
+        triggerHatOrSnare(ctx, master, noiseBuffer, t, false, 0.08);
+      }
+      if (stepInBar === 0) {
+        triggerPluckOrPad(ctx, master, bassFreq, t, stepSec * 6.5, 'sine', 0.28);
+        chord.forEach((f) => triggerPluckOrPad(ctx, master, f, t, stepSec * 7.2, 'sine', 0.13));
+      }
+      if (stepInBar === 3 || stepInBar === 6) {
+        const chime = chord[(barIdx + stepInBar) % chord.length] * 2;
+        triggerPluckOrPad(ctx, master, chime, t, stepSec * 1.4, 'sine', 0.09);
+      }
+    } else {
+      // hype_beat
+      if (stepInBar === 0 || stepInBar === 3 || stepInBar === 4) {
+        triggerKick(ctx, master, t, 0.65);
+      }
+      if (stepInBar === 2 || stepInBar === 6) {
+        triggerHatOrSnare(ctx, master, noiseBuffer, t, true, 0.28);
+      } else {
+        triggerHatOrSnare(ctx, master, noiseBuffer, t, false, 0.12);
+      }
+      if (stepInBar === 0 || stepInBar === 3 || stepInBar === 6) {
+        triggerPluckOrPad(ctx, master, bassFreq, t, stepSec * 2.0, 'sawtooth', 0.2);
+      }
+      if (stepInBar === 0 || stepInBar === 4) {
+        chord.forEach((f) => triggerPluckOrPad(ctx, master, f, t, stepSec * 2.1, 'triangle', 0.12));
+      }
+      const lead = chord[step % chord.length] * (stepInBar === 7 ? 4 : 2);
+      triggerPluckOrPad(ctx, master, lead, t, stepSec * 0.7, 'square', 0.055);
+    }
+  }
+
+  return master;
+}
