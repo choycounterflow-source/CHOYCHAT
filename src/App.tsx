@@ -110,7 +110,14 @@ import {
   Star,
   StickyNote,
   Mail,
-  MailOpen
+  MailOpen,
+  Gift,
+  Split,
+  Clapperboard,
+  Zap,
+  Reply,
+  Pin,
+  PinOff,
 } from 'lucide-react';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -217,6 +224,7 @@ import {
   runRecurringLoanDueCheck,
 } from './utils/loanDueNotifications';
 import { NotificationCenterModal, type NotificationItem } from './components/NotificationCenterModal';
+import { TransactionReceiptModal, type TransactionReceiptData } from './components/TransactionReceiptModal';
 import { SubscriptionCrownBadge, isSubscriptionActive } from './components/SubscriptionCrownBadge';
 import { auth as firebaseAuth, type User as FirebaseUser } from './firebase';
 import {
@@ -238,6 +246,13 @@ import {
   formatNoteTimeLeft,
   type ProfileNoteRecord,
 } from './components/ProfileNoteComponents';
+import {
+  ChatAngpaoSplitModal,
+  ChatAngpaoCard,
+  ChatSplitBillCard,
+  type ChatAngpaoData,
+  type ChatSplitBillData,
+} from './components/ChatAngpaoSplitModal';
 
 type SelectableNewsfeed = 'feed_a' | 'feed_b' | 'feed_c' | 'feed_bc';
 type PostNewsfeed = SelectableNewsfeed | 'both';
@@ -285,6 +300,13 @@ interface PostComment {
   createdAt: string;
 }
 
+interface PostStoryReaction {
+  userId: string;
+  userName: string;
+  emoji: string;
+  createdAt: string;
+}
+
 interface Post {
   id: string;
   authorId: string;
@@ -295,19 +317,48 @@ interface Post {
   musicUrl?: string;
   musicTitle?: string;
   timestamp: string;
-  category: 'feed' | 'myday' | 'video';
+  createdAtIso?: string;
+  category: 'feed' | 'myday' | 'video' | 'reel';
   newsfeed?: PostNewsfeed;
   likes: string[];
   comments: PostComment[];
+  storyReactions?: PostStoryReaction[];
   shares: number;
   views: number;
   viewedBy: string[];
+}
+
+function isStoryWithin24h(post: Pick<Post, 'createdAtIso'>): boolean {
+  if (!post.createdAtIso) return true;
+  const createdMs = Date.parse(post.createdAtIso);
+  if (!Number.isFinite(createdMs)) return true;
+  return Date.now() - createdMs <= 24 * 60 * 60 * 1000;
+}
+
+function formatStoryTimeLeft(post: Pick<Post, 'createdAtIso'>): string {
+  if (!post.createdAtIso) return '24h';
+  const createdMs = Date.parse(post.createdAtIso);
+  if (!Number.isFinite(createdMs)) return '24h';
+  const msLeft = Math.max(0, createdMs + 24 * 60 * 60 * 1000 - Date.now());
+  const hrsLeft = Math.ceil(msLeft / (60 * 60 * 1000));
+  if (hrsLeft <= 1) {
+    const minsLeft = Math.max(1, Math.ceil(msLeft / (60 * 1000)));
+    return `${minsLeft}m left`;
+  }
+  return `${hrsLeft}h left`;
 }
 
 interface MessageReadReceipt {
   userId: string;
   userName: string;
   seenAt: string;
+}
+
+interface MessageReplyRef {
+  id: string;
+  senderName: string;
+  text: string;
+  mediaType?: string;
 }
 
 interface Message {
@@ -319,6 +370,7 @@ interface Message {
   mediaUrl?: string;
   mediaType?: 'text' | 'image' | 'video' | 'audio' | 'file';
   transcript?: string;
+  replyTo?: MessageReplyRef;
   time: string;
   createdAtMs: number;
   isMe?: boolean;
@@ -337,6 +389,7 @@ interface QueuedOfflineMessage {
   mediaUrl?: string;
   mediaType: 'text' | 'image' | 'video' | 'audio' | 'file';
   transcript?: string;
+  replyTo?: MessageReplyRef;
   time: string;
   createdAtMs: number;
 }
@@ -973,6 +1026,7 @@ export default function App() {
     ];
   });
   const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
+  const [activeTransactionReceipt, setActiveTransactionReceipt] = useState<TransactionReceiptData | null>(null);
 
   useEffect(() => {
     try {
@@ -984,22 +1038,82 @@ export default function App() {
 
   const unreadNotificationCount = notifications.filter((n) => !n.isRead).length;
 
-  const handleMarkNotificationRead = (id: string, isRead: boolean) => {
+  const handleMarkNotificationRead = async (id: string, isRead: boolean) => {
     setNotifications((prev) =>
       prev.map((n) => (n.id === id ? { ...n, isRead } : n))
     );
+    if (!authToken) return;
+    try {
+      const res = await fetch('/api/choy/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ id, isRead }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.notifications)) {
+        setNotifications(data.notifications as NotificationItem[]);
+      }
+    } catch {
+      // keep optimistic update
+    }
   };
 
-  const handleDeleteNotification = (id: string) => {
+  const handleDeleteNotification = async (id: string) => {
     setNotifications((prev) => prev.filter((n) => n.id !== id));
+    if (!authToken) return;
+    try {
+      const res = await fetch(`/api/choy/notifications/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.notifications)) {
+        setNotifications(data.notifications as NotificationItem[]);
+      }
+    } catch {
+      // keep optimistic update
+    }
   };
 
-  const handleMarkAllNotificationsRead = () => {
+  const handleMarkAllNotificationsRead = async () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    if (!authToken) return;
+    try {
+      const res = await fetch('/api/choy/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ all: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.notifications)) {
+        setNotifications(data.notifications as NotificationItem[]);
+      }
+    } catch {
+      // keep optimistic update
+    }
   };
 
-  const handleClearAllNotifications = () => {
+  const handleClearAllNotifications = async () => {
     setNotifications([]);
+    if (!authToken) return;
+    try {
+      await fetch('/api/choy/notifications/all', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+      });
+    } catch {
+      // ignore
+    }
   };
   const pendingAutoAnswerCallIdRef = useRef<string | null>(null);
   const [openCommentsByPost, setOpenCommentsByPost] = useState<Record<string, boolean>>({});
@@ -1048,12 +1162,18 @@ export default function App() {
   const [newPostMusicUrl, setNewPostMusicUrl] = useState('');
   const [newPostMusicTitle, setNewPostMusicTitle] = useState('');
   const [activeStoryModalPost, setActiveStoryModalPost] = useState<Post | null>(null);
+  const [storyReactingId, setStoryReactingId] = useState<string | null>(null);
+  const [chatAngpaos, setChatAngpaos] = useState<ChatAngpaoData[]>([]);
+  const [chatSplitBills, setChatSplitBills] = useState<ChatSplitBillData[]>([]);
+  const [angpaoSplitModalMode, setAngpaoSplitModalMode] = useState<'angpao' | 'split' | null>(null);
+  const [claimingAngpaoId, setClaimingAngpaoId] = useState<string | null>(null);
+  const [payingSplitId, setPayingSplitId] = useState<string | null>(null);
   const [newPostType, setNewPostType] = useState<'text' | 'image' | 'video'>('text');
-  const [newPostCategory, setNewPostCategory] = useState<'feed' | 'myday' | 'video'>('feed');
-  const [feedCategoryFilter, setFeedCategoryFilter] = useState<'all' | 'image' | 'video' | 'music' | 'people'>(() => {
+  const [newPostCategory, setNewPostCategory] = useState<'feed' | 'myday' | 'video' | 'reel'>('feed');
+  const [feedCategoryFilter, setFeedCategoryFilter] = useState<'all' | 'image' | 'video' | 'reel' | 'music' | 'people'>(() => {
     const saved = readPersistedNavState();
     const v = saved.feedCategoryFilter;
-    return v === 'image' || v === 'video' || v === 'music' || v === 'people' ? v : 'all';
+    return v === 'image' || v === 'video' || v === 'reel' || v === 'music' || v === 'people' ? v : 'all';
   });
   const [mediaMusicTracks, setMediaMusicTracks] = useState<MusicTrackItem[]>([]);
   const [mediaLongVideos, setMediaLongVideos] = useState<LongVideoItem[]>([]);
@@ -1100,6 +1220,13 @@ export default function App() {
   const [pcsoError, setPcsoError] = useState<string | null>(null);
   const [swertresDrawWindow, setSwertresDrawWindow] = useState(() => getSwertresDrawWindow(Date.now()));
   const [pinnedChatRooms, setPinnedChatRooms] = useState<string[]>([]);
+  const [pinnedMessagesByRoom, setPinnedMessagesByRoom] = useState<
+    Record<string, { roomId: string; messageId: string; senderName: string; text: string; pinnedBy: string; pinnedAt: string }>
+  >({});
+  const [typingByRoom, setTypingByRoom] = useState<Record<string, Array<{ userId: string; userName: string }>>>({});
+  const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(null);
+  const lastTypingPingAtRef = useRef<number>(0);
+  const typingIdleTimerRef = useRef<number | null>(null);
   const [chatGroups, setChatGroups] = useState<ChatGroupItem[]>([]);
   const [activeGroupCalls, setActiveGroupCalls] = useState<ActiveGroupCallItem[]>([]);
   const [isCreateGroupModalOpen, setIsCreateGroupModalOpen] = useState(false);
@@ -2208,7 +2335,7 @@ export default function App() {
     | 'diary';
   type AppNavSnapshot = {
     tab: AppTabId;
-    feedFilter: 'all' | 'image' | 'video' | 'music' | 'people';
+    feedFilter: 'all' | 'image' | 'video' | 'reel' | 'music' | 'people';
     chatMobileView: boolean;
   };
   const navHistoryRef = useRef<AppNavSnapshot[]>([]);
@@ -2352,6 +2479,7 @@ export default function App() {
     if (tab === 'loan') return 'Loan';
     if (tab === 'feed') {
       if (feedFilter === 'music') return 'Music';
+      if (feedFilter === 'reel') return 'Reels';
       if (feedFilter === 'video') return 'Videos';
       if (feedFilter === 'image') return 'Photos';
       if (feedFilter === 'people') return 'People';
@@ -2718,8 +2846,11 @@ export default function App() {
             content: String(p.content || ''),
             mediaUrl: typeof p.mediaUrl === 'string' ? p.mediaUrl : undefined,
             mediaType: (p.mediaType as 'text' | 'image' | 'video') || 'text',
+            musicUrl: typeof p.musicUrl === 'string' ? p.musicUrl : undefined,
+            musicTitle: typeof p.musicTitle === 'string' ? p.musicTitle : undefined,
             timestamp: formatIsoTime(typeof p.createdAt === 'string' ? p.createdAt : undefined),
-            category: (p.category as 'feed' | 'myday' | 'video') || 'feed',
+            createdAtIso: typeof p.createdAt === 'string' ? p.createdAt : undefined,
+            category: (p.category as 'feed' | 'myday' | 'video' | 'reel') || 'feed',
             newsfeed: (
               p.newsfeed === 'feed_a' ||
               p.newsfeed === 'feed_b' ||
@@ -2740,11 +2871,25 @@ export default function App() {
                   createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
                 })).filter((c) => c.id && c.text)
               : [],
+            storyReactions: Array.isArray(p.storyReactions)
+              ? (p.storyReactions as Array<Record<string, unknown>>).map((sr) => ({
+                  userId: String(sr.userId || ''),
+                  userName: String(sr.userName || 'Member'),
+                  emoji: String(sr.emoji || '❤️'),
+                  createdAt: typeof sr.createdAt === 'string' ? sr.createdAt : new Date().toISOString(),
+                })).filter((sr) => sr.userId)
+              : [],
             shares: Math.max(0, Number(p.shares) || 0),
             views: Math.max(0, Number(p.views) || 0),
             viewedBy: Array.isArray(p.viewedBy) ? p.viewedBy.map(String) : [],
           }))
         );
+      }
+      if (Array.isArray(data.chatAngpaos)) {
+        setChatAngpaos(data.chatAngpaos as ChatAngpaoData[]);
+      }
+      if (Array.isArray(data.chatSplitBills)) {
+        setChatSplitBills(data.chatSplitBills as ChatSplitBillData[]);
       }
       if (Array.isArray(data.chatGroups)) {
         setChatGroups(data.chatGroups as ChatGroupItem[]);
@@ -2766,6 +2911,18 @@ export default function App() {
           mediaUrl: typeof m.mediaUrl === 'string' ? m.mediaUrl : undefined,
           mediaType: (m.mediaType as Message['mediaType']) || 'text',
           transcript: typeof m.transcript === 'string' ? m.transcript : undefined,
+          replyTo:
+            m.replyTo && typeof m.replyTo === 'object'
+              ? {
+                  id: String((m.replyTo as Record<string, unknown>).id || ''),
+                  senderName: String((m.replyTo as Record<string, unknown>).senderName || 'Member'),
+                  text: String((m.replyTo as Record<string, unknown>).text || ''),
+                  mediaType:
+                    typeof (m.replyTo as Record<string, unknown>).mediaType === 'string'
+                      ? String((m.replyTo as Record<string, unknown>).mediaType)
+                      : undefined,
+                }
+              : undefined,
           time: formatIsoTime(typeof m.createdAt === 'string' ? m.createdAt : undefined),
           createdAtMs: typeof m.createdAt === 'string' ? new Date(m.createdAt).getTime() : Date.now(),
           isMe: m.senderId === myId,
@@ -2925,6 +3082,43 @@ export default function App() {
     }
   }, [authToken, apiFetch, xhrGetJson, playMessageNotificationTune]);
 
+  const fetchChatExtras = useCallback(async () => {
+    if (!authToken) return;
+    try {
+      const data = await apiFetch('/api/choy/chat-extras');
+      if (Array.isArray(data?.angpaos)) setChatAngpaos(data.angpaos as ChatAngpaoData[]);
+      if (Array.isArray(data?.splitBills)) setChatSplitBills(data.splitBills as ChatSplitBillData[]);
+      if (data?.pinnedMessages && typeof data.pinnedMessages === 'object') {
+        setPinnedMessagesByRoom(data.pinnedMessages);
+      }
+      if (data?.typingByRoom && typeof data.typingByRoom === 'object') {
+        setTypingByRoom(data.typingByRoom);
+      }
+    } catch {
+      // non-blocking
+    }
+  }, [authToken, apiFetch]);
+
+  const fetchServerNotifications = useCallback(async () => {
+    if (!authToken) return;
+    try {
+      const data = await apiFetch('/api/choy/notifications');
+      if (Array.isArray(data?.notifications)) {
+        setNotifications(data.notifications as NotificationItem[]);
+      }
+    } catch {
+      // non-blocking
+    }
+  }, [authToken, apiFetch]);
+
+  useEffect(() => {
+    if (!authToken || activeTab !== 'messages' || Object.keys(typingByRoom).length === 0) return;
+    const timer = window.setTimeout(() => {
+      void fetchChatExtras();
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [authToken, activeTab, typingByRoom, fetchChatExtras]);
+
   // 3. Initial sync + Real-Time SSE stream + Adaptive Polling Fallback (Messages + Calls)
   useEffect(() => {
     if (!authToken) {
@@ -2937,6 +3131,8 @@ export default function App() {
       return;
     }
     fetchSyncedState(true);
+    void fetchChatExtras();
+    void fetchServerNotifications();
 
     const abortController = new AbortController();
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2982,10 +3178,25 @@ export default function App() {
               }
             }
             if (eventName === 'sync') {
-              fetchSyncedState(true);
-              setSecuritySyncTick((prev) => prev + 1);
-              setAgentSyncTick((prev) => prev + 1);
-              setCsvDiarySyncTick((prev) => prev + 1);
+              let syncTopic = '';
+              if (dataLines.length > 0) {
+                try {
+                  const parsed = JSON.parse(dataLines.join('\n')) as { topic?: string };
+                  syncTopic = String(parsed?.topic || '');
+                } catch {
+                  // ignore
+                }
+              }
+              if (syncTopic === 'typing') {
+                void fetchChatExtras();
+              } else {
+                fetchSyncedState(true);
+                void fetchChatExtras();
+                void fetchServerNotifications();
+                setSecuritySyncTick((prev) => prev + 1);
+                setAgentSyncTick((prev) => prev + 1);
+                setCsvDiarySyncTick((prev) => prev + 1);
+              }
             } else if (eventName === 'gps') {
               window.dispatchEvent(new CustomEvent('choy-gps-ping'));
             } else if (eventName === 'rtc' && dataLines.length > 0) {
@@ -3018,6 +3229,8 @@ export default function App() {
       if (now - lastFallbackPollMs >= targetGapMs) {
         lastFallbackPollMs = now;
         void fetchSyncedState();
+        void fetchChatExtras();
+        void fetchServerNotifications();
       }
     }, 2000);
 
@@ -3026,6 +3239,8 @@ export default function App() {
       if (document.visibilityState === 'visible') {
         lastFallbackPollMs = Date.now();
         void fetchSyncedState(true);
+        void fetchChatExtras();
+        void fetchServerNotifications();
       }
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
@@ -3038,7 +3253,7 @@ export default function App() {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [authToken, fetchSyncedState]);
+  }, [authToken, fetchSyncedState, fetchChatExtras, fetchServerNotifications]);
 
   // 2b. Firebase Cloud Sync & Auto-Backup / Auto-Restore (Admin Google Session)
   useEffect(() => {
@@ -3377,6 +3592,7 @@ export default function App() {
       mediaUrl?: string;
       mediaType: 'text' | 'image' | 'video' | 'audio' | 'file';
       transcript?: string;
+      replyTo?: MessageReplyRef;
     }) => {
       if (!currentUser) return null;
       const now = Date.now();
@@ -3389,6 +3605,7 @@ export default function App() {
         mediaUrl: payload.mediaUrl,
         mediaType: payload.mediaType,
         transcript: payload.transcript,
+        replyTo: payload.replyTo,
         time: new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         createdAtMs: now,
       };
@@ -3424,6 +3641,7 @@ export default function App() {
               mediaUrl: item.mediaUrl || undefined,
               mediaType: item.mediaUrl ? item.mediaType : 'text',
               transcript: item.mediaType === 'audio' ? item.transcript || 'Voice message transcription' : undefined,
+              replyTo: item.replyTo,
             }),
           });
           sentCount += 1;
@@ -6347,7 +6565,7 @@ export default function App() {
         const res = (await apiFetch('/api/choy/user-dashboard/action', {
           method: 'POST',
           body: JSON.stringify(payload),
-        })) as { ok?: boolean; userDashboard?: UserDashboardData };
+        })) as { ok?: boolean; userDashboard?: UserDashboardData; receipt?: TransactionReceiptData };
         if (res.userDashboard) {
           setUserDashboardData(res.userDashboard);
           setUserDashboardMeta((prev) => ({
@@ -6360,6 +6578,10 @@ export default function App() {
             },
           }));
         }
+        if (res.receipt) {
+          setActiveTransactionReceipt(res.receipt);
+        }
+        void fetchServerNotifications();
         const act = String(payload.action || '');
         if (act === 'toggle_public_name') setUserDashboardNotice('Public Show visibility updated.');
         else if (act === 'wallet_topup') setUserDashboardNotice('Wallet cash-in completed!');
@@ -6388,7 +6610,7 @@ export default function App() {
         setIsUserDashboardBusy(false);
       }
     },
-    [currentUser, isUserDashboardBusy, apiFetch]
+    [currentUser, isUserDashboardBusy, apiFetch, fetchServerNotifications]
   );
 
   // Direct Stripe Subscription Checkout return verifier
@@ -6974,6 +7196,97 @@ export default function App() {
     }
   };
 
+  const handleStoryReact = async (postId: string, emoji: string) => {
+    if (!currentUser || storyReactingId) return;
+    setStoryReactingId(postId);
+    try {
+      const res = await apiFetch(`/api/choy/posts/${encodeURIComponent(postId)}/story-react`, {
+        method: 'POST',
+        body: JSON.stringify({ emoji }),
+      });
+      if (res?.post?.storyReactions) {
+        const nextReactions = res.post.storyReactions as PostStoryReaction[];
+        setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, storyReactions: nextReactions } : p)));
+        setActiveStoryModalPost((prev) => (prev && prev.id === postId ? { ...prev, storyReactions: nextReactions } : prev));
+      }
+      if (res?.userDashboard) {
+        handleSetUserDashboardData(res.userDashboard as UserDashboardData);
+      }
+      if (Number(res?.coinsAwarded) > 0) {
+        showNotice(
+          `Reacted ${emoji} · Earned +${res.coinsAwarded} CHOY${res.vipDoubled ? ' (VIP Crown 2× Bonus!)' : ''}`
+        );
+      } else {
+        showNotice(`Reacted ${emoji} to story!`);
+      }
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Failed to react to story.');
+    } finally {
+      setStoryReactingId(null);
+    }
+  };
+
+  const handleClaimAngpao = async (angpaoId: string) => {
+    if (!currentUser || claimingAngpaoId) return;
+    setClaimingAngpaoId(angpaoId);
+    try {
+      const res = await apiFetch(`/api/choy/angpao/${encodeURIComponent(angpaoId)}/claim`, {
+        method: 'POST',
+      });
+      if (res?.angpao) {
+        const updated = res.angpao as ChatAngpaoData;
+        setChatAngpaos((prev) => {
+          const exists = prev.some((a) => a.id === updated.id);
+          return exists ? prev.map((a) => (a.id === updated.id ? updated : a)) : [updated, ...prev];
+        });
+      }
+      if (res?.userDashboard) {
+        handleSetUserDashboardData(res.userDashboard as UserDashboardData);
+      }
+      const amt = Number(res?.claimedAmount || 0);
+      const unit = res?.angpao?.currency === 'wallet' ? `₱${amt.toFixed(2)}` : `${amt} CHOY`;
+      showNotice(`Congrats! You opened Angpao and received ${unit}!`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Could not open Angpao.');
+    } finally {
+      setClaimingAngpaoId(null);
+    }
+  };
+
+  const handlePaySplitBill = async (splitId: string) => {
+    if (!currentUser || payingSplitId) return;
+    setPayingSplitId(splitId);
+    try {
+      const res = await apiFetch(`/api/choy/split-bill/${encodeURIComponent(splitId)}/pay`, {
+        method: 'POST',
+      });
+      if (res?.splitBill) {
+        const updated = res.splitBill as ChatSplitBillData;
+        setChatSplitBills((prev) => {
+          const exists = prev.some((s) => s.id === updated.id);
+          return exists ? prev.map((s) => (s.id === updated.id ? updated : s)) : [updated, ...prev];
+        });
+      }
+      if (res?.userDashboard) {
+        handleSetUserDashboardData(res.userDashboard as UserDashboardData);
+      }
+      const paidAmt = Number(res?.paidAmount || 0);
+      const unit = res?.splitBill?.currency === 'wallet' ? `₱${paidAmt.toFixed(2)}` : `${paidAmt} CHOY`;
+      showNotice(`Paid your Split-Bill share (${unit})!`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Could not pay Split-Bill.');
+    } finally {
+      setPayingSplitId(null);
+    }
+  };
+
+  const handleOpenOrderSupportChat = useCallback((orderRef: string) => {
+    setActiveChat('Choy Admin');
+    setActiveTab('messages');
+    setActiveChatMobileView(true);
+    setMsgInput(`Hi Admin/Rider, follow-up on ${orderRef}: `);
+  }, []);
+
   const handleTogglePostLike = async (postId: string) => {
     if (!currentUser) return;
     const uid = currentUser.id;
@@ -7245,6 +7558,20 @@ export default function App() {
           }
 
           if (action === 'send') {
+            const replyRef = replyingToMessage
+              ? {
+                  id: replyingToMessage.id,
+                  senderName: replyingToMessage.sender,
+                  text:
+                    replyingToMessage.text ||
+                    (replyingToMessage.mediaType === 'audio'
+                      ? 'Voice message'
+                      : replyingToMessage.mediaType === 'image'
+                      ? 'Photo'
+                      : 'Attachment'),
+                  mediaType: replyingToMessage.mediaType || 'text',
+                }
+              : undefined;
             if (!navigator.onLine) {
               enqueueOfflineMessage({
                 roomId: activeChat,
@@ -7252,11 +7579,13 @@ export default function App() {
                 mediaUrl,
                 mediaType: 'audio',
                 transcript: transcript || 'Voice message transcription',
+                replyTo: replyRef,
               });
               setMsgInput('');
               setMsgMediaUrl('');
               setMsgTranscript('');
               setMsgMediaType('text');
+              setReplyingToMessage(null);
               showNotice('Offline: Voice message queued and will auto-sync when online.');
             } else {
               try {
@@ -7267,13 +7596,15 @@ export default function App() {
                     text: msgInput.trim() || 'Voice message',
                     mediaUrl,
                     mediaType: 'audio',
-                    transcript: transcript || 'Voice message transcription'
+                    transcript: transcript || 'Voice message transcription',
+                    replyTo: replyRef,
                   })
                 });
                 setMsgInput('');
                 setMsgMediaUrl('');
                 setMsgTranscript('');
                 setMsgMediaType('text');
+                setReplyingToMessage(null);
                 await fetchSyncedState();
               } catch (sendErr) {
                 const errMsg = sendErr instanceof Error ? sendErr.message.toLowerCase() : '';
@@ -7410,10 +7741,81 @@ export default function App() {
     }
   };
 
+  const notifyTyping = useCallback(
+    (isTyping: boolean) => {
+      if (!authToken || !activeChat) return;
+      const now = Date.now();
+      if (isTyping && now - lastTypingPingAtRef.current < 2200) return;
+      lastTypingPingAtRef.current = isTyping ? now : 0;
+      void fetch('/api/choy/messages/typing', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ roomId: activeChat, isTyping }),
+      }).catch(() => {});
+    },
+    [authToken, activeChat]
+  );
+
+  const handleTogglePinMessage = async (msg: Message) => {
+    if (!authToken || msg.isLocalOnly || msg.isQueuedOffline) return;
+    try {
+      const data = await apiFetch(`/api/choy/messages/${encodeURIComponent(msg.id)}/pin`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'pin' }),
+      });
+      if (data?.pinnedMessages) {
+        setPinnedMessagesByRoom(data.pinnedMessages);
+      }
+      showNotice('Pinned message to top of chat.');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to pin this message');
+    }
+  };
+
+  const handleUnpinRoomMessage = async (roomId: string) => {
+    if (!authToken) return;
+    try {
+      const data = await apiFetch(`/api/choy/messages/unpin/pin`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'unpin', roomId }),
+      });
+      if (data?.pinnedMessages) {
+        setPinnedMessagesByRoom(data.pinnedMessages);
+      }
+      showNotice('Pinned message removed.');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to unpin message');
+    }
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || isSendingMsg || (!msgInput.trim() && !msgMediaUrl)) return;
     setShowMsgEmojiPicker(false);
+    if (typingIdleTimerRef.current) {
+      window.clearTimeout(typingIdleTimerRef.current);
+      typingIdleTimerRef.current = null;
+    }
+    notifyTyping(false);
+
+    const replyRef: MessageReplyRef | undefined = replyingToMessage
+      ? {
+          id: replyingToMessage.id,
+          senderName: replyingToMessage.sender,
+          text:
+            replyingToMessage.text ||
+            (replyingToMessage.mediaType === 'audio'
+              ? 'Voice message'
+              : replyingToMessage.mediaType === 'image'
+              ? 'Photo'
+              : 'Attachment'),
+          mediaType: replyingToMessage.mediaType || 'text',
+        }
+      : undefined;
 
     const isLocalBlob = Boolean(msgMediaUrl) && msgMediaUrl.startsWith('blob:');
 
@@ -7426,6 +7828,7 @@ export default function App() {
         text: msgInput.trim(),
         mediaType: msgMediaType,
         mediaUrl: msgMediaUrl,
+        replyTo: replyRef,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         createdAtMs: Date.now(),
         isMe: true,
@@ -7437,6 +7840,7 @@ export default function App() {
       setMsgInput('');
       setMsgMediaUrl('');
       setMsgMediaType('text');
+      setReplyingToMessage(null);
       return;
     }
 
@@ -7447,11 +7851,13 @@ export default function App() {
         mediaUrl: msgMediaUrl || undefined,
         mediaType: msgMediaUrl ? msgMediaType : 'text',
         transcript: msgMediaType === 'audio' ? msgTranscript || 'Voice message transcription' : undefined,
+        replyTo: replyRef,
       });
       setMsgInput('');
       setMsgMediaUrl('');
       setMsgTranscript('');
       setMsgMediaType('text');
+      setReplyingToMessage(null);
       showNotice('Offline: Message queued locally and will send automatically when back online.');
       return;
     }
@@ -7465,13 +7871,15 @@ export default function App() {
           text: msgInput.trim(),
           mediaUrl: msgMediaUrl || undefined,
           mediaType: msgMediaUrl ? msgMediaType : 'text',
-          transcript: msgMediaType === 'audio' ? msgTranscript || 'Voice message transcription' : undefined
+          transcript: msgMediaType === 'audio' ? msgTranscript || 'Voice message transcription' : undefined,
+          replyTo: replyRef,
         })
       });
       setMsgInput('');
       setMsgMediaUrl('');
       setMsgTranscript('');
       setMsgMediaType('text');
+      setReplyingToMessage(null);
       await fetchSyncedState();
     } catch (err) {
       const errMsg = err instanceof Error ? err.message.toLowerCase() : '';
@@ -7488,11 +7896,13 @@ export default function App() {
           mediaUrl: msgMediaUrl || undefined,
           mediaType: msgMediaUrl ? msgMediaType : 'text',
           transcript: msgMediaType === 'audio' ? msgTranscript || 'Voice message transcription' : undefined,
+          replyTo: replyRef,
         });
         setMsgInput('');
         setMsgMediaUrl('');
         setMsgTranscript('');
         setMsgMediaType('text');
+        setReplyingToMessage(null);
         showNotice('Offline: Message queued locally and will send automatically when connection is restored.');
       } else {
         showNotice(err instanceof Error ? err.message : 'Failed to send message');
@@ -8566,11 +8976,14 @@ export default function App() {
 
   const imageFeedPosts = filteredPosts.filter((p) => p.mediaType === 'image' && Boolean(p.mediaUrl));
   const videoFeedPosts = filteredPosts.filter((p) => p.mediaType === 'video' && Boolean(p.mediaUrl));
+  const reelFeedPosts = filteredPosts.filter((p) => p.category === 'reel');
   const categoryFilteredPosts =
     feedCategoryFilter === 'image'
       ? imageFeedPosts
       : feedCategoryFilter === 'video'
       ? videoFeedPosts
+      : feedCategoryFilter === 'reel'
+      ? reelFeedPosts
       : filteredPosts;
 
   const feedPeopleList = visibleUsersList
@@ -10197,14 +10610,14 @@ export default function App() {
 
               {/* My Day / Stories Tray */}
               {(() => {
-                const storyPosts = filteredPosts.filter((p) => p.category === 'myday');
+                const storyPosts = filteredPosts.filter((p) => p.category === 'myday' && isStoryWithin24h(p));
                 if (storyPosts.length === 0) return null;
                 return (
                   <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-sm space-y-2">
                     <div className="flex items-center justify-between text-xs font-bold text-slate-800 dark:text-slate-200">
                       <div className="flex items-center gap-1.5">
                         <Sparkles className="w-4 h-4 text-[#FF5A1F]" />
-                        <span>My Day &amp; Stories (Music &amp; Video Supported)</span>
+                        <span>24h My Day &amp; Stories (React for Coins)</span>
                       </div>
                       <span className="text-[10px] text-slate-500">{storyPosts.length} active</span>
                     </div>
@@ -10230,6 +10643,9 @@ export default function App() {
                               </div>
                             )}
                             <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30 pointer-events-none" />
+                            <div className="absolute top-1 left-1 z-10 px-1 py-0.5 rounded bg-black/65 text-[9px] font-bold text-amber-300">
+                              {formatStoryTimeLeft(sp)}
+                            </div>
                             <div className="relative z-10 flex items-center gap-1">
                               <img src={authorAvatar} alt="" className="w-5 h-5 rounded-full border border-white object-cover" />
                               <span className="text-[10px] font-bold text-white truncate">{sp.author.name.split(' ')[0]}</span>
@@ -10249,11 +10665,11 @@ export default function App() {
 
               <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs font-bold">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setNewPostCategory('feed')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition ${
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition whitespace-nowrap ${
                         newPostCategory === 'feed'
                           ? theme.feedTabActive
                           : 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800'
@@ -10264,13 +10680,24 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setNewPostCategory('myday')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition ${
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition whitespace-nowrap ${
                         newPostCategory === 'myday'
                           ? theme.feedTabActive
                           : 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <Sparkles className="w-3.5 h-3.5" /> Story (My Day)
+                      <Sparkles className="w-3.5 h-3.5" /> 24h Story
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewPostCategory('reel')}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition whitespace-nowrap ${
+                        newPostCategory === 'reel'
+                          ? theme.feedTabActive
+                          : 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Clapperboard className="w-3.5 h-3.5" /> Short Reel
                     </button>
                   </div>
 
@@ -10405,8 +10832,8 @@ export default function App() {
                 </form>
               </div>
 
-              {/* Newsfeed Category Buttons: All, Image, Video, Music, People */}
-              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 shadow-sm flex items-center gap-1.5 overflow-x-auto sm:grid sm:grid-cols-5">
+              {/* Newsfeed Category Buttons: All, Image, Video, Reels, Music, People */}
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 shadow-sm flex items-center gap-1.5 overflow-x-auto sm:grid sm:grid-cols-6">
                 {[
                   {
                     id: 'all' as const,
@@ -10425,6 +10852,12 @@ export default function App() {
                     label: 'Video',
                     count: videoFeedPosts.length + mediaLongVideos.length,
                     icon: <Video className="w-3.5 h-3.5 shrink-0" />,
+                  },
+                  {
+                    id: 'reel' as const,
+                    label: 'Reels',
+                    count: reelFeedPosts.length,
+                    icon: <Clapperboard className="w-3.5 h-3.5 shrink-0" />,
                   },
                   {
                     id: 'music' as const,
@@ -10637,6 +11070,8 @@ export default function App() {
                       <div className="bg-emerald-50/80 dark:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-8 text-center text-xs text-emerald-700 dark:text-emerald-300">
                         {feedCategoryFilter === 'image'
                           ? 'No image posts yet. Upload a photo above to share it here!'
+                          : feedCategoryFilter === 'reel'
+                          ? 'No Short Reels yet. Switch the composer tab to Short Reel above and publish one!'
                           : 'No posts yet. Publish your first update above to sync across all devices!'}
                       </div>
                     )
@@ -10688,6 +11123,16 @@ export default function App() {
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-emerald-700 dark:text-emerald-300">
                               <span>{p.timestamp}</span>
+                              {p.category === 'reel' && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-400/50 font-black text-rose-600 dark:text-rose-300 inline-flex items-center gap-1">
+                                  <Clapperboard className="w-2.5 h-2.5" /> REEL
+                                </span>
+                              )}
+                              {p.category === 'myday' && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/50 font-bold text-amber-700 dark:text-amber-300">
+                                  MyDay · {formatStoryTimeLeft(p)}
+                                </span>
+                              )}
                               {isAdmin && (
                                 <>
                                   <span>·</span>
@@ -11674,6 +12119,7 @@ export default function App() {
                 setChoyStoreView('store');
                 setActiveTab('choy_store');
               }}
+              onOpenSupportChat={handleOpenOrderSupportChat}
             />
           )}
 
@@ -12878,6 +13324,54 @@ export default function App() {
                   );
                 })()}
 
+                {(() => {
+                  const activeKey = activeChat.trim().toLowerCase();
+                  const myKey = (currentUser?.name || '').trim().toLowerCase();
+                  const isGroupScope =
+                    isCustomGroupRoomId(activeChat) ||
+                    activeKey === 'vip group' ||
+                    activeKey === 'choy admin';
+                  const directPin = pinnedMessagesByRoom[activeKey];
+                  const dmCounterPin =
+                    !isGroupScope && pinnedMessagesByRoom[myKey]?.senderName?.trim().toLowerCase() === activeKey
+                      ? pinnedMessagesByRoom[myKey]
+                      : undefined;
+                  const activePin = directPin || dmCounterPin;
+                  if (!activePin) return null;
+                  return (
+                    <div className="px-3 py-2 border-b border-amber-300/60 dark:border-amber-700/60 bg-amber-50/90 dark:bg-amber-950/60 flex items-center justify-between gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHighlightedMsgId(activePin.messageId);
+                          const el = document.getElementById(`chat-msg-${activePin.messageId}`);
+                          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }}
+                        className="flex items-center gap-2 min-w-0 text-left flex-1"
+                      >
+                        <Pin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-black text-amber-800 dark:text-amber-300 truncate">
+                            Pinned · {activePin.senderName}
+                          </div>
+                          <div className="text-[11px] text-slate-800 dark:text-slate-100 truncate">
+                            {activePin.text}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleUnpinRoomMessage(activePin.roomId || activeChat)}
+                        className="px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-700 text-[10px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900 shrink-0 inline-flex items-center gap-1"
+                        title="Unpin message"
+                      >
+                        <PinOff className="w-3 h-3" />
+                        <span>Unpin</span>
+                      </button>
+                    </div>
+                  );
+                })()}
+
                 <div
                   className={`flex-1 overflow-y-auto overscroll-y-auto touch-pan-y [-webkit-overflow-scrolling:touch] p-3 space-y-3 min-h-[240px] max-h-[55dvh] md:max-h-none transition-colors ${
                     msgBgMode === 'black'
@@ -13061,6 +13555,23 @@ export default function App() {
                             isJumpHighlighted ? 'ring-2 ring-amber-400 dark:ring-amber-300 shadow-lg' : ''
                           }`}
                         >
+                          {m.replyTo && m.replyTo.id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setHighlightedMsgId(m.replyTo!.id);
+                                const el = document.getElementById(`chat-msg-${m.replyTo!.id}`);
+                                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-xl bg-black/10 dark:bg-white/10 border border-black/10 dark:border-white/15 hover:opacity-90 transition"
+                            >
+                              <div className="text-[10px] font-black opacity-85 flex items-center gap-1">
+                                <Reply className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{m.replyTo.senderName}</span>
+                              </div>
+                              <div className="text-[11px] opacity-80 truncate">{m.replyTo.text}</div>
+                            </button>
+                          )}
                           {((m.mediaType as string) === 'image' || String(m.mediaType).toLowerCase() === 'image' || String(m.mediaType).toLowerCase() === 'photo' || Boolean(m.mediaUrl && !m.mediaType && (m.mediaUrl.startsWith('data:image/') || m.mediaUrl.match(/\.(png|jpg|jpeg|webp|gif)$/i)))) && m.mediaUrl && (
                             <ChatImageMessage
                               src={m.mediaUrl}
@@ -13137,11 +13648,41 @@ export default function App() {
                               📎 File Attachment
                             </div>
                           )}
-                          {m.text && (
-                            <div translate="no" className="notranslate break-words">
-                              {trimmedMsgQuery ? highlightSearchMatches(m.text, trimmedMsgQuery) : m.text}
-                            </div>
-                          )}
+                          {m.text && (() => {
+                            const angpaoMatch = /^\[CHOY_ANGPAO::([a-zA-Z0-9_-]+)\]/.exec(m.text.trim());
+                            const splitMatch = /^\[CHOY_SPLIT::([a-zA-Z0-9_-]+)\]/.exec(m.text.trim());
+                            if (angpaoMatch) {
+                              const foundAngpao = chatAngpaos.find((a) => a.id === angpaoMatch[1]);
+                              if (foundAngpao) {
+                                return (
+                                  <ChatAngpaoCard
+                                    angpao={foundAngpao}
+                                    currentUserId={currentUser?.id || ''}
+                                    claiming={claimingAngpaoId === foundAngpao.id}
+                                    onClaim={(id) => void handleClaimAngpao(id)}
+                                  />
+                                );
+                              }
+                            }
+                            if (splitMatch) {
+                              const foundSplit = chatSplitBills.find((s) => s.id === splitMatch[1]);
+                              if (foundSplit) {
+                                return (
+                                  <ChatSplitBillCard
+                                    splitBill={foundSplit}
+                                    currentUserId={currentUser?.id || ''}
+                                    paying={payingSplitId === foundSplit.id}
+                                    onPay={(id) => void handlePaySplitBill(id)}
+                                  />
+                                );
+                              }
+                            }
+                            return (
+                              <div translate="no" className="notranslate break-words">
+                                {trimmedMsgQuery ? highlightSearchMatches(m.text, trimmedMsgQuery) : m.text}
+                              </div>
+                            );
+                          })()}
 
                           {m.reactions && m.reactions.length > 0 && (
                             <div className="flex flex-wrap gap-1 pt-1">
@@ -13302,6 +13843,22 @@ export default function App() {
                               )}
                             </AnimatePresence>
 
+                            <button
+                              type="button"
+                              onClick={() => setReplyingToMessage(m)}
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded border transition ${
+                                msgBgMode === 'black'
+                                  ? 'bg-neutral-900 hover:bg-neutral-800 text-white border-neutral-700'
+                                  : msgBgMode === 'white'
+                                  ? 'bg-slate-100 hover:bg-slate-200 text-black border-slate-300'
+                                  : theme.chatSecondaryBtn
+                              }`}
+                              title="Reply to message"
+                            >
+                              <Reply className="w-3 h-3" />
+                              <span>Reply</span>
+                            </button>
+
                             <div className="relative">
                               <button
                                 type="button"
@@ -13319,7 +13876,19 @@ export default function App() {
                               </button>
 
                               {activeMessageMenuId === m.id && (
-                                <div className={`absolute bottom-full mb-1.5 z-20 flex flex-col p-1 rounded-xl ${theme.drawerAside} border shadow-lg min-w-[90px] ${m.isMe ? 'right-0' : 'left-0'}`}>
+                                <div className={`absolute bottom-full mb-1.5 z-20 flex flex-col p-1 rounded-xl ${theme.drawerAside} border shadow-lg min-w-[100px] ${m.isMe ? 'right-0' : 'left-0'}`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveMessageMenuId(null);
+                                      void handleTogglePinMessage(m);
+                                    }}
+                                    className="w-full text-left px-2.5 py-1 text-[11px] font-bold rounded hover:bg-amber-500/20 flex items-center gap-1.5 transition"
+                                  >
+                                    <Pin className="w-3 h-3" />
+                                    <span>Pin</span>
+                                  </button>
+
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -13619,6 +14188,64 @@ export default function App() {
                           </button>
                         </div>
                       )}
+                      {(() => {
+                        const activeKey = activeChat.trim().toLowerCase();
+                        const myKey = (currentUser?.name || '').trim().toLowerCase();
+                        const isGroupScope =
+                          isCustomGroupRoomId(activeChat) ||
+                          activeKey === 'vip group' ||
+                          activeKey === 'choy admin';
+                        const roomTypers = typingByRoom[activeKey] || [];
+                        const dmTypers = !isGroupScope
+                          ? (typingByRoom[myKey] || []).filter((t) => t.userName.trim().toLowerCase() === activeKey)
+                          : [];
+                        const combined = [...roomTypers, ...dmTypers].filter(
+                          (item, idx, arr) =>
+                            item.userId !== currentUser?.id &&
+                            arr.findIndex((x) => x.userId === item.userId) === idx
+                        );
+                        if (combined.length === 0) return null;
+                        const label =
+                          combined.length === 1
+                            ? `${combined[0].userName} is typing...`
+                            : `${combined.map((t) => t.userName).slice(0, 2).join(', ')} ${
+                                combined.length > 2 ? `+${combined.length - 2} ` : ''
+                              }are typing...`;
+                        return (
+                          <div className="px-2 text-[11px] font-semibold italic text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                            <span>{label}</span>
+                          </div>
+                        );
+                      })()}
+
+                      {replyingToMessage && (
+                        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-100/80 dark:bg-emerald-900/70 border border-emerald-300 dark:border-emerald-700 text-xs">
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-black text-emerald-800 dark:text-emerald-200 flex items-center gap-1">
+                              <Reply className="w-3 h-3 shrink-0" />
+                              <span>Replying to {replyingToMessage.sender}</span>
+                            </div>
+                            <div className="text-[11px] text-emerald-950 dark:text-white truncate">
+                              {replyingToMessage.text ||
+                                (replyingToMessage.mediaType === 'audio'
+                                  ? 'Voice message'
+                                  : replyingToMessage.mediaType === 'image'
+                                  ? 'Photo'
+                                  : 'Attachment')}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReplyingToMessage(null)}
+                            className="p-1 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-800 shrink-0"
+                            title="Cancel reply"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
                       <form onSubmit={handleSendMessage}>
                         <div
                           className={`border rounded-2xl overflow-hidden transition ${
@@ -13642,7 +14269,21 @@ export default function App() {
                                 : `Message ${activeChat}...`
                             }
                             value={msgInput}
-                            onChange={(e) => setMsgInput(e.target.value)}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setMsgInput(nextVal);
+                              if (typingIdleTimerRef.current) {
+                                window.clearTimeout(typingIdleTimerRef.current);
+                              }
+                              if (nextVal.trim()) {
+                                notifyTyping(true);
+                                typingIdleTimerRef.current = window.setTimeout(() => {
+                                  notifyTyping(false);
+                                }, 3200);
+                              } else {
+                                notifyTyping(false);
+                              }
+                            }}
                             className={`notranslate w-full px-3 pt-2.5 pb-1.5 bg-transparent text-sm sm:text-xs focus:outline-none ${
                               msgBgMode === 'black'
                                 ? 'text-white placeholder-neutral-400'
@@ -13739,6 +14380,15 @@ export default function App() {
                                 aria-expanded={showMsgEmojiPicker}
                               >
                                 <Smile className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setAngpaoSplitModalMode('angpao')}
+                                className="px-2 py-1 rounded-lg bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-xs transition"
+                                title="Send Choy Angpao or Split-Bill"
+                              >
+                                <Gift className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Angpao / Split</span>
                               </button>
                             </div>
                             <button
@@ -15226,6 +15876,7 @@ export default function App() {
                 setActiveTab('payment_terminal');
               }}
               onOpenWallet={() => setActiveTab('wallet')}
+              onOpenSupportChat={handleOpenOrderSupportChat}
               syncTick={agentSyncTick}
             />
           )}
@@ -18205,10 +18856,25 @@ export default function App() {
         isOpen={isNotificationModalOpen}
         onClose={() => setIsNotificationModalOpen(false)}
         notifications={notifications}
-        onMarkRead={handleMarkNotificationRead}
-        onDelete={handleDeleteNotification}
-        onMarkAllRead={handleMarkAllNotificationsRead}
-        onClearAll={handleClearAllNotifications}
+        onMarkRead={(id, isRead) => void handleMarkNotificationRead(id, isRead)}
+        onDelete={(id) => void handleDeleteNotification(id)}
+        onMarkAllRead={() => void handleMarkAllNotificationsRead()}
+        onClearAll={() => void handleClearAllNotifications()}
+        onOpenLink={(item) => {
+          if (item.linkRoomId) {
+            setActiveChat(item.linkRoomId);
+            setActiveChatMobileView(true);
+            setActiveTab('messages');
+          } else if (item.linkTab) {
+            setActiveTab(item.linkTab as any);
+          }
+          setIsNotificationModalOpen(false);
+        }}
+      />
+
+      <TransactionReceiptModal
+        receipt={activeTransactionReceipt}
+        onClose={() => setActiveTransactionReceipt(null)}
       />
 
       {currentUser && (
@@ -18233,10 +18899,61 @@ export default function App() {
         />
       )}
 
-      {/* MY DAY / STORY VIEWER MODAL WITH MUSIC & VIDEO PLAYBACK */}
-      {activeStoryModalPost && (
+      {/* CHAT ANGPAO & SPLIT-BILL MODAL */}
+      {angpaoSplitModalMode && currentUser && (
+        <ChatAngpaoSplitModal
+          open={Boolean(angpaoSplitModalMode)}
+          initialMode={angpaoSplitModalMode}
+          roomId={activeChat}
+          roomLabel={getRoomDisplayName(activeChat, chatGroups)}
+          walletBalance={userDashboardData.walletBalance}
+          choyWalletBalance={userDashboardData.choyWalletBalance}
+          onClose={() => setAngpaoSplitModalMode(null)}
+          apiFetch={apiFetch}
+          onCreated={({ angpao, splitBill, userDashboard, feedback }) => {
+            if (angpao) setChatAngpaos((prev) => [angpao, ...prev.filter((a) => a.id !== angpao.id)]);
+            if (splitBill) setChatSplitBills((prev) => [splitBill, ...prev.filter((s) => s.id !== splitBill.id)]);
+            if (userDashboard) handleSetUserDashboardData(userDashboard as UserDashboardData);
+            showNotice(feedback);
+            void fetchSyncedState(true);
+          }}
+        />
+      )}
+
+      {/* MY DAY / STORY VIEWER MODAL WITH 24H PROGRESS, REACTION COINS, MUSIC & VIDEO */}
+      {activeStoryModalPost && (() => {
+        const storyPosts = filteredPosts.filter((p) => p.category === 'myday' && isStoryWithin24h(p));
+        const activeIdx = Math.max(0, storyPosts.findIndex((p) => p.id === activeStoryModalPost.id));
+        const myReactions = activeStoryModalPost.storyReactions || [];
+        const isSelfStory = currentUser?.id === activeStoryModalPost.authorId;
+        const vipActive = isSubscriptionActive(userDashboardData);
+        const alreadyRewarded = Boolean(
+          (userDashboardData.storyRewardedPostIds || []).includes(activeStoryModalPost.id)
+        );
+        return (
         <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 animate-in fade-in">
           <div className="relative w-full max-w-lg bg-slate-900 border border-emerald-500/50 rounded-3xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+            {/* Segmented Story Progress Bars */}
+            {storyPosts.length > 0 && (
+              <div className="px-4 pt-3 bg-slate-950/90 flex items-center gap-1">
+                {storyPosts.map((sp, sIdx) => (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    onClick={() => setActiveStoryModalPost(sp)}
+                    aria-label={`Jump to story ${sIdx + 1}`}
+                    className="flex-1 h-1.5 rounded-full overflow-hidden bg-white/15"
+                  >
+                    <div
+                      className={`h-full transition-all ${
+                        sIdx < activeIdx ? 'w-full bg-emerald-400' : sIdx === activeIdx ? 'w-full bg-amber-400' : 'w-0'
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Header */}
             <div className="p-4 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
@@ -18248,7 +18965,9 @@ export default function App() {
                 <div>
                   <div className="text-xs font-extrabold text-white flex items-center gap-1.5">
                     <span>{activeStoryModalPost.author.name}</span>
-                    <span className="text-[10px] text-emerald-400 font-mono">My Day Story</span>
+                    <span className="text-[10px] text-amber-400 font-mono">
+                      24h MyDay · {formatStoryTimeLeft(activeStoryModalPost)}
+                    </span>
                   </div>
                   <div className="text-[10px] text-slate-400">{activeStoryModalPost.timestamp}</div>
                 </div>
@@ -18263,7 +18982,7 @@ export default function App() {
             </div>
 
             {/* Media Viewer (Image or Video) */}
-            <div className="relative flex-1 bg-black flex items-center justify-center min-h-[300px] max-h-[55vh] overflow-hidden">
+            <div className="relative flex-1 bg-black flex items-center justify-center min-h-[300px] max-h-[52vh] overflow-hidden">
               {activeStoryModalPost.mediaType === 'image' && activeStoryModalPost.mediaUrl ? (
                 <img src={activeStoryModalPost.mediaUrl} alt="Story media" className="max-h-full max-w-full object-contain" />
               ) : activeStoryModalPost.mediaType === 'video' && activeStoryModalPost.mediaUrl ? (
@@ -18277,11 +18996,47 @@ export default function App() {
               )}
             </div>
 
-            {/* Caption & Background Music Player */}
+            {/* Caption, Background Music & Story Coin Reactions */}
             <div className="p-4 bg-slate-950 border-t border-slate-800 space-y-3">
               {activeStoryModalPost.mediaType !== 'text' && activeStoryModalPost.content && (
                 <p className="text-xs text-slate-200 leading-relaxed font-sans">{activeStoryModalPost.content}</p>
               )}
+
+              {/* Quick Emoji Reactions (+2 CHOY / +4 VIP CHOY) */}
+              <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-2.5 space-y-2">
+                <div className="flex items-center justify-between text-[10px] font-bold text-slate-300">
+                  <span>
+                    {isSelfStory
+                      ? `Story Reactions (${myReactions.length})`
+                      : alreadyRewarded
+                      ? 'Story Reward Claimed ✓'
+                      : `React to earn +${vipActive ? 4 : 2} CHOY${vipActive ? ' (VIP 2×)' : ''}`}
+                  </span>
+                  <span className="text-amber-400 tabular-nums">{myReactions.length} reactions</span>
+                </div>
+                <div className="flex items-center justify-between gap-1.5">
+                  {(['❤️', '🔥', '😂', '👏', '🤩'] as const).map((emoji) => {
+                    const count = myReactions.filter((r) => r.emoji === emoji).length;
+                    const iReacted = myReactions.some((r) => r.userId === currentUser?.id && r.emoji === emoji);
+                    return (
+                      <button
+                        key={emoji}
+                        type="button"
+                        disabled={storyReactingId === activeStoryModalPost.id}
+                        onClick={() => void handleStoryReact(activeStoryModalPost.id, emoji)}
+                        className={`flex-1 py-1.5 px-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 transition disabled:opacity-50 ${
+                          iReacted
+                            ? 'bg-emerald-600/30 border-emerald-400 text-white'
+                            : 'bg-white/5 hover:bg-white/15 border-white/10 text-slate-200'
+                        }`}
+                      >
+                        <span>{emoji}</span>
+                        {count > 0 && <span className="text-[10px] font-mono text-amber-300">{count}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
               {/* Background Music Widget */}
               {activeStoryModalPost.musicUrl && (
@@ -18311,9 +19066,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    const storyPosts = filteredPosts.filter((p) => p.category === 'myday');
-                    const idx = storyPosts.findIndex((p) => p.id === activeStoryModalPost.id);
-                    if (idx > 0) setActiveStoryModalPost(storyPosts[idx - 1]);
+                    if (activeIdx > 0) setActiveStoryModalPost(storyPosts[activeIdx - 1]);
                   }}
                   className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition"
                 >
@@ -18322,9 +19075,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => {
-                    const storyPosts = filteredPosts.filter((p) => p.category === 'myday');
-                    const idx = storyPosts.findIndex((p) => p.id === activeStoryModalPost.id);
-                    if (idx >= 0 && idx < storyPosts.length - 1) setActiveStoryModalPost(storyPosts[idx + 1]);
+                    if (activeIdx >= 0 && activeIdx < storyPosts.length - 1) setActiveStoryModalPost(storyPosts[activeIdx + 1]);
                   }}
                   className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition"
                 >
@@ -18334,7 +19085,8 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       <OfflineIndicator />
     </div>

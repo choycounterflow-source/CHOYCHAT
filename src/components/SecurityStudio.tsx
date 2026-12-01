@@ -1818,6 +1818,71 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
     }
   };
 
+  const handleDownloadFullJsonBackup = async () => {
+    if (!authToken) return;
+    setR2VaultBusy('backup');
+    setR2VaultMsg('');
+    try {
+      const res = await fetch('/api/admin/full-backup/export', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok || !data.backup) throw new Error(data.error || 'Failed to export full backup');
+      const blob = new Blob([JSON.stringify(data.backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `choychat-full-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setR2VaultMsg(
+        `Downloaded full JSON backup (${data.backup.users?.length || 0} accounts, ${
+          data.backup.marketplaceOrders?.length || 0
+        } orders, ${data.backup.marketplaceItems?.length || 0} listings).`
+      );
+    } catch (err) {
+      setR2VaultMsg(err instanceof Error ? err.message : 'Full JSON export failed.');
+    } finally {
+      setR2VaultBusy('idle');
+    }
+  };
+
+  const handleImportFullJsonBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !authToken) return;
+    setR2VaultBusy('restore');
+    setR2VaultMsg('');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await fetch('/api/admin/full-backup/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ backup: parsed }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to import full backup');
+      await onCloudStateRestored?.();
+      await fetchR2VaultStatus();
+      setR2VaultMsg(
+        `Restored ${data.restoredUsersCount ?? 0} accounts, ${data.restoredDashboardsCount ?? 0} wallets/KYC & ${
+          data.restoredOrdersCount ?? 0
+        } orders from JSON backup.`
+      );
+    } catch (err) {
+      setR2VaultMsg(err instanceof Error ? err.message : 'Full JSON restore failed.');
+    } finally {
+      setR2VaultBusy('idle');
+    }
+  };
+
   const renderFirebaseCloudSyncCard = () => {
     const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
     const isExternalDeployHost =
@@ -1839,10 +1904,10 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
             <Lock className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
             <div>
               <div className="text-xs font-bold text-slate-900 dark:text-white">
-                Cloudflare R2 Encrypted Account Vault (No Google / No 2VF)
+                Cloudflare R2 &amp; Cloud Database Full Encrypted Vault
               </div>
               <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                Auto-saves user accounts, PIN hashes, settings &amp; ledger encrypted (AES-256) directly to your Cloudflare R2 bucket ({r2VaultStatus?.bucket || r2StorageInfo.bucket || 'choychat'}).
+                Auto-saves full state encrypted (AES-256) to Cloudflare R2 ({r2VaultStatus?.bucket || r2StorageInfo.bucket || 'choychat'}): accounts, wallets, CHOY coins, KYC, marketplace items, orders, Angpao, Split-Bills &amp; pinned chat.
               </div>
             </div>
           </div>
@@ -1872,7 +1937,7 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
             className="px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold inline-flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{r2VaultBusy === 'backup' ? 'Saving to Cloud...' : 'Backup Accounts to Cloud (R2)'}</span>
+            <span>{r2VaultBusy === 'backup' ? 'Saving to Cloud...' : 'Backup Full State to R2'}</span>
           </button>
           <button
             type="button"
@@ -1883,6 +1948,24 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${r2VaultBusy === 'restore' ? 'animate-spin' : ''}`} />
             <span>{r2VaultBusy === 'restore' ? 'Restoring...' : 'Restore from Cloud (R2)'}</span>
           </button>
+          <button
+            type="button"
+            disabled={r2VaultBusy !== 'idle'}
+            onClick={handleDownloadFullJsonBackup}
+            className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-bold inline-flex items-center gap-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 transition disabled:opacity-50"
+          >
+            <span>Download Full JSON Backup</span>
+          </button>
+          <label className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-bold inline-flex items-center gap-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer">
+            <span>Restore JSON Backup</span>
+            <input
+              type="file"
+              accept="application/json,.json"
+              disabled={r2VaultBusy !== 'idle'}
+              onChange={handleImportFullJsonBackup}
+              className="hidden"
+            />
+          </label>
         </div>
 
         {r2VaultMsg && (

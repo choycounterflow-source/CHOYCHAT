@@ -17,8 +17,10 @@ import {
   TrendingUp,
   Banknote,
   Music,
+  Crown,
 } from 'lucide-react';
 import type { UserDashboardData } from './UserDashboardPanels';
+import { isSubscriptionActive } from './SubscriptionCrownBadge';
 
 interface DailyCheckinCardProps {
   dashboard: UserDashboardData;
@@ -66,6 +68,8 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
   const currentDaySeq = dashboard.dailyCheckinDay || 1;
   const claimedSymbols = Array.isArray(dashboard.claimedSymbols) ? dashboard.claimedSymbols : [];
   const mysteryBonusClaimed = Boolean(dashboard.mysteryBonusClaimed);
+  const vipActive = isSubscriptionActive(dashboard);
+  const rewardMultiplier = vipActive ? 2 : 1;
 
   const handleClaimDailyCheckin = async () => {
     if (hasClaimedToday || busy) return;
@@ -73,9 +77,9 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
     setNotice(null);
     try {
       const rewardObj = DAILY_REWARDS[Math.min(6, currentDaySeq - 1)] || DAILY_REWARDS[0];
-      const rewardCoins = rewardObj.coins;
+      const rewardCoins = rewardObj.coins * rewardMultiplier;
       const rewardSymbol = rewardObj.symbol;
-      const nextDay = currentDaySeq >= 7 ? 7 : currentDaySeq + 1;
+      const nextDay = currentDaySeq >= 7 ? 1 : currentDaySeq + 1;
       const updatedSymbols = claimedSymbols.includes(rewardSymbol)
         ? claimedSymbols
         : [...claimedSymbols, rewardSymbol];
@@ -89,7 +93,9 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
         claimedSymbols: updatedSymbols,
       });
       if (ok) {
-        setNotice(`Day ${currentDaySeq} claimed! +${rewardCoins} Coins & Revealed Mystery Symbol: "${rewardSymbol}"!`);
+        setNotice(
+          `Day ${currentDaySeq} claimed! +${rewardCoins} Coins${vipActive ? ' (2× VIP Crown!)' : ''} & Revealed Mystery Symbol: "${rewardSymbol}"!`
+        );
       }
     } catch {
       setNotice('Could not claim daily check-in.');
@@ -253,7 +259,20 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
               <Flame className="w-6 h-6 animate-bounce" />
             </div>
             <div>
-              <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">Daily Login Streak &amp; Mystery Code</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="text-[10px] font-black uppercase tracking-wider text-amber-300">
+                  Daily Login Streak &amp; Mystery Code
+                </div>
+                {vipActive ? (
+                  <span className="px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-300/60 text-amber-200 text-[10px] font-black inline-flex items-center gap-1">
+                    <Crown className="w-3 h-3" /> 2× VIP CROWN ACTIVE
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-md bg-white/10 text-indigo-200 text-[10px] font-semibold">
+                    VIP Crown gets 2× Coins
+                  </span>
+                )}
+              </div>
               <h3 className="text-lg font-black">Day {currentDaySeq} Check-in &amp; Symbol Reveal</h3>
             </div>
           </div>
@@ -261,10 +280,14 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
             type="button"
             disabled={hasClaimedToday || busy}
             onClick={() => void handleClaimDailyCheckin()}
-            className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shadow-lg transition disabled:opacity-50 inline-flex items-center gap-2"
+            className="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shadow-lg transition disabled:opacity-50 inline-flex items-center gap-2 whitespace-nowrap shrink-0"
           >
             <Gift className="w-4 h-4" />
-            <span>{hasClaimedToday ? 'Claimed Today ✓' : `Claim Day ${currentDaySeq} (+${DAILY_REWARDS[Math.min(6, currentDaySeq - 1)].coins} Coins)`}</span>
+            <span>
+              {hasClaimedToday
+                ? 'Claimed Today ✓'
+                : `Claim Day ${currentDaySeq} (+${(DAILY_REWARDS[Math.min(6, currentDaySeq - 1)]?.coins || 10) * rewardMultiplier} Coins)`}
+            </span>
           </button>
         </div>
 
@@ -273,6 +296,7 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
             const isCompleted = item.day < currentDaySeq || (item.day === currentDaySeq && hasClaimedToday);
             const isCurrent = item.day === currentDaySeq && !hasClaimedToday;
             const revealedSymbol = claimedSymbols[item.day - 1] || (isCompleted ? item.symbol : '?');
+            const effectiveCoins = item.coins * rewardMultiplier;
             return (
               <div
                 key={item.day}
@@ -285,8 +309,8 @@ export const DailyCheckinAndBadgesCard: React.FC<DailyCheckinCardProps> = ({
                 }`}
               >
                 <div className="text-[10px] font-bold text-indigo-200">Day {item.day}</div>
-                <div className="text-base font-black text-amber-300 flex items-center justify-center gap-1 font-mono">
-                  <Coins className="w-3.5 h-3.5" /> +{item.coins}
+                <div className="text-base font-black text-amber-300 flex items-center justify-center gap-1 font-mono tabular-nums">
+                  <Coins className="w-3.5 h-3.5" /> +{effectiveCoins}
                 </div>
                 <div className="text-xs font-black text-pink-300 bg-black/30 rounded-lg py-0.5 px-1 font-mono">
                   Symbol: {revealedSymbol}

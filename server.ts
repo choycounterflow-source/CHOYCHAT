@@ -63,6 +63,11 @@ import {
   type StoredProfileNote,
   type StoredAdminCsvDiaryEntry,
   type StoredAgentProfile,
+  type StoredChatAngpao,
+  type StoredChatSplitBill,
+  type MessageReplyRef,
+  type StoredPinnedRoomMessage,
+  type StoredUserNotification,
   type StoredAgentCommissionRecord,
   type StoredAgentCashOutAlert,
   type StoredUserDashboard,
@@ -578,7 +583,9 @@ function scheduleR2VaultAutoBackup(reason: string) {
   }, 2500);
 }
 
-const R2_VAULT_AUTO_TOPICS = new Set(['users', 'settings', 'ledger', 'knowledge', 'announcements', 'newsfeed_config', 'groups']);
+const typingByRoom = new Map<string, Map<string, { userId: string; userName: string; expiresAt: number }>>();
+
+const R2_VAULT_AUTO_TOPICS = new Set(['users', 'settings', 'ledger', 'knowledge', 'announcements', 'newsfeed_config', 'groups', 'marketplace']);
 
 function broadcastSync(topic: string) {
   const payload = `event: sync\ndata: ${JSON.stringify({ topic, ts: Date.now() })}\n\n`;
@@ -3134,7 +3141,7 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
     const user = req.choyUser!;
     touchUserPresence(user.name);
     const isAdmin = user.role === 'admin';
-    const [posts, allMessages, allUsers, knowledge, leaderboard, emojiLinks, newsfeedConfig, allAnnouncements, rawChatGroups, userDashboard, userDashboardMeta, choyProgramsConfig, musicTracks, longVideos, rawProfileNotes] = await Promise.all([
+    const [posts, allMessages, allUsers, knowledge, leaderboard, emojiLinks, newsfeedConfig, allAnnouncements, rawChatGroups, userDashboard, userDashboardMeta, choyProgramsConfig, musicTracks, longVideos, rawProfileNotes, allAngpaos, allSplitBills] = await Promise.all([
       store.listPosts(),
       store.listMessages(),
       store.listUsers(isAdmin),
@@ -3150,6 +3157,8 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
       store.listMusicTracks(),
       store.listLongVideos(),
       store.listActiveProfileNotes(),
+      store.listChatAngpaos(),
+      store.listChatSplitBills(),
     ]);
     const activeEmojiLink = emojiLinks.find((l) => l.pinnedToAppIcon) || emojiLinks[0] || null;
 
@@ -3213,6 +3222,18 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
       [ledger, settings] = await Promise.all([store.listLedger(), store.getSettings()]);
     }
 
+    const canAccessRoomExtra = (roomId: string) => {
+      if (isAdmin) return true;
+      if (memberGroupIdSet.has(roomId)) return true;
+      const roomLower = roomId.trim().toLowerCase();
+      if (roomLower === 'vip group' || roomLower === 'choy admin') return true;
+      if (roomLower === myNameLower) return true;
+      if (visibleUserNamesLower.has(roomLower)) return true;
+      return false;
+    };
+    const chatAngpaos = allAngpaos.filter((a) => canAccessRoomExtra(a.roomId) || a.creatorId === user.id);
+    const chatSplitBills = allSplitBills.filter((s) => canAccessRoomExtra(s.roomId) || s.creatorId === user.id);
+
     return res.json({
       storageMode: store.storageMode,
       user: {
@@ -3235,6 +3256,8 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
         ...(m.mediaUrl ? { mediaUrl: rewriteBrokenR2MediaUrl(m.mediaUrl) } : {}),
       })),
       chatGroups,
+      chatAngpaos,
+      chatSplitBills,
       activeGroupCalls,
       users: visibleUsers,
       knowledge,
@@ -3271,8 +3294,8 @@ app.post('/api/choy/posts', requireAuth, async (req: AuthedRequest, res: Respons
     const mediaType: 'text' | 'image' | 'video' =
       rawType === 'image' || rawType === 'video' ? rawType : 'text';
     const rawCat = req.body?.category;
-    const category: 'feed' | 'myday' | 'video' =
-      rawCat === 'myday' || rawCat === 'video' ? rawCat : 'feed';
+    const category: 'feed' | 'myday' | 'video' | 'reel' =
+      rawCat === 'myday' || rawCat === 'video' || rawCat === 'reel' ? rawCat : 'feed';
     const userNf = normalizeUserNewsfeed(user.newsfeed);
     let postNewsfeed: NewsfeedChannel = userNf;
     if (user.role === 'admin') {
@@ -3393,6 +3416,95 @@ app.post('/api/choy/posts/:id/share', requireAuth, async (req: AuthedRequest, re
     return res.json(updated);
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to record share' });
+  }
+});
+
+const STORY_REACTION_EMOJIS = new Set(['❤️', '🔥', '😂', '👏', '🤩', '😍', '🙌']);
+
+app.post('/api/choy/posts/:id/story-react', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const postId = String(req.params.id || '').trim();
+    const rawEmoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim() : '❤️';
+    const emoji = STORY_REACTION_EMOJIS.has(rawEmoji) ? rawEmoji : '❤️';
+
+    const posts = await store.listPosts();
+    const targetPost = posts.find((p) => p.id === postId);
+    if (!targetPost) {
+      return res.status(404).json({ error: 'Story post not found.' });
+    }
+    if (user.role !== 'admin' && !canViewerSeePost(user, targetPost)) {
+      return res.status(403).json({ error: 'You cannot react to this story.' });
+    }
+
+    const now = new Date().toISOString();
+    const updatedPost = await store.savePostStoryReaction(postId, {
+      userId: user.id,
+      userName: user.name,
+      emoji,
+      createdAt: now,
+    });
+    if (!updatedPost) {
+      return res.status(404).json({ error: 'Story post not found.' });
+    }
+
+    const rewardResult = await runWithLock(`user:${user.id}`, async () => {
+      const dash = await store.getUserDashboard(user.id);
+      const todayUtc = now.slice(0, 10);
+      const countToday = dash.storyReactionDate === todayUtc ? Number(dash.storyReactionCount || 0) : 0;
+      const rewardedIds = Array.isArray(dash.storyRewardedPostIds) ? dash.storyRewardedPostIds : [];
+      const alreadyRewarded = rewardedIds.includes(postId);
+      const isOwnPost = targetPost.authorId === user.id;
+
+      let coinsAwarded = 0;
+      const vipDoubled = isVipCrownActive(dash);
+      if (!isOwnPost && !alreadyRewarded && countToday < 5) {
+        coinsAwarded = vipDoubled ? 4 : 2;
+        dash.choyWalletBalance = Math.round((Number(dash.choyWalletBalance || 0) + coinsAwarded) * 100) / 100;
+        dash.storyReactionDate = todayUtc;
+        dash.storyReactionCount = countToday + 1;
+        dash.storyRewardedPostIds = [...rewardedIds, postId].slice(-200);
+        dash.transactions = [
+          {
+            id: `tx_sr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: 'choy_wallet' as const,
+            kind: 'reward' as const,
+            amount: coinsAwarded,
+            note: `Story Reaction (${emoji}) on ${targetPost.authorName}'s MyDay${vipDoubled ? ' · 2× VIP Crown Bonus' : ''}`,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        await store.saveUserDashboard(dash);
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_in',
+          amount: coinsAwarded,
+          userId: user.id,
+          userName: user.name,
+          source: 'story_reaction_reward',
+          note: `Story Reaction Reward (+${coinsAwarded} CHOY${vipDoubled ? ' VIP 2x' : ''})`,
+        });
+      }
+      return {
+        coinsAwarded,
+        vipDoubled,
+        remainingRewardsToday: Math.max(0, 5 - (dash.storyReactionDate === todayUtc ? Number(dash.storyReactionCount || 0) : 0)),
+        userDashboard: sanitizeUserDashboardForClient(dash),
+      };
+    });
+
+    broadcastSync('posts');
+    if (rewardResult.coinsAwarded > 0) {
+      broadcastSync('users');
+    }
+    return res.json({
+      ok: true,
+      post: updatedPost,
+      ...rewardResult,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to react to story.' });
   }
 });
 
@@ -3667,6 +3779,24 @@ app.post('/api/choy/messages', requireAuth, async (req: AuthedRequest, res: Resp
     const mediaType: 'text' | 'image' | 'video' | 'audio' | 'file' =
       rawType === 'image' || rawType === 'video' || rawType === 'audio' || rawType === 'file' ? rawType : 'text';
     const transcript = typeof req.body?.transcript === 'string' ? req.body.transcript.trim().slice(0, 2000) : undefined;
+    let replyTo: MessageReplyRef | undefined;
+    if (req.body?.replyTo && typeof req.body.replyTo === 'object') {
+      const rId = typeof req.body.replyTo.id === 'string' ? req.body.replyTo.id.trim().slice(0, 80) : '';
+      const rSender = typeof req.body.replyTo.senderName === 'string' ? req.body.replyTo.senderName.trim().slice(0, 80) : '';
+      const rText = typeof req.body.replyTo.text === 'string' ? req.body.replyTo.text.trim().slice(0, 240) : '';
+      const rMediaType = req.body.replyTo.mediaType;
+      if (rId && rSender) {
+        replyTo = {
+          id: rId,
+          senderName: rSender,
+          text: rText || 'Media message',
+          mediaType:
+            rMediaType === 'image' || rMediaType === 'video' || rMediaType === 'audio' || rMediaType === 'file'
+              ? rMediaType
+              : 'text',
+        };
+      }
+    }
 
     const msg = await store.createMessage({
       senderId: user.id,
@@ -3676,7 +3806,12 @@ app.post('/api/choy/messages', requireAuth, async (req: AuthedRequest, res: Resp
       mediaUrl: safeUrl,
       mediaType: safeUrl ? mediaType : 'text',
       transcript,
+      replyTo,
     });
+    const roomTypingMap = typingByRoom.get(resolvedRoomId.trim().toLowerCase());
+    if (roomTypingMap) {
+      roomTypingMap.delete(user.id);
+    }
     broadcastSync('messages');
 
     // Dispatch background Web Push Notification (delivers on home screen even when app is closed)
@@ -3751,6 +3886,614 @@ app.delete('/api/choy/messages/room/:room', requireAuth, async (req: AuthedReque
     return res.json({ ok: true, room, deletedCount: result.deletedCount });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete conversation' });
+  }
+});
+
+// ============================================================
+// GROUP CHAT ANGPAO & SPLIT-BILL ROUTES
+// ============================================================
+async function resolveAccessibleChatRoom(
+  user: StoredUser,
+  rawRoomId: string
+): Promise<{ ok: true; roomId: string; group: StoredChatGroup | null } | { ok: false; status: number; error: string }> {
+  const cleaned = rawRoomId.trim();
+  if (!cleaned || cleaned.length > 80 || /[\x00-\x1f\x7f]/.test(cleaned)) {
+    return { ok: false, status: 400, error: 'Invalid chat room' };
+  }
+  const builtIn = (ALLOWED_CHAT_ROOMS as readonly string[]).find((r) => r.toLowerCase() === cleaned.toLowerCase());
+  if (builtIn) {
+    return { ok: true, roomId: builtIn, group: null };
+  }
+  if (cleaned.startsWith('grp_')) {
+    const group = await store.getChatGroupById(cleaned);
+    if (!group) {
+      return { ok: false, status: 404, error: 'Group chat not found.' };
+    }
+    const isMember =
+      user.role === 'admin' ||
+      group.createdById === user.id ||
+      (group.adminId || group.createdById) === user.id ||
+      group.memberIds.includes(user.id);
+    if (!isMember) {
+      return { ok: false, status: 403, error: 'You are not a member of this group chat.' };
+    }
+    return { ok: true, roomId: group.id, group };
+  }
+  const allUsers = await store.listUsers(true);
+  const matchedUser = allUsers.find((u) => u.name.trim().toLowerCase() === cleaned.toLowerCase());
+  if (matchedUser) {
+    if (!canViewerSeeUser(user, matchedUser)) {
+      return { ok: false, status: 403, error: 'You cannot access this direct chat room.' };
+    }
+    return { ok: true, roomId: matchedUser.name.trim(), group: null };
+  }
+  return { ok: false, status: 404, error: 'Chat room not found.' };
+}
+
+app.get('/api/choy/chat-extras', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const isAdmin = user.role === 'admin';
+    const [angpaos, splitBills, rawChatGroups, allUsers, allPinned] = await Promise.all([
+      store.listChatAngpaos(),
+      store.listChatSplitBills(),
+      store.listChatGroupsForUser(user.id, isAdmin),
+      store.listUsers(isAdmin),
+      store.listPinnedRoomMessages(),
+    ]);
+    const memberGroupIds = new Set(rawChatGroups.map((g) => g.id));
+    const visibleUserNames = new Set(
+      allUsers.filter((u) => isAdmin || canViewerSeeUser(user, u)).map((u) => u.name.trim().toLowerCase())
+    );
+    const myNameLower = user.name.trim().toLowerCase();
+    const canSeeRoom = (roomId: string) => {
+      if (isAdmin) return true;
+      if (memberGroupIds.has(roomId)) return true;
+      const lower = roomId.trim().toLowerCase();
+      return lower === 'vip group' || lower === 'choy admin' || lower === myNameLower || visibleUserNames.has(lower);
+    };
+    const pinnedMessages: Record<string, StoredPinnedRoomMessage> = {};
+    for (const [key, pinObj] of Object.entries(allPinned)) {
+      if (pinObj && canSeeRoom(pinObj.roomId || key)) {
+        pinnedMessages[key] = pinObj;
+      }
+    }
+    const nowMs = Date.now();
+    const typingRooms: Record<string, Array<{ userId: string; userName: string }>> = {};
+    for (const [roomKey, usersMap] of typingByRoom.entries()) {
+      const activeTypers: Array<{ userId: string; userName: string }> = [];
+      for (const [uid, entry] of usersMap.entries()) {
+        if (entry.expiresAt <= nowMs) {
+          usersMap.delete(uid);
+        } else if (uid !== user.id) {
+          activeTypers.push({ userId: entry.userId, userName: entry.userName });
+        }
+      }
+      if (activeTypers.length > 0 && canSeeRoom(roomKey)) {
+        typingRooms[roomKey] = activeTypers;
+      }
+    }
+    return res.json({
+      ok: true,
+      angpaos: angpaos.filter((a) => canSeeRoom(a.roomId) || a.creatorId === user.id),
+      splitBills: splitBills.filter((s) => canSeeRoom(s.roomId) || s.creatorId === user.id),
+      pinnedMessages,
+      typingByRoom: typingRooms,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load chat extras' });
+  }
+});
+
+app.post('/api/choy/messages/typing', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+    const roomAccess = await resolveAccessibleChatRoom(user, rawRoomId);
+    if (!roomAccess.ok) {
+      return res.status(roomAccess.status).json({ error: roomAccess.error });
+    }
+    const key = roomAccess.roomId.trim().toLowerCase();
+    const isTyping = Boolean(req.body?.isTyping);
+    let roomMap = typingByRoom.get(key);
+    if (!roomMap) {
+      roomMap = new Map();
+      typingByRoom.set(key, roomMap);
+    }
+    if (isTyping) {
+      roomMap.set(user.id, { userId: user.id, userName: user.name, expiresAt: Date.now() + 6000 });
+    } else {
+      roomMap.delete(user.id);
+    }
+    broadcastSync('typing');
+    return res.json({ ok: true });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update typing state' });
+  }
+});
+
+app.post('/api/choy/messages/:id/pin', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const msgId = String(req.params.id || '').trim();
+    const unpin = req.body?.action === 'unpin';
+    if (unpin) {
+      const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+      const roomAccess = await resolveAccessibleChatRoom(user, rawRoomId);
+      if (!roomAccess.ok) {
+        return res.status(roomAccess.status).json({ error: roomAccess.error });
+      }
+      const nextPins = await store.setPinnedRoomMessage(roomAccess.roomId, null);
+      broadcastSync('messages');
+      return res.json({ ok: true, pinnedMessages: nextPins });
+    }
+    const messages = await store.listMessages();
+    const target = messages.find((m) => m.id === msgId);
+    if (!target) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+    const roomAccess = await resolveAccessibleChatRoom(user, target.roomId);
+    if (!roomAccess.ok) {
+      return res.status(roomAccess.status).json({ error: roomAccess.error });
+    }
+    const canPin =
+      user.role === 'admin' ||
+      (roomAccess.group && (roomAccess.group.adminId === user.id || roomAccess.group.createdById === user.id)) ||
+      target.senderId === user.id ||
+      target.roomId.trim().toLowerCase() === user.name.trim().toLowerCase();
+    if (!canPin) {
+      return res.status(403).json({ error: 'Only Admin or Group owner can pin messages here.' });
+    }
+    const pinText =
+      (target.text || '').trim() ||
+      (target.mediaType === 'audio'
+        ? 'Voice message'
+        : target.mediaType === 'image'
+        ? 'Photo'
+        : target.mediaType === 'video'
+        ? 'Video'
+        : 'Pinned attachment');
+    const nextPins = await store.setPinnedRoomMessage(target.roomId, {
+      roomId: target.roomId,
+      messageId: target.id,
+      senderName: target.senderName,
+      text: pinText.slice(0, 180),
+      pinnedBy: user.name,
+      pinnedAt: new Date().toISOString(),
+    });
+    broadcastSync('messages');
+    return res.json({ ok: true, pinnedMessages: nextPins });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to pin message' });
+  }
+});
+
+app.get('/api/choy/notifications', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const notifications = await store.listUserNotifications(user.id);
+    return res.json({ ok: true, notifications });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load notifications' });
+  }
+});
+
+app.post('/api/choy/notifications/read', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const current = await store.listUserNotifications(user.id);
+    const markAll = Boolean(req.body?.all);
+    const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    const isRead = req.body?.isRead !== false;
+    const next = markAll
+      ? current.map((n) => ({ ...n, isRead: true }))
+      : current.map((n) => (n.id === id ? { ...n, isRead } : n));
+    const saved = await store.saveUserNotifications(user.id, next);
+    return res.json({ ok: true, notifications: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update notification' });
+  }
+});
+
+app.delete('/api/choy/notifications/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const targetId = String(req.params.id || '').trim();
+    const current = await store.listUserNotifications(user.id);
+    const next = targetId === 'all' ? [] : current.filter((n) => n.id !== targetId);
+    const saved = await store.saveUserNotifications(user.id, next);
+    return res.json({ ok: true, notifications: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete notification' });
+  }
+});
+
+app.post('/api/choy/angpao', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+    const roomAccess = await resolveAccessibleChatRoom(user, rawRoomId);
+    if (!roomAccess.ok) {
+      return res.status(roomAccess.status).json({ error: roomAccess.error });
+    }
+    const currency: 'wallet' | 'choy_wallet' = req.body?.currency === 'wallet' ? 'wallet' : 'choy_wallet';
+    const totalAmount = Math.round(Number(req.body?.totalAmount) * 100) / 100;
+    const maxClaims = Math.floor(Number(req.body?.maxClaims) || 0);
+    const splitMode: 'lucky' | 'equal' = req.body?.splitMode === 'equal' ? 'equal' : 'lucky';
+    const note = typeof req.body?.note === 'string' && req.body.note.trim()
+      ? req.body.note.trim().slice(0, 100)
+      : 'Happy Barkada Angpao!';
+
+    if (!Number.isFinite(totalAmount) || totalAmount < 5 || totalAmount > 50000) {
+      return res.status(400).json({ error: 'Angpao amount must be between 5 and 50,000.' });
+    }
+    if (!Number.isFinite(maxClaims) || maxClaims < 1 || maxClaims > 50) {
+      return res.status(400).json({ error: 'Max recipients must be between 1 and 50.' });
+    }
+    if (totalAmount < maxClaims) {
+      return res.status(400).json({ error: 'Total Angpao amount must be at least 1 per recipient.' });
+    }
+
+    const result = await runWithLock(`user:${user.id}`, async () => {
+      const dash = await store.getUserDashboard(user.id);
+      if (currency === 'wallet') {
+        if (dash.walletBalance < totalAmount) {
+          return { error: 'Insufficient Cash Wallet balance for this Angpao.', status: 400 as const };
+        }
+        dash.walletBalance = Math.round((dash.walletBalance - totalAmount) * 100) / 100;
+      } else {
+        if (dash.choyWalletBalance < totalAmount) {
+          return { error: 'Insufficient Choy Coins balance for this Angpao.', status: 400 as const };
+        }
+        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalAmount) * 100) / 100;
+      }
+
+      const now = new Date().toISOString();
+      const angpaoId = `ang_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+      const newAngpao: StoredChatAngpao = {
+        id: angpaoId,
+        roomId: roomAccess.roomId,
+        creatorId: user.id,
+        creatorName: user.name,
+        currency,
+        totalAmount,
+        remainingAmount: totalAmount,
+        maxClaims,
+        splitMode,
+        note,
+        claims: [],
+        status: 'active',
+        createdAt: now,
+      };
+
+      dash.transactions = [
+        {
+          id: `tx_ang_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+          walletType: currency,
+          kind: 'transfer_out' as const,
+          amount: -totalAmount,
+          note: `Sent ${currency === 'wallet' ? `₱${totalAmount}` : `${totalAmount} CHOY`} Angpao (${maxClaims} slots): ${note}`,
+          createdAt: now,
+        },
+        ...dash.transactions,
+      ].slice(0, 60);
+
+      const savedDash = await store.saveUserDashboard(dash);
+      const existing = await store.listChatAngpaos();
+      await store.saveChatAngpaos([newAngpao, ...existing]);
+      const msg = await store.createMessage({
+        senderId: user.id,
+        senderName: user.name,
+        roomId: roomAccess.roomId,
+        text: `[CHOY_ANGPAO::${angpaoId}] ${note}`,
+        mediaType: 'text',
+      });
+      return { ok: true as const, angpao: newAngpao, message: msg, savedDash };
+    });
+
+    if ('error' in result) {
+      return res.status(result.status ?? 400).json({ error: result.error });
+    }
+    broadcastSync('messages');
+    broadcastSync('users');
+    return res.status(201).json({
+      ok: true,
+      angpao: result.angpao,
+      message: result.message,
+      userDashboard: sanitizeUserDashboardForClient(result.savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create Angpao.' });
+  }
+});
+
+app.post('/api/choy/angpao/:id/claim', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const angpaoId = String(req.params.id || '').trim();
+    const result = await runWithLock(`angpao:${angpaoId}`, async () => {
+      const list = await store.listChatAngpaos();
+      const idx = list.findIndex((a) => a.id === angpaoId);
+      if (idx === -1) {
+        return { error: 'Angpao packet not found.', status: 404 as const };
+      }
+      const target = list[idx];
+      const roomAccess = await resolveAccessibleChatRoom(user, target.roomId);
+      if (!roomAccess.ok) {
+        return { error: roomAccess.error, status: roomAccess.status as 403 | 400 | 404 };
+      }
+      if (target.claims.some((c) => c.userId === user.id)) {
+        return { error: 'You already claimed from this Angpao.', status: 400 as const };
+      }
+      if (target.status === 'claimed_out' || target.claims.length >= target.maxClaims || target.remainingAmount <= 0) {
+        return { error: 'This Angpao is already fully claimed!', status: 400 as const };
+      }
+
+      const slotsLeft = Math.max(1, target.maxClaims - target.claims.length);
+      let claimedAmount = 0;
+      if (slotsLeft === 1) {
+        claimedAmount = Math.round(target.remainingAmount * 100) / 100;
+      } else if (target.splitMode === 'equal') {
+        claimedAmount = Math.round((target.remainingAmount / slotsLeft) * 100) / 100;
+      } else {
+        const minPerSlot = 1;
+        const maxAllowed = Math.max(minPerSlot, target.remainingAmount - (slotsLeft - 1) * minPerSlot);
+        const avg = target.remainingAmount / slotsLeft;
+        const upper = Math.min(maxAllowed, Math.max(minPerSlot, avg * 1.8));
+        const raw = minPerSlot + Math.random() * Math.max(0, upper - minPerSlot);
+        claimedAmount = target.currency === 'choy_wallet'
+          ? Math.max(1, Math.min(Math.floor(maxAllowed), Math.round(raw)))
+          : Math.max(1, Math.min(maxAllowed, Math.round(raw * 100) / 100));
+      }
+      claimedAmount = Math.min(target.remainingAmount, Math.max(0.01, Math.round(claimedAmount * 100) / 100));
+
+      const now = new Date().toISOString();
+      const nextRemaining = Math.max(0, Math.round((target.remainingAmount - claimedAmount) * 100) / 100);
+      const nextClaims = [...target.claims, { userId: user.id, userName: user.name, amount: claimedAmount, claimedAt: now }];
+      const nextAngpao: StoredChatAngpao = {
+        ...target,
+        remainingAmount: nextRemaining,
+        claims: nextClaims,
+        status: nextClaims.length >= target.maxClaims || nextRemaining <= 0 ? 'claimed_out' : 'active',
+      };
+
+      const nextList = [...list];
+      nextList[idx] = nextAngpao;
+      await store.saveChatAngpaos(nextList);
+
+      const savedDash = await runWithLock(`user:${user.id}`, async () => {
+        const dash = await store.getUserDashboard(user.id);
+        if (target.currency === 'wallet') {
+          dash.walletBalance = Math.round((dash.walletBalance + claimedAmount) * 100) / 100;
+        } else {
+          dash.choyWalletBalance = Math.round((dash.choyWalletBalance + claimedAmount) * 100) / 100;
+        }
+        dash.transactions = [
+          {
+            id: `tx_angc_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: target.currency,
+            kind: 'transfer_in' as const,
+            amount: claimedAmount,
+            note: `Claimed Angpao from ${target.creatorName}: ${target.note}`,
+            counterparty: target.creatorName,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        return store.saveUserDashboard(dash);
+      });
+
+      return { ok: true as const, claimedAmount, angpao: nextAngpao, savedDash };
+    });
+
+    if ('error' in result) {
+      return res.status(result.status ?? 400).json({ error: result.error });
+    }
+    if (result.angpao.creatorId !== user.id) {
+      void store.addUserNotification(result.angpao.creatorId, {
+        title: 'Angpao Claimed!',
+        message: `${user.name} claimed ${
+          result.angpao.currency === 'choy_wallet'
+            ? `${result.claimedAmount} CHOY`
+            : `₱${result.claimedAmount.toFixed(2)}`
+        } from your Angpao (${result.angpao.claims.length}/${result.angpao.maxClaims}).`,
+        category: 'wallet',
+        linkTab: 'messages',
+        linkRoomId: result.angpao.roomId,
+      });
+    }
+    broadcastSync('messages');
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      claimedAmount: result.claimedAmount,
+      angpao: result.angpao,
+      userDashboard: sanitizeUserDashboardForClient(result.savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to claim Angpao.' });
+  }
+});
+
+app.post('/api/choy/split-bill', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+    const roomAccess = await resolveAccessibleChatRoom(user, rawRoomId);
+    if (!roomAccess.ok) {
+      return res.status(roomAccess.status).json({ error: roomAccess.error });
+    }
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 80) : '';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 140) : '';
+    const currency: 'wallet' | 'choy_wallet' = req.body?.currency === 'choy_wallet' ? 'choy_wallet' : 'wallet';
+    const totalAmount = Math.round(Number(req.body?.totalAmount) * 100) / 100;
+    const participantCount = Math.floor(Number(req.body?.participantCount) || 0);
+
+    if (!title || title.length < 2) {
+      return res.status(400).json({ error: 'Enter a short bill title (e.g. Barkada Samgyup).' });
+    }
+    if (!Number.isFinite(totalAmount) || totalAmount < 10 || totalAmount > 100000) {
+      return res.status(400).json({ error: 'Split bill amount must be between 10 and 100,000.' });
+    }
+    if (!Number.isFinite(participantCount) || participantCount < 2 || participantCount > 30) {
+      return res.status(400).json({ error: 'Participants must be between 2 and 30.' });
+    }
+
+    const perPersonAmount = Math.max(1, Math.round((totalAmount / participantCount) * 100) / 100);
+    const now = new Date().toISOString();
+    const splitId = `spl_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const newSplit: StoredChatSplitBill = {
+      id: splitId,
+      roomId: roomAccess.roomId,
+      creatorId: user.id,
+      creatorName: user.name,
+      title,
+      note: note || undefined,
+      currency,
+      totalAmount,
+      perPersonAmount,
+      participantCount,
+      payments: [],
+      status: 'open',
+      createdAt: now,
+    };
+
+    const existing = await store.listChatSplitBills();
+    await store.saveChatSplitBills([newSplit, ...existing]);
+    const msg = await store.createMessage({
+      senderId: user.id,
+      senderName: user.name,
+      roomId: roomAccess.roomId,
+      text: `[CHOY_SPLIT::${splitId}] ${title}`,
+      mediaType: 'text',
+    });
+    broadcastSync('messages');
+    return res.status(201).json({ ok: true, splitBill: newSplit, message: msg });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create split bill.' });
+  }
+});
+
+app.post('/api/choy/split-bill/:id/pay', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const splitId = String(req.params.id || '').trim();
+    const result = await runWithLock(`split:${splitId}`, async () => {
+      const list = await store.listChatSplitBills();
+      const idx = list.findIndex((s) => s.id === splitId);
+      if (idx === -1) {
+        return { error: 'Split bill not found.', status: 404 as const };
+      }
+      const target = list[idx];
+      const roomAccess = await resolveAccessibleChatRoom(user, target.roomId);
+      if (!roomAccess.ok) {
+        return { error: roomAccess.error, status: roomAccess.status as 403 | 400 | 404 };
+      }
+      if (target.creatorId === user.id) {
+        return { error: 'You created this split bill — other chat members pay their share.', status: 400 as const };
+      }
+      if (target.payments.some((p) => p.userId === user.id)) {
+        return { error: 'You already paid your share of this bill.', status: 400 as const };
+      }
+      const maxMemberPayments = Math.max(1, target.participantCount - 1);
+      if (target.status === 'settled' || target.payments.length >= maxMemberPayments) {
+        return { error: 'This split bill is already fully settled!', status: 400 as const };
+      }
+
+      const share = target.perPersonAmount;
+      const now = new Date().toISOString();
+
+      const payerRes = await runWithLock(`user:${user.id}`, async () => {
+        const dash = await store.getUserDashboard(user.id);
+        if (target.currency === 'wallet') {
+          if (dash.walletBalance < share) {
+            return { error: `Insufficient Cash Wallet balance (Need ₱${share.toFixed(2)}).` };
+          }
+          dash.walletBalance = Math.round((dash.walletBalance - share) * 100) / 100;
+        } else {
+          if (dash.choyWalletBalance < share) {
+            return { error: `Insufficient Choy Coins (Need ${share.toLocaleString()} CHOY).` };
+          }
+          dash.choyWalletBalance = Math.round((dash.choyWalletBalance - share) * 100) / 100;
+        }
+        dash.transactions = [
+          {
+            id: `tx_spl_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: target.currency,
+            kind: 'transfer_out' as const,
+            amount: -share,
+            note: `Split-Bill Share: ${target.title} → ${target.creatorName}`,
+            counterparty: target.creatorName,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        const saved = await store.saveUserDashboard(dash);
+        return { saved };
+      });
+      if ('error' in payerRes) {
+        return { error: payerRes.error, status: 400 as const };
+      }
+
+      await runWithLock(`user:${target.creatorId}`, async () => {
+        const hostDash = await store.getUserDashboard(target.creatorId);
+        if (target.currency === 'wallet') {
+          hostDash.walletBalance = Math.round((hostDash.walletBalance + share) * 100) / 100;
+        } else {
+          hostDash.choyWalletBalance = Math.round((hostDash.choyWalletBalance + share) * 100) / 100;
+        }
+        hostDash.transactions = [
+          {
+            id: `tx_splh_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: target.currency,
+            kind: 'transfer_in' as const,
+            amount: share,
+            note: `Split-Bill Paid by ${user.name}: ${target.title}`,
+            counterparty: user.name,
+            createdAt: now,
+          },
+          ...hostDash.transactions,
+        ].slice(0, 60);
+        await store.saveUserDashboard(hostDash);
+      });
+
+      const nextPayments = [...target.payments, { userId: user.id, userName: user.name, amount: share, paidAt: now }];
+      const nextSplit: StoredChatSplitBill = {
+        ...target,
+        payments: nextPayments,
+        status: nextPayments.length >= maxMemberPayments ? 'settled' : 'open',
+      };
+      const nextList = [...list];
+      nextList[idx] = nextSplit;
+      await store.saveChatSplitBills(nextList);
+
+      return { ok: true as const, paidAmount: share, splitBill: nextSplit, savedDash: payerRes.saved };
+    });
+
+    if ('error' in result) {
+      return res.status(result.status ?? 400).json({ error: result.error });
+    }
+    void store.addUserNotification(result.splitBill.creatorId, {
+      title: result.splitBill.status === 'settled' ? 'Split-Bill Fully Settled!' : 'Split-Bill Share Paid',
+      message: `${user.name} paid their ${
+        result.splitBill.currency === 'choy_wallet'
+          ? `${result.paidAmount} CHOY`
+          : `₱${result.paidAmount.toFixed(2)}`
+      } share for "${result.splitBill.title}".`,
+      category: 'wallet',
+      linkTab: 'messages',
+      linkRoomId: result.splitBill.roomId,
+    });
+    broadcastSync('messages');
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      paidAmount: result.paidAmount,
+      splitBill: result.splitBill,
+      userDashboard: sanitizeUserDashboardForClient(result.savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to pay split share.' });
   }
 });
 
@@ -3971,6 +4714,54 @@ function consumeBiometricChallenge(
   return { ok: true, challenge: entry.challenge };
 }
 
+const actionLocks = new Map<string, Promise<unknown>>();
+function runWithLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = actionLocks.get(key) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  const cleanup = next.finally(() => {
+    if (actionLocks.get(key) === cleanup) {
+      actionLocks.delete(key);
+    }
+  });
+  actionLocks.set(key, cleanup);
+  return next;
+}
+
+function isVipCrownActive(dash: Partial<Awaited<ReturnType<typeof store.getUserDashboard>>>): boolean {
+  return Boolean(
+    dash.choyProActive ||
+      (dash.subscriptionPlan &&
+        dash.subscriptionPlan !== 'free' &&
+        dash.subscriptionStatus !== 'cancelled' &&
+        dash.subscriptionStatus !== 'inactive')
+  );
+}
+
+function calcTransferFee(amount: number, walletType: 'wallet' | 'choy_wallet', isVip: boolean): number {
+  if (isVip || !Number.isFinite(amount) || amount < 20) return 0;
+  if (walletType === 'wallet') {
+    return Math.min(15, Math.max(1, Math.round(amount * 0.02 * 100) / 100));
+  }
+  return Math.min(20, Math.max(1, Math.round(amount * 0.02)));
+}
+
+function getEffectiveFlashPrice(
+  basePrice: number,
+  flashDealPercent?: number,
+  flashDealEndsAt?: string,
+  roundInt = false
+): { finalPrice: number; flashActive: boolean; discountPercent: number } {
+  const pct = Number(flashDealPercent || 0);
+  const endMs = flashDealEndsAt ? Date.parse(flashDealEndsAt) : 0;
+  const flashActive = Number.isFinite(pct) && pct > 0 && pct <= 85 && Number.isFinite(endMs) && endMs > Date.now();
+  if (!flashActive) {
+    return { finalPrice: basePrice, flashActive: false, discountPercent: 0 };
+  }
+  const raw = basePrice * (1 - pct / 100);
+  const finalPrice = roundInt ? Math.max(1, Math.round(raw)) : Math.max(1, Math.round(raw * 100) / 100);
+  return { finalPrice, flashActive: true, discountPercent: Math.round(pct) };
+}
+
 type ClientSafeUserDashboard = Omit<
   Awaited<ReturnType<typeof store.getUserDashboard>>,
   'withdrawalPinHash' | 'walletPinHash' | 'walletBiometricPublicKeySpki'
@@ -3989,6 +4780,9 @@ function sanitizeUserDashboardForClient(
     hasWalletBiometric: hasBiometric,
     walletBiometricEnabled: Boolean(dash.walletBiometricEnabled && hasBiometric),
     bookmarkedPostIds: Array.isArray(dash.bookmarkedPostIds) ? dash.bookmarkedPostIds : [],
+    storyReactionDate: dash.storyReactionDate,
+    storyReactionCount: Number(dash.storyReactionCount || 0),
+    storyRewardedPostIds: Array.isArray(dash.storyRewardedPostIds) ? dash.storyRewardedPostIds : [],
   };
 }
 
@@ -4983,6 +5777,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       const recipientId = typeof req.body?.recipientId === 'string' ? req.body.recipientId.trim() : '';
       const amount = Math.round(Number(req.body?.amount) * 100) / 100;
       const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 120) : '';
+      const transactionPin = typeof req.body?.transactionPin === 'string' ? req.body.transactionPin.trim() : '';
       if (!recipientId || recipientId === user.id) {
         return res.status(400).json({ error: 'Select a valid member to transfer to.' });
       }
@@ -4994,49 +5789,124 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       if (!recipient) {
         return res.status(404).json({ error: 'Recipient user not found.' });
       }
-      if (walletType === 'wallet') {
-        if (dash.walletBalance < amount) {
-          return res.status(400).json({ error: 'Insufficient Wallet balance.' });
-        }
-        dash.walletBalance = Math.round((dash.walletBalance - amount) * 100) / 100;
-      } else {
-        const programsCfg = await store.getChoyProgramsConfig();
-        if (!programsCfg.choyWallet.allowTransfers && user.role !== 'admin') {
-          return res.status(403).json({ error: 'CHOY Coin transfers are currently paused by Admin.' });
-        }
-        if (dash.choyWalletBalance < amount) {
-          return res.status(400).json({ error: 'Insufficient Choy Wallet balance.' });
-        }
-        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - amount) * 100) / 100;
-      }
-      dash.transactions = prependTx(dash.transactions, {
-        id: makeTxId(),
-        walletType,
-        kind: 'transfer_out',
-        amount: -amount,
-        note: note || `Sent to ${recipient.name}`,
-        counterparty: recipient.name,
-        createdAt: now,
-      });
-      const saved = await store.saveUserDashboard(dash);
+      const senderRecord = await store.getUserById(user.id);
 
-      const recipientDash = await store.getUserDashboard(recipient.id);
-      if (walletType === 'wallet') {
-        recipientDash.walletBalance = Math.round((recipientDash.walletBalance + amount) * 100) / 100;
-      } else {
-        recipientDash.choyWalletBalance = Math.round((recipientDash.choyWalletBalance + amount) * 100) / 100;
-      }
-      recipientDash.transactions = prependTx(recipientDash.transactions, {
-        id: makeTxId(),
-        walletType,
-        kind: 'transfer_in',
-        amount,
-        note: note || `Received from ${user.name}`,
-        counterparty: user.name,
-        createdAt: now,
+      const transferOutcome = await runWithLock(`user:${user.id}`, async () => {
+        const freshDash = await store.getUserDashboard(user.id);
+        if (freshDash.walletPinLockEnabled !== false) {
+          if (!transactionPin) {
+            return {
+              error: 'Enter your 4-6 digit Wallet PIN (or Login PIN) to confirm this transfer.',
+              status: 403 as const,
+            };
+          }
+          const expectedHash = freshDash.walletPinHash || freshDash.withdrawalPinHash || senderRecord?.pinHash;
+          if (!expectedHash || !verifyPin(transactionPin, expectedHash)) {
+            return {
+              error: 'Incorrect Transaction PIN. Transfer cancelled to protect your wallet.',
+              status: 403 as const,
+            };
+          }
+        }
+        const vipPerkApplied = isVipCrownActive(freshDash);
+        const feeApplied = calcTransferFee(amount, walletType, vipPerkApplied);
+        const totalDebit = Math.round((amount + feeApplied) * 100) / 100;
+
+        if (walletType === 'wallet') {
+          if (freshDash.walletBalance < totalDebit) {
+            return {
+              error: feeApplied > 0
+                ? `Insufficient Cash Wallet balance (Need ₱${totalDebit.toFixed(2)} including ₱${feeApplied.toFixed(2)} fee).`
+                : 'Insufficient Wallet balance.',
+              status: 400 as const,
+            };
+          }
+          freshDash.walletBalance = Math.round((freshDash.walletBalance - totalDebit) * 100) / 100;
+        } else {
+          const programsCfg = await store.getChoyProgramsConfig();
+          if (!programsCfg.choyWallet.allowTransfers && user.role !== 'admin') {
+            return { error: 'CHOY Coin transfers are currently paused by Admin.', status: 403 as const };
+          }
+          if (freshDash.choyWalletBalance < totalDebit) {
+            return {
+              error: feeApplied > 0
+                ? `Insufficient Choy Wallet balance (Need ${totalDebit.toLocaleString()} CHOY including ${feeApplied} CHOY fee).`
+                : 'Insufficient Choy Wallet balance.',
+              status: 400 as const,
+            };
+          }
+          freshDash.choyWalletBalance = Math.round((freshDash.choyWalletBalance - totalDebit) * 100) / 100;
+        }
+        const feeLabel =
+          feeApplied > 0
+            ? ` (incl. ${walletType === 'wallet' ? `₱${feeApplied.toFixed(2)}` : `${feeApplied} CHOY`} transfer fee)`
+            : vipPerkApplied
+            ? ' (VIP Crown ₱0 Fee ✓)'
+            : '';
+        const txId = makeTxId();
+        freshDash.transactions = prependTx(freshDash.transactions, {
+          id: txId,
+          walletType,
+          kind: 'transfer_out',
+          amount: -totalDebit,
+          note: `${note || `Sent to ${recipient.name}`}${feeLabel}`,
+          counterparty: recipient.name,
+          createdAt: now,
+        });
+        const saved = await store.saveUserDashboard(freshDash);
+        return { saved, feeApplied, vipPerkApplied, totalDebit, txId };
       });
-      await store.saveUserDashboard(recipientDash);
-      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+
+      if ('error' in transferOutcome) {
+        return res.status(transferOutcome.status ?? 400).json({ error: transferOutcome.error });
+      }
+
+      await runWithLock(`user:${recipient.id}`, async () => {
+        const recipientDash = await store.getUserDashboard(recipient.id);
+        if (walletType === 'wallet') {
+          recipientDash.walletBalance = Math.round((recipientDash.walletBalance + amount) * 100) / 100;
+        } else {
+          recipientDash.choyWalletBalance = Math.round((recipientDash.choyWalletBalance + amount) * 100) / 100;
+        }
+        recipientDash.transactions = prependTx(recipientDash.transactions, {
+          id: makeTxId(),
+          walletType,
+          kind: 'transfer_in',
+          amount,
+          note: note || `Received from ${user.name}`,
+          counterparty: user.name,
+          createdAt: now,
+        });
+        await store.saveUserDashboard(recipientDash);
+      });
+      void store.addUserNotification(recipient.id, {
+        title: walletType === 'choy_wallet' ? 'Choy Coins Received' : 'Cash Received',
+        message: `${user.name} sent you ${
+          walletType === 'choy_wallet' ? `${amount.toLocaleString()} CHOY` : `₱${amount.toFixed(2)}`
+        }${note ? ` — "${note}"` : ''}.`,
+        category: 'wallet',
+        linkTab: 'dashboard',
+      });
+      broadcastSync('users');
+      return res.json({
+        ok: true,
+        feeApplied: transferOutcome.feeApplied,
+        vipPerkApplied: transferOutcome.vipPerkApplied,
+        receipt: {
+          id: transferOutcome.txId,
+          createdAt: now,
+          walletType,
+          kind: 'transfer_out',
+          amount,
+          feeApplied: transferOutcome.feeApplied,
+          totalAmount: transferOutcome.totalDebit,
+          vipPerkApplied: transferOutcome.vipPerkApplied,
+          senderName: user.name,
+          counterparty: recipient.name,
+          note: note || `Transfer to ${recipient.name}`,
+        },
+        userDashboard: sanitizeUserDashboardForClient(transferOutcome.saved),
+      });
     }
 
     if (action === 'choy_wallet_convert') {
@@ -5474,13 +6344,17 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
     }
 
     if (action === 'claim_daily_checkin') {
-      const addCoins = Number(req.body?.coins) || 10;
-      const nextDay = Number(req.body?.checkinDay) || 1;
-      const checkinDate = String(req.body?.checkinDate || new Date().toISOString().slice(0, 10));
+      const checkinDate = new Date().toISOString().slice(0, 10);
       if (dash.lastCheckinDate === checkinDate) {
         return res.status(400).json({ error: 'Already claimed today!' });
       }
-      const newSymbols = Array.isArray(req.body?.claimedSymbols) ? req.body.claimedSymbols.filter((s: unknown) => typeof s === 'string') : [];
+      const DAILY_REWARD_SCHEDULE = [10, 5, 10, 5, 20, 15, 50];
+      const currentDay = Math.max(1, Math.min(7, Number(dash.dailyCheckinDay) || 1));
+      const baseCoins = DAILY_REWARD_SCHEDULE[currentDay - 1] ?? 10;
+      const vipDoubled = isVipCrownActive(dash);
+      const addCoins = vipDoubled ? baseCoins * 2 : baseCoins;
+      const nextDay = currentDay >= 7 ? 1 : currentDay + 1;
+      const newSymbols = Array.isArray(req.body?.claimedSymbols) ? req.body.claimedSymbols.filter((s: unknown) => typeof s === 'string').slice(0, 12) : [];
       dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
       dash.dailyCheckinDay = nextDay;
       dash.lastCheckinDate = checkinDate;
@@ -5490,7 +6364,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         walletType: 'choy_wallet',
         kind: 'reward',
         amount: addCoins,
-        note: `Daily Login Streak Check-in (+${addCoins} Choy Coins)`,
+        note: `Daily Login Streak Day ${currentDay} (+${addCoins} Choy Coins${vipDoubled ? ' · 2× VIP Crown' : ''})`,
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
@@ -5501,9 +6375,15 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         userId: user.id,
         userName: user.name,
         source: 'daily_checkin',
-        note: `Daily Check-in Reward (+${addCoins} Choy Coins)`,
+        note: `Daily Check-in Reward (+${addCoins} Choy Coins${vipDoubled ? ' VIP 2x' : ''})`,
       });
-      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+      broadcastSync('users');
+      return res.json({
+        ok: true,
+        coinsAwarded: addCoins,
+        vipDoubled,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
     }
 
     if (action === 'claim_mystery_bonus') {
@@ -6907,12 +7787,21 @@ app.post('/api/admin/r2-vault/restore', requireAuth, requireAdmin, async (req: A
       ledger: Array.isArray(s.ledger) ? s.ledger : undefined,
       knowledge: Array.isArray(s.knowledge) ? s.knowledge : undefined,
       announcements: Array.isArray(s.announcements) ? s.announcements : undefined,
+      chatGroups: Array.isArray(s.chatGroups) ? s.chatGroups : undefined,
+      userDashboards: Array.isArray(s.userDashboards) ? s.userDashboards : undefined,
+      marketplaceItems: Array.isArray(s.marketplaceItems) ? s.marketplaceItems : undefined,
+      marketplaceOrders: Array.isArray(s.marketplaceOrders) ? s.marketplaceOrders : undefined,
+      chatAngpaos: Array.isArray(s.chatAngpaos) ? s.chatAngpaos : undefined,
+      chatSplitBills: Array.isArray(s.chatSplitBills) ? s.chatSplitBills : undefined,
+      pinnedMessages: s.pinnedMessages && typeof s.pinnedMessages === 'object' ? s.pinnedMessages : undefined,
     });
     if (
       result.restoredUsersCount > 0 ||
       result.restoredLedgerCount > 0 ||
       result.restoredKnowledgeCount > 0 ||
-      result.restoredAnnouncementsCount > 0
+      result.restoredAnnouncementsCount > 0 ||
+      result.restoredDashboardsCount > 0 ||
+      result.restoredOrdersCount > 0
     ) {
       broadcastSync('all');
     }
@@ -6924,6 +7813,54 @@ app.post('/api/admin/r2-vault/restore', requireAuth, requireAdmin, async (req: A
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to restore from encrypted R2 Vault' });
+  }
+});
+
+app.get('/api/admin/full-backup/export', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const snapshot = await store.exportCloudBackup();
+    return res.json({
+      ok: true,
+      app: 'ChoyChat',
+      storageMode: store.storageMode,
+      r2Configured: isR2VaultConfigured(),
+      snapshot,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to export backup' });
+  }
+});
+
+app.post('/api/admin/full-backup/import', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin backup import blocked' });
+    }
+    const raw = (req.body?.snapshot && typeof req.body.snapshot === 'object' ? req.body.snapshot : req.body) as Partial<
+      Awaited<ReturnType<typeof store.exportCloudBackup>>
+    >;
+    if (!raw || typeof raw !== 'object' || (!Array.isArray(raw.users) && !Array.isArray(raw.userDashboards))) {
+      return res.status(400).json({ error: 'Invalid ChoyChat backup JSON payload.' });
+    }
+    const result = await store.restoreCloudBackup({
+      users: Array.isArray(raw.users) ? raw.users : undefined,
+      settings: raw.settings && typeof raw.settings === 'object' ? raw.settings : undefined,
+      newsfeedConfig: raw.newsfeedConfig && typeof raw.newsfeedConfig === 'object' ? raw.newsfeedConfig : undefined,
+      ledger: Array.isArray(raw.ledger) ? raw.ledger : undefined,
+      knowledge: Array.isArray(raw.knowledge) ? raw.knowledge : undefined,
+      announcements: Array.isArray(raw.announcements) ? raw.announcements : undefined,
+      chatGroups: Array.isArray(raw.chatGroups) ? raw.chatGroups : undefined,
+      userDashboards: Array.isArray(raw.userDashboards) ? raw.userDashboards : undefined,
+      marketplaceItems: Array.isArray(raw.marketplaceItems) ? raw.marketplaceItems : undefined,
+      marketplaceOrders: Array.isArray(raw.marketplaceOrders) ? raw.marketplaceOrders : undefined,
+      chatAngpaos: Array.isArray(raw.chatAngpaos) ? raw.chatAngpaos : undefined,
+      chatSplitBills: Array.isArray(raw.chatSplitBills) ? raw.chatSplitBills : undefined,
+      pinnedMessages: raw.pinnedMessages && typeof raw.pinnedMessages === 'object' ? raw.pinnedMessages : undefined,
+    });
+    broadcastSync('all');
+    return res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to import backup JSON' });
   }
 });
 
@@ -8840,9 +9777,16 @@ async function hydrateStoreAndVaultInBackground() {
             ledger: loaded.snapshot.ledger,
             knowledge: loaded.snapshot.knowledge,
             announcements: loaded.snapshot.announcements,
+            chatGroups: loaded.snapshot.chatGroups,
+            userDashboards: loaded.snapshot.userDashboards,
+            marketplaceItems: loaded.snapshot.marketplaceItems,
+            marketplaceOrders: loaded.snapshot.marketplaceOrders,
+            chatAngpaos: loaded.snapshot.chatAngpaos,
+            chatSplitBills: loaded.snapshot.chatSplitBills,
+            pinnedMessages: loaded.snapshot.pinnedMessages,
           });
           console.log(
-            `[R2Vault] Auto-restored ${restored.restoredUsersCount} user account(s) from encrypted Cloudflare R2 vault (saved ${loaded.savedAt}).`
+            `[R2Vault] Auto-restored ${restored.restoredUsersCount} user account(s), ${restored.restoredDashboardsCount} wallets, ${restored.restoredOrdersCount} orders from encrypted Cloudflare R2 vault (saved ${loaded.savedAt}).`
           );
         } else if (isR2VaultAuthSuspended()) {
           console.log(
@@ -9372,7 +10316,10 @@ app.get('/api/marketplace/orders', requireAuth, async (req: AuthedRequest, res: 
   try {
     const orders = await store.listMarketplaceOrders();
     const user = req.choyUser!;
-    const filtered = user.role === 'admin' ? orders : orders.filter((o) => o.userId === user.id);
+    const filtered =
+      user.role === 'admin'
+        ? orders
+        : orders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
     return res.json({ ok: true, orders: filtered });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load orders' });
@@ -9382,9 +10329,6 @@ app.get('/api/marketplace/orders', requireAuth, async (req: AuthedRequest, res: 
 app.post('/api/marketplace/orders/status', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
-    if (user.role !== 'admin') {
-      return res.status(403).json({ error: 'Only admins can update order status.' });
-    }
     const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
     const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
     const allowedStatuses = ['pending', 'preparing', 'out_for_delivery', 'completed', 'cancelled'] as const;
@@ -9396,14 +10340,207 @@ app.post('/api/marketplace/orders/status', requireAuth, async (req: AuthedReques
     if (!existing) {
       return res.status(404).json({ error: 'Order not found.' });
     }
+    const isSellerOwner = Boolean(existing.sellerUserId && existing.sellerUserId === user.id);
+    if (user.role !== 'admin' && !isSellerOwner) {
+      return res.status(403).json({ error: 'Only Admin or this order’s Seller can update order status.' });
+    }
+    if (
+      user.role !== 'admin' &&
+      isSellerOwner &&
+      nextStatus === 'completed' &&
+      existing.escrowStatus === 'held'
+    ) {
+      return res.status(403).json({
+        error: 'Escrow protection active: Buyer must tap "Order Received" to mark complete and release funds.',
+      });
+    }
+
+    const riderName =
+      typeof req.body?.riderName === 'string' && req.body.riderName.trim()
+        ? req.body.riderName.trim().slice(0, 80)
+        : existing.riderName || (nextStatus === 'out_for_delivery' ? 'Kuya Marco (Choy Rider)' : undefined);
+    const riderPhone =
+      typeof req.body?.riderPhone === 'string' && req.body.riderPhone.trim()
+        ? req.body.riderPhone.trim().slice(0, 32)
+        : existing.riderPhone;
+    const riderNote =
+      typeof req.body?.riderNote === 'string' && req.body.riderNote.trim()
+        ? req.body.riderNote.trim().slice(0, 180)
+        : existing.riderNote;
+    const rawEta = req.body?.etaMinutes !== undefined ? Number(req.body.etaMinutes) : undefined;
+    const defaultEta =
+      nextStatus === 'pending' ? 28 : nextStatus === 'preparing' ? 20 : nextStatus === 'out_for_delivery' ? 10 : 0;
+    const etaMinutes =
+      rawEta !== undefined && Number.isFinite(rawEta)
+        ? Math.max(0, Math.min(240, Math.round(rawEta)))
+        : nextStatus === 'completed' || nextStatus === 'cancelled'
+        ? 0
+        : existing.etaMinutes ?? defaultEta;
+
+    let nextEscrowStatus = existing.escrowStatus;
+    const now = new Date().toISOString();
+    if (nextStatus === 'cancelled' && existing.escrowStatus === 'held' && existing.status !== 'cancelled') {
+      const programsCfg = await store.getChoyProgramsConfig();
+      const rate = programsCfg.choyWallet?.conversionRate || 10;
+      const refundAmount =
+        existing.paymentMethod === 'choy_wallet'
+          ? Math.round(existing.totalAmount * rate * 100) / 100
+          : existing.totalAmount;
+      await runWithLock(`user:${existing.userId}`, async () => {
+        const bDash = await store.getUserDashboard(existing.userId);
+        if (existing.paymentMethod === 'choy_wallet') {
+          bDash.choyWalletBalance = Math.round((bDash.choyWalletBalance + refundAmount) * 100) / 100;
+        } else {
+          bDash.walletBalance = Math.round((bDash.walletBalance + refundAmount) * 100) / 100;
+        }
+        bDash.transactions = [
+          {
+            id: `tx_escr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: existing.paymentMethod,
+            kind: 'topup' as const,
+            amount: refundAmount,
+            note: `Escrow Refund: Cancelled Order #${existing.id.slice(-6)}`,
+            createdAt: now,
+          },
+          ...(bDash.transactions || []),
+        ].slice(0, 60);
+        await store.saveUserDashboard(bDash);
+      });
+      nextEscrowStatus = 'refunded';
+    }
+
     const updatedOrders = await store.saveMarketplaceOrder({
       ...existing,
       status: nextStatus as (typeof allowedStatuses)[number],
+      escrowStatus: nextEscrowStatus,
+      riderName,
+      riderPhone,
+      riderNote,
+      etaMinutes,
+      statusUpdatedAt: now,
     });
+    const statusLabels: Record<string, string> = {
+      pending: 'Order Placed',
+      preparing: 'Preparing / Packing',
+      out_for_delivery: 'Out for Delivery',
+      completed: 'Delivered / Completed',
+      cancelled: nextEscrowStatus === 'refunded' ? 'Cancelled & Escrow Refunded' : 'Cancelled',
+    };
+    void store.addUserNotification(existing.userId, {
+      title: `Order #${existing.id.slice(-6)}: ${statusLabels[nextStatus] || nextStatus}`,
+      message: `${existing.items.map((i) => `${i.quantity}x ${i.title}`).join(', ')}${riderName ? ` · Rider: ${riderName}` : ''}`,
+      category: 'order',
+      linkTab: 'marketplace',
+      linkOrderId: existing.id,
+    });
+    const visibleOrders =
+      user.role === 'admin'
+        ? updatedOrders
+        : updatedOrders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
     broadcastSync('marketplace');
-    return res.json({ ok: true, orders: updatedOrders });
+    broadcastSync('users');
+    return res.json({ ok: true, orders: visibleOrders });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update order status' });
+  }
+});
+
+app.post('/api/marketplace/orders/confirm-receipt', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+    if (!orderId) {
+      return res.status(400).json({ error: 'Order ID is required.' });
+    }
+    const outcome = await runWithLock(`escrow:${orderId}`, async () => {
+      const orders = await store.listMarketplaceOrders();
+      const target = orders.find((o) => o.id === orderId);
+      if (!target) {
+        return { error: 'Order not found.', status: 404 as const };
+      }
+      if (target.userId !== user.id && user.role !== 'admin') {
+        return { error: 'Only the Buyer can confirm delivery receipt.', status: 403 as const };
+      }
+      if (target.status === 'cancelled') {
+        return { error: 'Cancelled orders cannot be confirmed.', status: 400 as const };
+      }
+      if (target.escrowStatus !== 'held' || !target.sellerUserId) {
+        const updatedOrders = await store.saveMarketplaceOrder({
+          ...target,
+          status: 'completed',
+          buyerConfirmedAt: new Date().toISOString(),
+          etaMinutes: 0,
+          statusUpdatedAt: new Date().toISOString(),
+        });
+        return { ok: true as const, releasedAmount: 0, orders: updatedOrders, target };
+      }
+
+      const escrowGross = Number(target.escrowAmount ?? target.totalAmount);
+      const sellerPayout = Math.max(0, Math.round(escrowGross * 0.95 * 100) / 100);
+      const now = new Date().toISOString();
+
+      await runWithLock(`user:${target.sellerUserId}`, async () => {
+        const sellerDash = await store.getUserDashboard(target.sellerUserId!);
+        if (target.paymentMethod === 'choy_wallet') {
+          sellerDash.choyWalletBalance = Math.round((sellerDash.choyWalletBalance + sellerPayout) * 100) / 100;
+        } else {
+          sellerDash.walletBalance = Math.round((sellerDash.walletBalance + sellerPayout) * 100) / 100;
+        }
+        sellerDash.transactions = [
+          {
+            id: `tx_escp_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: target.paymentMethod,
+            kind: 'transfer_in' as const,
+            amount: sellerPayout,
+            note: `Escrow Released (95%): Order #${target.id.slice(-6)} confirmed by ${target.userName}`,
+            counterparty: target.userName,
+            createdAt: now,
+          },
+          ...(sellerDash.transactions || []),
+        ].slice(0, 60);
+        await store.saveUserDashboard(sellerDash);
+      });
+
+      const updatedOrders = await store.saveMarketplaceOrder({
+        ...target,
+        status: 'completed',
+        escrowStatus: 'released',
+        buyerConfirmedAt: now,
+        etaMinutes: 0,
+        statusUpdatedAt: now,
+      });
+
+      void store.addUserNotification(target.sellerUserId, {
+        title: 'Escrow Released!',
+        message: `${user.name} confirmed receipt of Order #${target.id.slice(-6)}. ${
+          target.paymentMethod === 'choy_wallet'
+            ? `${sellerPayout.toLocaleString()} CHOY`
+            : `₱${sellerPayout.toFixed(2)}`
+        } has been credited to your wallet.`,
+        category: 'order',
+        linkTab: 'marketplace',
+        linkOrderId: target.id,
+      });
+
+      return { ok: true as const, releasedAmount: sellerPayout, orders: updatedOrders, target };
+    });
+
+    if ('error' in outcome) {
+      return res.status(outcome.status ?? 400).json({ error: outcome.error });
+    }
+    const visibleOrders =
+      user.role === 'admin'
+        ? outcome.orders
+        : outcome.orders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
+    broadcastSync('marketplace');
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      releasedAmount: outcome.releasedAmount,
+      orders: visibleOrders,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to confirm receipt' });
   }
 });
 
@@ -9446,6 +10583,9 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
       imageUrl?: string;
     }> = [];
     const itemsToUpdate: Array<{ item: (typeof marketItems)[number]; qty: number }> = [];
+    const p2pSellers = new Set<string>();
+    let p2pSellerName = '';
+    let hasStoreAdminItems = false;
 
     for (const ci of cartItems) {
       const itemId = String(ci.itemId || ci.id || '');
@@ -9454,20 +10594,41 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
       if (!mItem) {
         return res.status(400).json({ error: 'Item not found or unavailable.' });
       }
+      if (mItem.isMemberListing && mItem.sellerUserId === user.id) {
+        return res.status(400).json({ error: `You cannot buy your own P2P listing (${mItem.title}).` });
+      }
+      if (mItem.isMemberListing && mItem.sellerUserId) {
+        p2pSellers.add(mItem.sellerUserId);
+        p2pSellerName = mItem.sellerName;
+      } else {
+        hasStoreAdminItems = true;
+      }
       if (mItem.stock < qty) {
         return res.status(400).json({ error: `Insufficient stock for ${mItem.title} (Available: ${mItem.stock}).` });
       }
-      subtotalCost += Math.round(mItem.price * qty * 100) / 100;
+      const effectiveUnitPrice = getEffectiveFlashPrice(
+        mItem.price,
+        mItem.flashDealPercent,
+        mItem.flashDealEndsAt
+      ).finalPrice;
+      subtotalCost += Math.round(effectiveUnitPrice * qty * 100) / 100;
       orderItems.push({
         itemId: mItem.id,
         title: mItem.title,
         category: mItem.category,
-        price: mItem.price,
+        price: effectiveUnitPrice,
         quantity: qty,
         imageUrl: mItem.imageUrl,
       });
       itemsToUpdate.push({ item: mItem, qty });
     }
+
+    if (p2pSellers.size > 1 || (p2pSellers.size === 1 && hasStoreAdminItems)) {
+      return res.status(400).json({
+        error: 'Please checkout P2P member listings one seller at a time so each order gets dedicated Buyer Escrow Protection.',
+      });
+    }
+    const escrowSellerId = p2pSellers.size === 1 ? Array.from(p2pSellers)[0] : undefined;
 
     const deliveryDistanceKm = Math.max(1, Number(req.body?.deliveryDistanceKm) || 2);
     const deliveryFee = calcMarketplaceDeliveryFee(deliveryDistanceKm);
@@ -9497,6 +10658,7 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
       appliedPromoCode = promo.code;
     }
     const totalCost = Math.max(0, Math.round((subtotalCost - promoDiscount + deliveryFee) * 100) / 100);
+    const rate = programsCfg.choyWallet?.conversionRate || 10;
 
     const makeTxId = () => `tx_order_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const prependTx = (list: WalletTxItem[], item: WalletTxItem): WalletTxItem[] => [item, ...list].slice(0, 60);
@@ -9511,11 +10673,10 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
         walletType: 'wallet',
         kind: 'topup',
         amount: -totalCost,
-        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} Delivery Fee${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-₱${promoDiscount.toFixed(2)})` : ''}`,
+        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} Delivery Fee${escrowSellerId ? ' · Escrow Protected' : ''}${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-₱${promoDiscount.toFixed(2)})` : ''}`,
         createdAt: now,
       });
     } else {
-      const rate = programsCfg.choyWallet?.conversionRate || 10;
       const totalChoyCost = Math.round(totalCost * rate * 100) / 100;
       if (dash.choyWalletBalance < totalChoyCost) {
         return res.status(400).json({
@@ -9528,12 +10689,11 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
         walletType: 'choy_wallet',
         kind: 'reward',
         amount: -totalChoyCost,
-        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} delivery (${totalChoyCost.toLocaleString()} CHOY @ ₱1=${rate})${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-₱${promoDiscount.toFixed(2)})` : ''}`,
+        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} delivery (${totalChoyCost.toLocaleString()} CHOY @ ₱1=${rate})${escrowSellerId ? ' · Escrow Protected' : ''}${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-₱${promoDiscount.toFixed(2)})` : ''}`,
         createdAt: now,
       });
     }
 
-    // Deduct stock only after balance check succeeds
     let latestItems = marketItems;
     for (const entry of itemsToUpdate) {
       entry.item.stock = Math.max(0, entry.item.stock - entry.qty);
@@ -9542,6 +10702,12 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
 
     const savedDash = await store.saveUserDashboard(dash);
     const orderId = `ord_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const escrowAmount =
+      escrowSellerId
+        ? paymentMethod === 'choy_wallet'
+          ? Math.round(totalCost * rate * 100) / 100
+          : totalCost
+        : undefined;
 
     const newOrder = {
       id: orderId,
@@ -9557,12 +10723,32 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
       totalAmount: totalCost,
       paymentMethod: paymentMethod as 'wallet' | 'choy_wallet',
       status: 'pending' as const,
+      sellerUserId: escrowSellerId,
+      sellerName: escrowSellerId ? p2pSellerName : undefined,
+      escrowStatus: (escrowSellerId ? 'held' : 'none') as 'held' | 'none',
+      escrowAmount,
+      trackingCode: `TRK-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      etaMinutes: 28,
+      statusUpdatedAt: now,
       createdAt: now,
     };
 
     const allOrders = await store.saveMarketplaceOrder(newOrder);
-    const visibleOrders = user.role === 'admin' ? allOrders : allOrders.filter((o) => o.userId === user.id);
+    if (escrowSellerId) {
+      void store.addUserNotification(escrowSellerId, {
+        title: 'New P2P Order (Escrow Held)',
+        message: `${user.name} ordered ${orderItems.map((i) => `${i.quantity}x ${i.title}`).join(', ')}. Ship it and mark "Out for Delivery" so Buyer can release your escrow payout.`,
+        category: 'order',
+        linkTab: 'marketplace',
+        linkOrderId: orderId,
+      });
+    }
+    const visibleOrders =
+      user.role === 'admin'
+        ? allOrders
+        : allOrders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
     broadcastSync('marketplace');
+    broadcastSync('users');
 
     return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: sanitizeUserDashboardForClient(savedDash) });
   } catch (err: unknown) {
@@ -9576,13 +10762,19 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
     const now = new Date().toISOString();
     const action = typeof req.body?.action === 'string' ? req.body.action.trim() : 'save';
 
-    if (action === 'delete') {
-      if (user.role !== 'admin') {
-        return res.status(403).json({ error: 'Only admins can delete marketplace items.' });
-      }
+    if (action === 'delete' || action === 'member_delete') {
       const itemId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
       if (!itemId) {
         return res.status(400).json({ error: 'Invalid item ID.' });
+      }
+      const existingItems = await store.listMarketplaceItems();
+      const target = existingItems.find((i) => i.id === itemId);
+      if (!target) {
+        return res.status(404).json({ error: 'Listing not found.' });
+      }
+      const canDelete = user.role === 'admin' || (target.isMemberListing && target.sellerUserId === user.id);
+      if (!canDelete) {
+        return res.status(403).json({ error: 'You can only delete your own member listings.' });
       }
       const items = await store.deleteMarketplaceItem(itemId);
       broadcastSync('marketplace');
@@ -9616,13 +10808,21 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
       if (!targetItem) {
         return res.status(404).json({ error: 'Marketplace item not found.' });
       }
+      if (targetItem.isMemberListing && targetItem.sellerUserId === user.id) {
+        return res.status(400).json({ error: 'You cannot purchase your own P2P listing.' });
+      }
       if (targetItem.stock < quantity) {
         return res.status(400).json({ error: `Insufficient stock (Available: ${targetItem.stock}).` });
       }
 
       const deliveryDistanceKm = Math.max(1, Number(req.body?.deliveryDistanceKm) || 2);
       const deliveryFee = calcMarketplaceDeliveryFee(deliveryDistanceKm);
-      const itemSubtotal = Math.round(targetItem.price * quantity * 100) / 100;
+      const effectiveUnitPrice = getEffectiveFlashPrice(
+        targetItem.price,
+        targetItem.flashDealPercent,
+        targetItem.flashDealEndsAt
+      ).finalPrice;
+      const itemSubtotal = Math.round(effectiveUnitPrice * quantity * 100) / 100;
       let promoDiscount = 0;
       const programsCfg = await store.getChoyProgramsConfig();
       const rawPromo = typeof req.body?.promoCode === 'string' ? req.body.promoCode.trim().toUpperCase() : '';
@@ -9647,6 +10847,8 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
         promoDiscount = Math.min(itemSubtotal, Math.max(0, Math.round(rawDisc * 100) / 100));
       }
       const totalCost = Math.max(0, Math.round((itemSubtotal - promoDiscount + deliveryFee) * 100) / 100);
+      const rate = programsCfg.choyWallet?.conversionRate || 10;
+      const isEscrowed = Boolean(targetItem.isMemberListing && targetItem.sellerUserId);
 
       const makeTxId = () => `tx_buy_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const prependTx = (list: WalletTxItem[], item: WalletTxItem): WalletTxItem[] => [item, ...list].slice(0, 60);
@@ -9661,11 +10863,10 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
           walletType: 'wallet',
           kind: 'topup',
           amount: -totalCost,
-          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} Delivery Fee`,
+          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} Delivery Fee${isEscrowed ? ' · Escrow Protected' : ''}`,
           createdAt: now,
         });
       } else {
-        const rate = programsCfg.choyWallet?.conversionRate || 10;
         const totalChoyCost = Math.round(totalCost * rate * 100) / 100;
         if (dash.choyWalletBalance < totalChoyCost) {
           return res.status(400).json({
@@ -9678,7 +10879,7 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
           walletType: 'choy_wallet',
           kind: 'reward',
           amount: -totalChoyCost,
-          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} delivery (${totalChoyCost.toLocaleString()} CHOY @ ₱1=${rate})`,
+          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} delivery (${totalChoyCost.toLocaleString()} CHOY @ ₱1=${rate})${isEscrowed ? ' · Escrow Protected' : ''}`,
           createdAt: now,
         });
       }
@@ -9687,6 +10888,12 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
       const latestItems = await store.saveMarketplaceItem(targetItem);
 
       const orderId = `ord_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const escrowAmount = isEscrowed
+        ? paymentMethod === 'choy_wallet'
+          ? Math.round(totalCost * rate * 100) / 100
+          : totalCost
+        : undefined;
+
       const newOrder = {
         id: orderId,
         userId: user.id,
@@ -9701,44 +10908,95 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
           itemId: targetItem.id,
           title: targetItem.title,
           category: targetItem.category,
-          price: targetItem.price,
+          price: effectiveUnitPrice,
           quantity,
           imageUrl: targetItem.imageUrl,
         }],
         totalAmount: totalCost,
         paymentMethod: paymentMethod as 'wallet' | 'choy_wallet',
         status: 'pending' as const,
+        sellerUserId: isEscrowed ? targetItem.sellerUserId : undefined,
+        sellerName: isEscrowed ? targetItem.sellerName : undefined,
+        escrowStatus: (isEscrowed ? 'held' : 'none') as 'held' | 'none',
+        escrowAmount,
+        trackingCode: `TRK-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        etaMinutes: 28,
+        statusUpdatedAt: now,
         createdAt: now,
       };
       const allOrders = await store.saveMarketplaceOrder(newOrder);
-      const visibleOrders = user.role === 'admin' ? allOrders : allOrders.filter((o) => o.userId === user.id);
+      if (isEscrowed && targetItem.sellerUserId) {
+        void store.addUserNotification(targetItem.sellerUserId, {
+          title: 'New P2P Order (Escrow Held)',
+          message: `${user.name} ordered ${quantity}x ${targetItem.title}. Update order status & delivery when shipped so Buyer can confirm receipt.`,
+          category: 'order',
+          linkTab: 'marketplace',
+          linkOrderId: orderId,
+        });
+      }
+      const visibleOrders =
+        user.role === 'admin'
+          ? allOrders
+          : allOrders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
 
       const savedDash = await store.saveUserDashboard(dash);
       broadcastSync('marketplace');
+      broadcastSync('users');
       return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: sanitizeUserDashboardForClient(savedDash) });
     }
 
-    if (user.role !== 'admin') {
-      return res.status(403).json({ error: 'Only admins can add or edit marketplace items (Admin Setup).' });
+    const isMemberSave = action === 'member_save';
+    if (!isMemberSave && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Only admins or KYC-verified P2P sellers can post marketplace items.' });
+    }
+    if (isMemberSave && user.role !== 'admin') {
+      const dash = await store.getUserDashboard(user.id);
+      if (dash.kycStatus !== 'approved') {
+        return res.status(403).json({
+          error: 'Complete Profile Verification (KYC) in your Profile tab before posting a P2P Seller listing.',
+        });
+      }
     }
 
     const rawId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
     const category = ['food', 'groceries', 'medicines', 'appliances'].includes(req.body?.category) ? req.body.category : 'food';
     const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
     const description = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 500) : '';
-    const price = Math.max(0, Number(req.body?.price) || 0);
+    const price = Math.max(1, Math.min(250000, Number(req.body?.price) || 0));
     const rawImageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
     const imageUrl = sanitizeMediaUrl(rawImageUrl) || (rawImageUrl.startsWith('https://') ? rawImageUrl.slice(0, 1000) : undefined);
-    const stock = Math.max(0, Math.floor(Number(req.body?.stock) || 0));
-    const sellerName = typeof req.body?.sellerName === 'string' ? req.body.sellerName.trim().slice(0, 80) : 'Choy Store';
+    const stock = Math.max(0, Math.min(9999, Math.floor(Number(req.body?.stock) || 0)));
+    const sellerName = isMemberSave
+      ? user.name
+      : typeof req.body?.sellerName === 'string' && req.body.sellerName.trim()
+      ? req.body.sellerName.trim().slice(0, 80)
+      : 'Choy Store';
 
     if (!title) {
       return res.status(400).json({ error: 'Item title is required.' });
     }
 
-    const itemId = rawId || `item_${category}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const itemId =
+      rawId ||
+      `item_${isMemberSave ? 'p2p' : category}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const existingItems = await store.listMarketplaceItems();
     const existing = existingItems.find((i) => i.id === itemId);
+    if (existing && isMemberSave && user.role !== 'admin' && existing.sellerUserId !== user.id) {
+      return res.status(403).json({ error: 'You can only edit your own P2P listing.' });
+    }
+
+    const rawFlashPct =
+      !isMemberSave && req.body?.flashDealPercent !== undefined ? Number(req.body.flashDealPercent) : existing?.flashDealPercent;
+    const flashDealPercent =
+      rawFlashPct !== undefined && Number.isFinite(rawFlashPct) && rawFlashPct > 0
+        ? Math.min(85, Math.max(5, Math.round(rawFlashPct)))
+        : undefined;
+    const flashDealHours = Math.max(1, Math.min(168, Number(req.body?.flashDealHours) || 12));
+    const flashDealEndsAt = flashDealPercent
+      ? typeof req.body?.flashDealEndsAt === 'string' && req.body.flashDealEndsAt
+        ? req.body.flashDealEndsAt
+        : new Date(Date.now() + flashDealHours * 3600 * 1000).toISOString()
+      : undefined;
 
     const updatedItem = {
       id: itemId,
@@ -9749,6 +11007,10 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
       imageUrl: imageUrl || existing?.imageUrl || undefined,
       stock,
       sellerName,
+      sellerUserId: isMemberSave ? user.id : existing?.sellerUserId,
+      isMemberListing: isMemberSave ? user.role !== 'admin' || Boolean(existing?.isMemberListing) : Boolean(existing?.isMemberListing),
+      flashDealPercent,
+      flashDealEndsAt,
       createdBy: existing?.createdBy || user.name,
       createdAt: existing?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -9759,6 +11021,50 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
     return res.json({ ok: true, items: updatedList });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save marketplace item' });
+  }
+});
+
+app.post('/api/choy/flash-deals/toggle', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const target: 'marketplace' | 'store' = req.body?.target === 'store' ? 'store' : 'marketplace';
+    const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId.trim() : '';
+    const pctRaw = Number(req.body?.flashDealPercent ?? 0);
+    const hoursRaw = Math.max(1, Math.min(168, Number(req.body?.durationHours ?? 12)));
+    const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? Math.min(85, Math.max(5, Math.round(pctRaw))) : 0;
+    const endsAt = pct > 0 ? new Date(Date.now() + hoursRaw * 3600 * 1000).toISOString() : undefined;
+
+    if (!itemId) {
+      return res.status(400).json({ error: 'Item ID is required.' });
+    }
+
+    if (target === 'marketplace') {
+      const items = await store.listMarketplaceItems();
+      const found = items.find((i) => i.id === itemId);
+      if (!found) return res.status(404).json({ error: 'Marketplace item not found.' });
+      const updated = await store.saveMarketplaceItem({
+        ...found,
+        flashDealPercent: pct > 0 ? pct : undefined,
+        flashDealEndsAt: endsAt,
+      });
+      broadcastSync('marketplace');
+      return res.json({ ok: true, target, items: updated });
+    }
+
+    const items = await store.listChoyStoreItems();
+    const idx = items.findIndex((i) => i.id === itemId);
+    if (idx === -1) return res.status(404).json({ error: 'Store item not found.' });
+    const nextList = [...items];
+    nextList[idx] = {
+      ...nextList[idx],
+      flashDealPercent: pct > 0 ? pct : undefined,
+      flashDealEndsAt: endsAt,
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await store.saveChoyStoreItems(nextList);
+    broadcastSync('store');
+    return res.json({ ok: true, target, items: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to toggle Flash Deal.' });
   }
 });
 
@@ -12065,7 +13371,13 @@ app.post('/api/choy/store/redeem', requireAuth, async (req: AuthedRequest, res: 
       });
     }
 
-    const unitCoinCost = Math.max(1, Math.round(Number(item.coinCost) || 0));
+    const baseUnitCoins = Math.max(1, Math.round(Number(item.coinCost) || 0));
+    const unitCoinCost = getEffectiveFlashPrice(
+      baseUnitCoins,
+      item.flashDealPercent,
+      item.flashDealEndsAt,
+      true
+    ).finalPrice;
     const totalCoins = Math.round(unitCoinCost * quantity);
     const currentCoins = Number(dash.choyWalletBalance || 0);
     if (currentCoins < totalCoins) {
@@ -12149,6 +13461,8 @@ app.post('/api/choy/store/redeem', requireAuth, async (req: AuthedRequest, res: 
             ? `Credited ₱${creditedPhpTotal?.toFixed(2)} instantly to Choy Wallet.`
             : `Activated ${30 * quantity}-day Choy Pro VIP Pass instantly.`
           : undefined,
+      etaMinutes: orderStatus === 'fulfilled' ? 0 : 25,
+      statusUpdatedAt: now,
       reviewedBy: orderStatus === 'fulfilled' ? 'Instant Fulfillment' : undefined,
       reviewedAt: orderStatus === 'fulfilled' ? now : undefined,
       createdAt: now,
@@ -12416,10 +13730,37 @@ app.patch('/api/choy/admin/store/orders/:id', requireAuth, requireAdmin, async (
       broadcastSync('users');
     }
 
+    const riderName =
+      typeof req.body?.riderName === 'string' && req.body.riderName.trim()
+        ? req.body.riderName.trim().slice(0, 80)
+        : existing.riderName || (nextStatus === 'processing' && existing.fulfillmentKind === 'manual' ? 'Kuya Marco (Choy Rider)' : undefined);
+    const riderPhone =
+      typeof req.body?.riderPhone === 'string' && req.body.riderPhone.trim()
+        ? req.body.riderPhone.trim().slice(0, 32)
+        : existing.riderPhone;
+    const riderNote =
+      typeof req.body?.riderNote === 'string' && req.body.riderNote.trim()
+        ? req.body.riderNote.trim().slice(0, 180)
+        : existing.riderNote;
+    const rawEta = req.body?.etaMinutes !== undefined ? Number(req.body.etaMinutes) : undefined;
+    const etaMinutes =
+      rawEta !== undefined && Number.isFinite(rawEta)
+        ? Math.max(0, Math.min(240, Math.round(rawEta)))
+        : nextStatus === 'fulfilled' || nextStatus === 'cancelled'
+        ? 0
+        : nextStatus === 'processing'
+        ? existing.etaMinutes ?? 12
+        : existing.etaMinutes ?? 25;
+
     const updatedOrder: StoredChoyStoreOrder = {
       ...existing,
       status: nextStatus,
       adminNote: adminNote !== undefined ? adminNote : existing.adminNote,
+      riderName,
+      riderPhone,
+      riderNote,
+      etaMinutes,
+      statusUpdatedAt: now,
       reviewedBy: adminUser.name,
       reviewedAt: now,
       updatedAt: now,

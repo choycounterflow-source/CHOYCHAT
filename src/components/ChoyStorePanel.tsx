@@ -21,10 +21,13 @@ import {
   UserCheck,
   X,
   XCircle,
+  Zap,
 } from 'lucide-react';
 import type { UserDashboardData } from './UserDashboardPanels';
 import type { ChoyProgramsConfig } from './AdminChoySetupPanel';
 import { DEFAULT_FEATURE_TOGGLES } from './AdminChoySetupPanel';
+import { FlashDealsAndVouchersBar, getFlashDiscountedAmount } from './FlashDealsAndVouchersBar';
+import { LiveOrderTrackerCard } from './LiveOrderTrackerCard';
 
 import imgGcashVoucher from '../assets/images/choy_store_gcash_voucher_1796082682829.jpg';
 import imgMobileLoad from '../assets/images/choy_store_mobile_load_1796082683482.jpg';
@@ -55,6 +58,8 @@ export interface ChoyStoreItem {
   imageKey?: ChoyStoreImageKey;
   imageUrl?: string;
   featured?: boolean;
+  flashDealPercent?: number;
+  flashDealEndsAt?: string;
   active: boolean;
   redeemedCount: number;
   createdAt: string;
@@ -78,6 +83,11 @@ export interface ChoyStoreOrder {
   recipientNote?: string;
   status: 'pending' | 'processing' | 'fulfilled' | 'cancelled';
   adminNote?: string;
+  riderName?: string;
+  riderPhone?: string;
+  riderNote?: string;
+  etaMinutes?: number;
+  statusUpdatedAt?: string;
   reviewedBy?: string;
   reviewedAt?: string;
   createdAt: string;
@@ -102,6 +112,7 @@ interface ChoyStorePanelProps {
   onOpenAgentDesk?: () => void;
   onOpenPaymentTerminal?: () => void;
   onOpenWallet?: () => void;
+  onOpenSupportChat?: (orderRef: string) => void;
   syncTick?: number;
 }
 
@@ -194,6 +205,7 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
   onOpenAgentDesk,
   onOpenPaymentTerminal,
   onOpenWallet,
+  onOpenSupportChat,
   syncTick = 0,
 }) => {
   const isAdmin = currentUser.role === 'admin';
@@ -304,6 +316,7 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [adminOrderNotes, setAdminOrderNotes] = useState<Record<string, string>>({});
+  const [adminOrderRiders, setAdminOrderRiders] = useState<Record<string, { riderName?: string; etaMinutes?: string }>>({});
   const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | ChoyStoreOrder['status']>('all');
 
   useEffect(() => {
@@ -418,10 +431,11 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
       if (data.order) {
         setConfirmedOrder(data.order as ChoyStoreOrder);
       }
+      const paidCoins = data.order?.totalCoins ?? selectedTotalCost;
       setNotice({
         type: 'success',
-        text: `Redeemed ${selectedItem.title}${redeemQty > 1 ? ` ×${redeemQty}` : ''} for ${(
-          selectedItem.coinCost * redeemQty
+        text: `Redeemed ${selectedItem.title}${redeemQty > 1 ? ` ×${redeemQty}` : ''} for ${Number(
+          paidCoins
         ).toLocaleString()} CHOY.`,
       });
     } catch (err) {
@@ -580,9 +594,42 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
     }
   };
 
+  const handleToggleFlashDeal = async (item: ChoyStoreItem) => {
+    setBusyItemId(item.id);
+    setNotice(null);
+    const activeFlash = getFlashDiscountedAmount(item.coinCost, item.flashDealPercent, item.flashDealEndsAt, true);
+    const nextPct = activeFlash.isFlashActive ? 0 : 20;
+    try {
+      const res = await fetch('/api/choy/flash-deals/toggle', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHeaders(),
+        body: JSON.stringify({
+          target: 'store',
+          itemId: item.id,
+          flashDealPercent: nextPct,
+          durationHours: 12,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Failed to toggle Flash Deal.');
+      if (Array.isArray(data.items)) setItems(data.items);
+      setNotice({
+        type: 'success',
+        text: nextPct > 0 ? `Flash Deal (-20% for 12h) activated on ${item.title}!` : `Flash Deal ended on ${item.title}.`,
+      });
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Failed to toggle Flash Deal.' });
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
   const handleUpdateOrderStatus = async (orderId: string, status: ChoyStoreOrder['status']) => {
     setBusyOrderId(orderId);
     setNotice(null);
+    const riderMeta = adminOrderRiders[orderId];
+    const parsedEta = riderMeta?.etaMinutes !== undefined && riderMeta.etaMinutes !== '' ? Number(riderMeta.etaMinutes) : undefined;
     try {
       const res = await fetch(`/api/choy/admin/store/orders/${encodeURIComponent(orderId)}`, {
         method: 'PATCH',
@@ -591,6 +638,8 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
         body: JSON.stringify({
           status,
           adminNote: adminOrderNotes[orderId] ?? undefined,
+          riderName: riderMeta?.riderName?.trim() || undefined,
+          etaMinutes: Number.isFinite(parsedEta) ? parsedEta : undefined,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -622,17 +671,21 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
     }
   };
 
+  const selectedFlashInfo = selectedItem
+    ? getFlashDiscountedAmount(selectedItem.coinCost, selectedItem.flashDealPercent, selectedItem.flashDealEndsAt, true)
+    : null;
+  const selectedUnitCoinCost = selectedFlashInfo ? selectedFlashInfo.finalAmount : 0;
   const maxRedeemQty = selectedItem
     ? Math.max(
         1,
         Math.min(
           10,
           selectedItem.stock,
-          selectedItem.coinCost > 0 ? Math.floor(coinsBalance / selectedItem.coinCost) || 1 : 1
+          selectedUnitCoinCost > 0 ? Math.floor(coinsBalance / selectedUnitCoinCost) || 1 : 1
         )
       )
     : 1;
-  const selectedTotalCost = selectedItem ? selectedItem.coinCost * redeemQty : 0;
+  const selectedTotalCost = selectedItem ? selectedUnitCoinCost * redeemQty : 0;
   const hasEnoughCoinsForSelected = coinsBalance >= selectedTotalCost;
 
   const inputClass =
@@ -999,6 +1052,24 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
       {/* ==================== STOREFRONT VIEW ==================== */}
       {activeMode === 'store' && (
         <section className="space-y-6">
+          <FlashDealsAndVouchersBar
+            unitMode="choy"
+            flashItems={items
+              .filter((it) => it.active)
+              .map((it) => ({
+                id: it.id,
+                title: it.title,
+                basePrice: it.coinCost,
+                flashDealPercent: it.flashDealPercent,
+                flashDealEndsAt: it.flashDealEndsAt,
+                stock: it.stock,
+              }))}
+            onSelectFlashItem={(id) => {
+              const found = items.find((x) => x.id === id);
+              if (found) openRedeemModal(found);
+            }}
+          />
+
           {/* Search + Category Filter Bar */}
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
             <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#0F1A34] overflow-x-auto">
@@ -1056,9 +1127,11 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {filteredItems.map((item) => {
                 const imgSrc = !failedImages[item.id] ? resolveItemImageSrc(item) : null;
-                const canAfford = coinsBalance >= item.coinCost;
+                const flash = getFlashDiscountedAmount(item.coinCost, item.flashDealPercent, item.flashDealEndsAt, true);
+                const effectiveCoinCost = flash.finalAmount;
+                const canAfford = coinsBalance >= effectiveCoinCost;
                 const isOutOfStock = item.stock <= 0;
-                const shortfall = Math.max(0, item.coinCost - coinsBalance);
+                const shortfall = Math.max(0, effectiveCoinCost - coinsBalance);
                 return (
                   <article
                     key={item.id}
@@ -1079,6 +1152,12 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
                           <Gift className="w-9 h-9 text-amber-500" />
                           <span className="text-xs font-semibold">{item.title}</span>
                         </div>
+                      )}
+                      {flash.isFlashActive && (
+                        <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-black shadow inline-flex items-center gap-1">
+                          <Zap className="w-3 h-3" />
+                          -{flash.discountPercent}% FLASH
+                        </span>
                       )}
                     </div>
 
@@ -1101,11 +1180,18 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
                       {/* Price & Stock Baseline */}
                       <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800/80 flex items-end justify-between gap-3">
                         <div>
-                          <div className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                            {item.coinCost.toLocaleString()}{' '}
-                            <span className="text-xs font-sans font-semibold text-amber-600 dark:text-amber-400">
-                              CHOY
+                          <div className="flex items-baseline gap-1.5 flex-wrap">
+                            <span className="text-base font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                              {effectiveCoinCost.toLocaleString()}{' '}
+                              <span className="text-xs font-sans font-semibold text-amber-600 dark:text-amber-400">
+                                CHOY
+                              </span>
                             </span>
+                            {flash.isFlashActive && (
+                              <span className="text-xs font-mono line-through text-slate-400 tabular-nums">
+                                {item.coinCost.toLocaleString()}
+                              </span>
+                            )}
                           </div>
                           <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
                             {isOutOfStock ? 'Out of stock' : `${item.stock.toLocaleString()} in stock`}
@@ -1172,56 +1258,74 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
                 const statusInfo = formatStatusDisplay(order.status);
                 const StatusIcon = statusInfo.Icon;
                 return (
-                  <div key={order.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-                        <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
-                          {order.redemptionCode}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => void copyRedemptionCode(order.redemptionCode, order.id)}
-                          className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
-                          title="Copy redemption code"
-                        >
-                          {copiedCodeId === order.id ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-500" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
-                          <span>{copiedCodeId === order.id ? 'Copied' : 'Copy'}</span>
-                        </button>
-                        <span aria-hidden="true">·</span>
-                        <span>{new Date(order.createdAt).toLocaleString()}</span>
+                  <div key={order.id} className="p-5 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                            {order.redemptionCode}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void copyRedemptionCode(order.redemptionCode, order.id)}
+                            className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 dark:hover:text-white transition-colors"
+                            title="Copy redemption code"
+                          >
+                            {copiedCodeId === order.id ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            <span>{copiedCodeId === order.id ? 'Copied' : 'Copy'}</span>
+                          </button>
+                          <span aria-hidden="true">·</span>
+                          <span>{new Date(order.createdAt).toLocaleString()}</span>
+                        </div>
+
+                        <div className="text-sm font-bold text-slate-900 dark:text-white">
+                          {order.itemTitle}
+                          {order.quantity > 1 ? ` × ${order.quantity}` : ''}
+                        </div>
+
+                        {order.recipientNote && (
+                          <div className="text-xs text-slate-600 dark:text-slate-300">
+                            Details: {order.recipientNote}
+                          </div>
+                        )}
+
+                        {order.adminNote && (
+                          <div className="text-xs text-emerald-700 dark:text-emerald-300">
+                            Note: {order.adminNote}
+                          </div>
+                        )}
                       </div>
 
-                      <div className="text-sm font-bold text-slate-900 dark:text-white">
-                        {order.itemTitle}
-                        {order.quantity > 1 ? ` × ${order.quantity}` : ''}
+                      <div className="sm:text-right shrink-0 space-y-1">
+                        <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-white">
+                          −{order.totalCoins.toLocaleString()} CHOY
+                        </div>
+                        <div className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusInfo.textClass}`}>
+                          <StatusIcon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{statusInfo.label}</span>
+                        </div>
                       </div>
-
-                      {order.recipientNote && (
-                        <div className="text-xs text-slate-600 dark:text-slate-300">
-                          Details: {order.recipientNote}
-                        </div>
-                      )}
-
-                      {order.adminNote && (
-                        <div className="text-xs text-emerald-700 dark:text-emerald-300">
-                          Note: {order.adminNote}
-                        </div>
-                      )}
                     </div>
 
-                    <div className="sm:text-right shrink-0 space-y-1">
-                      <div className="text-sm font-bold font-mono tabular-nums text-slate-900 dark:text-white">
-                        −{order.totalCoins.toLocaleString()} CHOY
-                      </div>
-                      <div className={`inline-flex items-center gap-1.5 text-xs font-semibold ${statusInfo.textClass}`}>
-                        <StatusIcon className="w-3.5 h-3.5 shrink-0" />
-                        <span>{statusInfo.label}</span>
-                      </div>
-                    </div>
+                    {order.fulfillmentKind === 'manual' && (
+                      <LiveOrderTrackerCard
+                        orderId={order.id}
+                        orderLabel={`${order.itemTitle}${order.quantity > 1 ? ` × ${order.quantity}` : ''}`}
+                        mode="store"
+                        status={order.status}
+                        destinationText={order.recipientNote || 'Delivery / Claim'}
+                        riderName={order.riderName}
+                        riderPhone={order.riderPhone}
+                        riderNote={order.riderNote}
+                        etaMinutes={order.etaMinutes}
+                        statusUpdatedAt={order.statusUpdatedAt}
+                        onChatRiderSupport={onOpenSupportChat}
+                      />
+                    )}
                   </div>
                 );
               })}
@@ -1430,6 +1534,29 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {(() => {
+                      const activeFlash = getFlashDiscountedAmount(
+                        item.coinCost,
+                        item.flashDealPercent,
+                        item.flashDealEndsAt,
+                        true
+                      );
+                      return (
+                        <button
+                          type="button"
+                          disabled={busyItemId === item.id}
+                          onClick={() => void handleToggleFlashDeal(item)}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition ${
+                            activeFlash.isFlashActive
+                              ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                              : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 border border-amber-400/40'
+                          }`}
+                        >
+                          <Zap className="w-3 h-3" />
+                          <span>{activeFlash.isFlashActive ? `Stop -${activeFlash.discountPercent}%` : '20% Flash (12h)'}</span>
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       disabled={busyItemId === item.id}
@@ -1553,7 +1680,38 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
                       </div>
 
                       {order.status !== 'cancelled' && (
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+                        <div className="space-y-2 pt-1">
+                          {order.fulfillmentKind === 'manual' && order.status !== 'fulfilled' && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <input
+                                type="text"
+                                value={adminOrderRiders[order.id]?.riderName ?? order.riderName ?? ''}
+                                onChange={(e) =>
+                                  setAdminOrderRiders((prev) => ({
+                                    ...prev,
+                                    [order.id]: { ...prev[order.id], riderName: e.target.value },
+                                  }))
+                                }
+                                placeholder="Assign Rider (e.g. Kuya Marco)"
+                                className="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#111C38] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100"
+                              />
+                              <input
+                                type="number"
+                                min="1"
+                                max="240"
+                                value={adminOrderRiders[order.id]?.etaMinutes ?? (order.etaMinutes !== undefined ? String(order.etaMinutes) : '')}
+                                onChange={(e) =>
+                                  setAdminOrderRiders((prev) => ({
+                                    ...prev,
+                                    [order.id]: { ...prev[order.id], etaMinutes: e.target.value },
+                                  }))
+                                }
+                                placeholder="ETA minutes (e.g. 15)"
+                                className="px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-[#111C38] border border-slate-200 dark:border-slate-700 text-xs text-slate-900 dark:text-slate-100"
+                              />
+                            </div>
+                          )}
+                          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                           <input
                             type="text"
                             value={adminOrderNotes[order.id] ?? order.adminNote ?? ''}
@@ -1593,6 +1751,7 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
                               Cancel &amp; Refund
                             </button>
                           </div>
+                        </div>
                         </div>
                       )}
                     </div>
@@ -1743,10 +1902,21 @@ export const ChoyStorePanel: React.FC<ChoyStorePanelProps> = ({
                   </div>
 
                   <div className="pt-2.5 border-t border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
+                    {selectedFlashInfo?.isFlashActive && (
+                      <div className="flex items-center justify-between text-rose-600 dark:text-rose-400 font-bold">
+                        <span>Flash Deal Applied</span>
+                        <span>-{selectedFlashInfo.discountPercent}% OFF</span>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between">
                       <span className="text-slate-500 dark:text-slate-400">Total Cost</span>
                       <span className="font-mono font-bold tabular-nums text-sm text-amber-600 dark:text-amber-400">
                         {selectedTotalCost.toLocaleString()} CHOY
+                        {selectedFlashInfo?.isFlashActive && (
+                          <span className="ml-1.5 text-[11px] line-through text-slate-400">
+                            {(selectedItem.coinCost * redeemQty).toLocaleString()}
+                          </span>
+                        )}
                       </span>
                     </div>
                     <div className="flex items-center justify-between">

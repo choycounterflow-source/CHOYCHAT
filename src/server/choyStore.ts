@@ -99,6 +99,13 @@ export interface StoredPostComment {
   createdAt: string;
 }
 
+export interface StoryReactionItem {
+  userId: string;
+  userName: string;
+  emoji: string;
+  createdAt: string;
+}
+
 export interface StoredPost {
   id: string;
   authorId: string;
@@ -110,13 +117,60 @@ export interface StoredPost {
   mediaType: 'text' | 'image' | 'video';
   musicUrl?: string;
   musicTitle?: string;
-  category: 'feed' | 'myday' | 'video';
+  category: 'feed' | 'myday' | 'video' | 'reel';
   newsfeed: NewsfeedChannel;
   likes: string[];
   comments: StoredPostComment[];
+  storyReactions?: StoryReactionItem[];
   shares: number;
   views: number;
   viewedBy: string[];
+  createdAt: string;
+}
+
+export interface StoredChatAngpaoClaim {
+  userId: string;
+  userName: string;
+  amount: number;
+  claimedAt: string;
+}
+
+export interface StoredChatAngpao {
+  id: string;
+  roomId: string;
+  creatorId: string;
+  creatorName: string;
+  currency: 'wallet' | 'choy_wallet';
+  totalAmount: number;
+  remainingAmount: number;
+  maxClaims: number;
+  splitMode: 'lucky' | 'equal';
+  note: string;
+  claims: StoredChatAngpaoClaim[];
+  status: 'active' | 'claimed_out';
+  createdAt: string;
+}
+
+export interface StoredChatSplitBillPayment {
+  userId: string;
+  userName: string;
+  amount: number;
+  paidAt: string;
+}
+
+export interface StoredChatSplitBill {
+  id: string;
+  roomId: string;
+  creatorId: string;
+  creatorName: string;
+  title: string;
+  note?: string;
+  currency: 'wallet' | 'choy_wallet';
+  totalAmount: number;
+  perPersonAmount: number;
+  participantCount: number;
+  payments: StoredChatSplitBillPayment[];
+  status: 'open' | 'settled';
   createdAt: string;
 }
 
@@ -124,6 +178,35 @@ export interface MessageReadReceipt {
   userId: string;
   userName: string;
   seenAt: string;
+}
+
+export interface MessageReplyRef {
+  id: string;
+  senderName: string;
+  text: string;
+  mediaType?: 'text' | 'image' | 'video' | 'audio' | 'file';
+}
+
+export interface StoredPinnedRoomMessage {
+  roomId: string;
+  messageId: string;
+  senderName: string;
+  text: string;
+  pinnedBy: string;
+  pinnedAt: string;
+}
+
+export interface StoredUserNotification {
+  id: string;
+  userId: string;
+  title: string;
+  message: string;
+  category: 'message' | 'announcement' | 'loan' | 'order' | 'wallet' | 'system';
+  linkTab?: string;
+  linkRoomId?: string;
+  linkOrderId?: string;
+  isRead: boolean;
+  createdAt: string;
 }
 
 export interface StoredMessage {
@@ -135,6 +218,7 @@ export interface StoredMessage {
   mediaUrl?: string;
   mediaType: 'text' | 'image' | 'video' | 'audio' | 'file';
   transcript?: string;
+  replyTo?: MessageReplyRef;
   reactions: string[];
   seenBy?: MessageReadReceipt[];
   createdAt: string;
@@ -300,6 +384,8 @@ export interface StoredChoyStoreItem {
   imageUrl?: string;
   featured?: boolean;
   active: boolean;
+  flashDealPercent?: number;
+  flashDealEndsAt?: string;
   redeemedCount: number;
   createdAt: string;
   updatedAt: string;
@@ -322,6 +408,11 @@ export interface StoredChoyStoreOrder {
   recipientNote?: string;
   status: 'pending' | 'processing' | 'fulfilled' | 'cancelled';
   adminNote?: string;
+  riderName?: string;
+  riderPhone?: string;
+  riderNote?: string;
+  etaMinutes?: number;
+  statusUpdatedAt?: string;
   reviewedBy?: string;
   reviewedAt?: string;
   createdAt: string;
@@ -732,6 +823,9 @@ export interface StoredUserDashboard {
   firstInvestClaimed?: boolean;
   firstLoanClaimed?: boolean;
   firstAddMusicClaimed?: boolean;
+  storyReactionDate?: string;
+  storyReactionCount?: number;
+  storyRewardedPostIds?: string[];
   age18ConfirmedAt?: string;
   transactions: WalletTxItem[];
   updatedAt: string;
@@ -1235,6 +1329,10 @@ export interface StoredMarketplaceItem {
   imageUrl?: string;
   stock: number;
   sellerName: string;
+  sellerUserId?: string;
+  isMemberListing?: boolean;
+  flashDealPercent?: number;
+  flashDealEndsAt?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -1263,8 +1361,21 @@ export interface StoredMarketplaceOrder {
   totalAmount: number;
   paymentMethod: 'wallet' | 'choy_wallet';
   status: 'pending' | 'preparing' | 'out_for_delivery' | 'completed' | 'cancelled';
+  sellerUserId?: string;
+  sellerName?: string;
+  escrowStatus?: 'none' | 'held' | 'released' | 'refunded';
+  escrowAmount?: number;
+  buyerConfirmedAt?: string;
+  trackingCode?: string;
+  riderName?: string;
+  riderPhone?: string;
+  riderNote?: string;
+  etaMinutes?: number;
+  statusUpdatedAt?: string;
   createdAt: string;
 }
+
+const DEFAULT_FLASH_END_ISO = new Date(Date.now() + 18 * 60 * 60 * 1000).toISOString();
 
 export const DEFAULT_MARKETPLACE_ITEMS: StoredMarketplaceItem[] = [
   {
@@ -1276,6 +1387,8 @@ export const DEFAULT_MARKETPLACE_ITEMS: StoredMarketplaceItem[] = [
     imageUrl: 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=600&auto=format&fit=crop&q=80',
     stock: 50,
     sellerName: 'Choy Kitchen',
+    flashDealPercent: 20,
+    flashDealEndsAt: DEFAULT_FLASH_END_ISO,
     createdBy: 'Admin',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -1289,6 +1402,8 @@ export const DEFAULT_MARKETPLACE_ITEMS: StoredMarketplaceItem[] = [
     imageUrl: 'https://images.unsplash.com/photo-1544025162-d76694265947?w=600&auto=format&fit=crop&q=80',
     stock: 30,
     sellerName: 'Choy Kitchen',
+    flashDealPercent: 15,
+    flashDealEndsAt: DEFAULT_FLASH_END_ISO,
     createdBy: 'Admin',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -1414,7 +1529,30 @@ export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
     allowTransfers: true,
     topUpInstructions: 'Top up your Cash Wallet or message Admin for verified CHOY Coin top-ups.',
   },
-  promos: [],
+  promos: [
+    {
+      id: 'promo_barkada20',
+      code: 'BARKADA20',
+      title: 'Barkada 20% Off Food & Store',
+      description: '20% discount on Marketplace orders (min spend ₱100).',
+      discountType: 'percent',
+      discountValue: 20,
+      appliesTo: 'marketplace',
+      minSpend: 100,
+      active: true,
+    },
+    {
+      id: 'promo_choyvip50',
+      code: 'CHOYVIP50',
+      title: '₱50 Off Choy Voucher',
+      description: 'Instant ₱50 off on Marketplace or VIP Subscription (min ₱180).',
+      discountType: 'fixed',
+      discountValue: 50,
+      appliesTo: 'all',
+      minSpend: 180,
+      active: true,
+    },
+  ],
   featureToggles: {
     marketplace: true,
     choyStore: true,
@@ -1537,6 +1675,8 @@ export const DEFAULT_CHOY_STORE_ITEMS: StoredChoyStoreItem[] = [
     imageKey: 'mobile_load',
     featured: true,
     active: true,
+    flashDealPercent: 15,
+    flashDealEndsAt: DEFAULT_FLASH_END_ISO,
     redeemedCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
@@ -1582,6 +1722,8 @@ export const DEFAULT_CHOY_STORE_ITEMS: StoredChoyStoreItem[] = [
     imageKey: 'coffee_box',
     featured: false,
     active: true,
+    flashDealPercent: 20,
+    flashDealEndsAt: DEFAULT_FLASH_END_ISO,
     redeemedCount: 0,
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
@@ -2197,6 +2339,10 @@ export class ChoyStore {
     cashOutAlerts: [],
     updatedAt: new Date().toISOString(),
   };
+  private memChatAngpaos: StoredChatAngpao[] = [];
+  private memChatSplitBills: StoredChatSplitBill[] = [];
+  private memPinnedMessages: Record<string, StoredPinnedRoomMessage> = {};
+  private memUserNotifications: Record<string, StoredUserNotification[]> = {};
   private memMarketplaceItems: StoredMarketplaceItem[] = [
     {
       id: 'item_food_1',
@@ -2207,6 +2353,8 @@ export class ChoyStore {
       imageUrl: 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=600&auto=format&fit=crop&q=80',
       stock: 50,
       sellerName: 'Choy Kitchen',
+      flashDealPercent: 20,
+      flashDealEndsAt: DEFAULT_FLASH_END_ISO,
       createdBy: 'Admin',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -2220,6 +2368,8 @@ export class ChoyStore {
       imageUrl: 'https://images.unsplash.com/photo-1544025162-d76694265947?w=600&auto=format&fit=crop&q=80',
       stock: 30,
       sellerName: 'Choy Kitchen',
+      flashDealPercent: 15,
+      flashDealEndsAt: DEFAULT_FLASH_END_ISO,
       createdBy: 'Admin',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -2469,6 +2619,18 @@ export class ChoyStore {
       if (data.agentSystemState && typeof data.agentSystemState === 'object') {
         this.memAgentSystemState = this.normalizeAgentSystemState(data.agentSystemState as Partial<StoredAgentSystemState>);
       }
+      if (Array.isArray(data.chatAngpaos)) {
+        this.memChatAngpaos = data.chatAngpaos as StoredChatAngpao[];
+      }
+      if (Array.isArray(data.chatSplitBills)) {
+        this.memChatSplitBills = data.chatSplitBills as StoredChatSplitBill[];
+      }
+      if (data.pinnedMessages && typeof data.pinnedMessages === 'object' && !Array.isArray(data.pinnedMessages)) {
+        this.memPinnedMessages = data.pinnedMessages as Record<string, StoredPinnedRoomMessage>;
+      }
+      if (data.userNotifications && typeof data.userNotifications === 'object' && !Array.isArray(data.userNotifications)) {
+        this.memUserNotifications = data.userNotifications as Record<string, StoredUserNotification[]>;
+      }
       if (data.zeroStarterBalancesV1 === true) this.zeroStarterBalancesV1 = true;
       if (data.zeroAllUserCoinsV2 === true) this.zeroAllUserCoinsV2 = true;
       this.memSeeded = true;
@@ -2548,6 +2710,10 @@ export class ChoyStore {
           choyBank: this.memChoyBank,
           adminCsvDiary: this.memAdminCsvDiary,
           agentSystemState: this.memAgentSystemState,
+          chatAngpaos: this.memChatAngpaos,
+          chatSplitBills: this.memChatSplitBills,
+          pinnedMessages: this.memPinnedMessages,
+          userNotifications: this.memUserNotifications,
           zeroStarterBalancesV1: this.zeroStarterBalancesV1,
           zeroAllUserCoinsV2: this.zeroAllUserCoinsV2,
         };
@@ -2871,6 +3037,9 @@ export class ChoyStore {
       ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS shares INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS views INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS viewed_by JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS story_reactions JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS music_url TEXT;
+      ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS music_title TEXT;
       CREATE TABLE IF NOT EXISTS app_messages (
         id TEXT PRIMARY KEY,
         sender_id TEXT NOT NULL,
@@ -2886,6 +3055,7 @@ export class ChoyStore {
       );
       ALTER TABLE app_messages ADD COLUMN IF NOT EXISTS transcript TEXT;
       ALTER TABLE app_messages ADD COLUMN IF NOT EXISTS seen_by JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE app_messages ADD COLUMN IF NOT EXISTS reply_to JSONB;
       CREATE TABLE IF NOT EXISTS app_ledger (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -2913,10 +3083,16 @@ export class ChoyStore {
         image_url TEXT,
         stock INT NOT NULL DEFAULT 100,
         seller_name TEXT,
+        flash_deal_percent NUMERIC(5,2),
+        flash_deal_ends_at TIMESTAMPTZ,
         created_by TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE app_marketplace_items ADD COLUMN IF NOT EXISTS flash_deal_percent NUMERIC(5,2);
+      ALTER TABLE app_marketplace_items ADD COLUMN IF NOT EXISTS flash_deal_ends_at TIMESTAMPTZ;
+      ALTER TABLE app_marketplace_items ADD COLUMN IF NOT EXISTS seller_user_id TEXT;
+      ALTER TABLE app_marketplace_items ADD COLUMN IF NOT EXISTS is_member_listing BOOLEAN NOT NULL DEFAULT false;
       CREATE TABLE IF NOT EXISTS app_marketplace_orders (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -2939,6 +3115,17 @@ export class ChoyStore {
       ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS delivery_notes TEXT;
       ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS delivery_distance_km INT NOT NULL DEFAULT 2;
       ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS delivery_fee NUMERIC(12,2) NOT NULL DEFAULT 25;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS seller_user_id TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS seller_name TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS escrow_status TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS escrow_amount NUMERIC(12,2);
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS buyer_confirmed_at TIMESTAMPTZ;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS tracking_code TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS rider_name TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS rider_phone TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS rider_note TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS eta_minutes INT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ;
 
       CREATE TABLE IF NOT EXISTS app_settings (
         id TEXT PRIMARY KEY,
@@ -3649,11 +3836,18 @@ export class ChoyStore {
   private normalizePostRow(r: Record<string, unknown>): StoredPost {
     const rawLikes = Array.isArray(r.likes) ? r.likes : [];
     const rawComments = Array.isArray(r.comments) ? r.comments : [];
+    const rawStoryReactions = Array.isArray(r.story_reactions)
+      ? r.story_reactions
+      : Array.isArray(r.storyReactions)
+      ? r.storyReactions
+      : [];
     const rawViewedBy = Array.isArray(r.viewed_by)
       ? r.viewed_by
       : Array.isArray(r.viewedBy)
       ? r.viewedBy
       : [];
+    const rawMusicUrl = r.music_url ?? r.musicUrl;
+    const rawMusicTitle = r.music_title ?? r.musicTitle;
     return {
       id: String(r.id),
       authorId: String(r.author_id ?? r.authorId ?? ''),
@@ -3665,7 +3859,11 @@ export class ChoyStore {
       mediaType: ((r.media_type ?? r.mediaType) === 'image' || (r.media_type ?? r.mediaType) === 'video'
         ? (r.media_type ?? r.mediaType)
         : 'text') as 'text' | 'image' | 'video',
-      category: ((r.category === 'myday' || r.category === 'video') ? r.category : 'feed') as 'feed' | 'myday' | 'video',
+      musicUrl: typeof rawMusicUrl === 'string' && rawMusicUrl.trim() ? rawMusicUrl.trim() : undefined,
+      musicTitle: typeof rawMusicTitle === 'string' && rawMusicTitle.trim() ? rawMusicTitle.trim() : undefined,
+      category: (
+        r.category === 'myday' || r.category === 'video' || r.category === 'reel' ? r.category : 'feed'
+      ) as 'feed' | 'myday' | 'video' | 'reel',
       newsfeed: normalizePostNewsfeed(r.newsfeed),
       likes: rawLikes.map((x) => String(x)).filter(Boolean),
       comments: rawComments
@@ -3679,6 +3877,15 @@ export class ChoyStore {
           createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
         }))
         .filter((c) => c.id && c.text),
+      storyReactions: rawStoryReactions
+        .filter((sr): sr is Record<string, unknown> => Boolean(sr && typeof sr === 'object'))
+        .map((sr) => ({
+          userId: String(sr.userId || '').trim(),
+          userName: String(sr.userName || 'Member').trim(),
+          emoji: String(sr.emoji || '❤️').trim().slice(0, 12),
+          createdAt: typeof sr.createdAt === 'string' ? sr.createdAt : new Date().toISOString(),
+        }))
+        .filter((sr) => sr.userId && sr.emoji),
       shares: Math.max(0, Number(r.shares) || 0),
       views: Math.max(0, Number(r.views) || 0),
       viewedBy: rawViewedBy.map((x) => String(x)).filter(Boolean),
@@ -3698,7 +3905,7 @@ export class ChoyStore {
   }
 
   public async createPost(
-    post: Omit<StoredPost, 'id' | 'createdAt' | 'likes' | 'comments' | 'shares' | 'views' | 'viewedBy'>
+    post: Omit<StoredPost, 'id' | 'createdAt' | 'likes' | 'comments' | 'storyReactions' | 'shares' | 'views' | 'viewedBy'>
   ): Promise<StoredPost> {
     await this.ready();
     const nf = normalizePostNewsfeed(post.newsfeed);
@@ -3707,6 +3914,7 @@ export class ChoyStore {
       newsfeed: nf,
       likes: [],
       comments: [],
+      storyReactions: [],
       shares: 0,
       views: 0,
       viewedBy: [],
@@ -3715,8 +3923,8 @@ export class ChoyStore {
     };
     if (this.usePostgres && this.pool) {
       await this.pool.query(
-        `INSERT INTO app_posts (id, author_id, author_name, author_handle, author_avatar, content, media_url, media_type, category, newsfeed, likes, comments, shares, views, viewed_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '[]'::jsonb, '[]'::jsonb, 0, 0, '[]'::jsonb)`,
+        `INSERT INTO app_posts (id, author_id, author_name, author_handle, author_avatar, content, media_url, media_type, music_url, music_title, category, newsfeed, likes, comments, story_reactions, shares, views, viewed_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, 0, 0, '[]'::jsonb)`,
         [
           item.id,
           item.authorId,
@@ -3726,6 +3934,8 @@ export class ChoyStore {
           item.content,
           item.mediaUrl || null,
           item.mediaType,
+          item.musicUrl || null,
+          item.musicTitle || null,
           item.category,
           item.newsfeed,
         ]
@@ -3735,6 +3945,34 @@ export class ChoyStore {
       await this.persistMemory();
     }
     return item;
+  }
+
+  public async savePostStoryReaction(
+    postId: string,
+    reaction: StoryReactionItem
+  ): Promise<StoredPost | null> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT * FROM app_posts WHERE id = $1 LIMIT 1', [postId]);
+      if (res.rows.length === 0) return null;
+      const post = this.normalizePostRow(res.rows[0] as Record<string, unknown>);
+      const prev = Array.isArray(post.storyReactions) ? post.storyReactions : [];
+      const next = [...prev.filter((r) => r.userId !== reaction.userId), reaction].slice(-120);
+      await this.pool.query('UPDATE app_posts SET story_reactions = $1::jsonb WHERE id = $2', [
+        JSON.stringify(next),
+        postId,
+      ]);
+      return { ...post, storyReactions: next };
+    }
+    const idx = this.memPosts.findIndex((p) => p.id === postId);
+    if (idx === -1) return null;
+    const post = this.normalizePostRow(this.memPosts[idx] as unknown as Record<string, unknown>);
+    const prev = Array.isArray(post.storyReactions) ? post.storyReactions : [];
+    const next = [...prev.filter((r) => r.userId !== reaction.userId), reaction].slice(-120);
+    const updated: StoredPost = { ...post, storyReactions: next };
+    this.memPosts[idx] = updated;
+    await this.persistMemory();
+    return updated;
   }
 
   public async togglePostLike(postId: string, userId: string): Promise<StoredPost | null> {
@@ -3947,6 +4185,7 @@ export class ChoyStore {
         mediaUrl: r.media_url || undefined,
         mediaType: r.media_type,
         transcript: r.transcript || undefined,
+        replyTo: r.reply_to && typeof r.reply_to === 'object' ? (r.reply_to as MessageReplyRef) : undefined,
         reactions: Array.isArray(r.reactions) ? r.reactions : [],
         seenBy: this.normalizeMessageSeenBy(r.seen_by),
         createdAt: new Date(r.created_at).toISOString(),
@@ -3973,8 +4212,8 @@ export class ChoyStore {
     };
     if (this.usePostgres && this.pool) {
       await this.pool.query(
-        `INSERT INTO app_messages (id, sender_id, sender_name, room_id, text, media_url, media_type, transcript, reactions, seen_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb)`,
+        `INSERT INTO app_messages (id, sender_id, sender_name, room_id, text, media_url, media_type, transcript, reply_to, reactions, seen_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb)`,
         [
           item.id,
           item.senderId,
@@ -3984,6 +4223,7 @@ export class ChoyStore {
           item.mediaUrl || null,
           item.mediaType,
           item.transcript || null,
+          item.replyTo ? JSON.stringify(item.replyTo) : null,
           JSON.stringify(item.reactions),
           JSON.stringify(item.seenBy || []),
         ]
@@ -5527,6 +5767,12 @@ export class ChoyStore {
     knowledge: StoredKnowledgeQA[];
     announcements: StoredAnnouncement[];
     chatGroups: StoredChatGroup[];
+    userDashboards: StoredUserDashboard[];
+    marketplaceItems: StoredMarketplaceItem[];
+    marketplaceOrders: StoredMarketplaceOrder[];
+    chatAngpaos: StoredChatAngpao[];
+    chatSplitBills: StoredChatSplitBill[];
+    pinnedMessages: Record<string, StoredPinnedRoomMessage>;
   }> {
     await this.ready();
     let users: StoredUser[];
@@ -5541,13 +5787,32 @@ export class ChoyStore {
       }));
     }
 
-    const [settings, newsfeedConfig, ledger, knowledge, announcements, chatGroups] = await Promise.all([
+    const [
+      settings,
+      newsfeedConfig,
+      ledger,
+      knowledge,
+      announcements,
+      chatGroups,
+      userDashboards,
+      marketplaceItems,
+      marketplaceOrders,
+      chatAngpaos,
+      chatSplitBills,
+      pinnedMessages,
+    ] = await Promise.all([
       this.getSettings(),
       this.getNewsfeedConfig(),
       this.listLedger(),
       this.listKnowledge(),
       this.listAnnouncements(),
       this.listChatGroups(),
+      this.listAllUserDashboards(),
+      this.listMarketplaceItems(),
+      this.listMarketplaceOrders(),
+      this.listChatAngpaos(),
+      this.listChatSplitBills(),
+      this.listPinnedRoomMessages(),
     ]);
 
     return {
@@ -5559,6 +5824,12 @@ export class ChoyStore {
       knowledge,
       announcements,
       chatGroups,
+      userDashboards,
+      marketplaceItems,
+      marketplaceOrders,
+      chatAngpaos,
+      chatSplitBills,
+      pinnedMessages,
     };
   }
 
@@ -5570,18 +5841,28 @@ export class ChoyStore {
     knowledge?: Array<Partial<StoredKnowledgeQA>>;
     announcements?: Array<Partial<StoredAnnouncement>>;
     chatGroups?: Array<Partial<StoredChatGroup>>;
+    userDashboards?: Array<Partial<StoredUserDashboard>>;
+    marketplaceItems?: Array<Partial<StoredMarketplaceItem>>;
+    marketplaceOrders?: Array<Partial<StoredMarketplaceOrder>>;
+    chatAngpaos?: StoredChatAngpao[];
+    chatSplitBills?: StoredChatSplitBill[];
+    pinnedMessages?: Record<string, StoredPinnedRoomMessage>;
   }): Promise<{
     restoredUsersCount: number;
     totalUsersCount: number;
     restoredLedgerCount: number;
     restoredKnowledgeCount: number;
     restoredAnnouncementsCount: number;
+    restoredDashboardsCount: number;
+    restoredOrdersCount: number;
   }> {
     await this.ready();
     let restoredUsersCount = 0;
     let restoredLedgerCount = 0;
     let restoredKnowledgeCount = 0;
     let restoredAnnouncementsCount = 0;
+    let restoredDashboardsCount = 0;
+    let restoredOrdersCount = 0;
 
     const incomingUsers = Array.isArray(input.users) ? input.users : [];
     for (const raw of incomingUsers) {
@@ -5860,13 +6141,79 @@ export class ChoyStore {
       }
     }
 
+    const incomingDashboards = Array.isArray(input.userDashboards) ? input.userDashboards : [];
+    for (const rawDash of incomingDashboards) {
+      if (!rawDash || typeof rawDash !== 'object' || typeof rawDash.userId !== 'string' || !rawDash.userId.trim()) {
+        continue;
+      }
+      const existingDash = await this.getUserDashboard(rawDash.userId.trim());
+      const isUntouchedDefault =
+        existingDash.walletBalance === 0 &&
+        existingDash.choyWalletBalance === 0 &&
+        (existingDash.transactions?.length || 0) === 0 &&
+        !existingDash.kycStatus;
+      if (isUntouchedDefault) {
+        const normalized = this.normalizeUserDashboard(rawDash.userId.trim(), rawDash);
+        await this.saveUserDashboard(normalized);
+        restoredDashboardsCount += 1;
+      }
+    }
+
+    const incomingMarketItems = Array.isArray(input.marketplaceItems) ? input.marketplaceItems : [];
+    const currentMarketItems = await this.listMarketplaceItems();
+    for (const rawItem of incomingMarketItems) {
+      if (!rawItem || typeof rawItem !== 'object' || !rawItem.id || !rawItem.title) continue;
+      if (!currentMarketItems.some((m) => m.id === rawItem.id)) {
+        await this.saveMarketplaceItem(rawItem as StoredMarketplaceItem);
+      }
+    }
+
+    const incomingMarketOrders = Array.isArray(input.marketplaceOrders) ? input.marketplaceOrders : [];
+    const currentMarketOrders = await this.listMarketplaceOrders();
+    for (const rawOrder of incomingMarketOrders) {
+      if (!rawOrder || typeof rawOrder !== 'object' || !rawOrder.id || !rawOrder.userId) continue;
+      if (!currentMarketOrders.some((o) => o.id === rawOrder.id)) {
+        await this.saveMarketplaceOrder(rawOrder as StoredMarketplaceOrder);
+        restoredOrdersCount += 1;
+      }
+    }
+
+    if (Array.isArray(input.chatAngpaos) && input.chatAngpaos.length > 0) {
+      const existingAng = await this.listChatAngpaos();
+      const ids = new Set(existingAng.map((a) => a.id));
+      const merged = [...existingAng, ...input.chatAngpaos.filter((a) => a && a.id && !ids.has(a.id))];
+      if (merged.length > existingAng.length) {
+        await this.saveChatAngpaos(merged);
+      }
+    }
+
+    if (Array.isArray(input.chatSplitBills) && input.chatSplitBills.length > 0) {
+      const existingSpl = await this.listChatSplitBills();
+      const ids = new Set(existingSpl.map((s) => s.id));
+      const merged = [...existingSpl, ...input.chatSplitBills.filter((s) => s && s.id && !ids.has(s.id))];
+      if (merged.length > existingSpl.length) {
+        await this.saveChatSplitBills(merged);
+      }
+    }
+
+    if (input.pinnedMessages && typeof input.pinnedMessages === 'object') {
+      const existingPins = await this.listPinnedRoomMessages();
+      for (const [roomKey, pinObj] of Object.entries(input.pinnedMessages)) {
+        if (!existingPins[roomKey] && pinObj && pinObj.messageId) {
+          await this.setPinnedRoomMessage(roomKey, pinObj);
+        }
+      }
+    }
+
     if (
       !this.usePostgres &&
       (restoredUsersCount > 0 ||
         restoredLedgerCount > 0 ||
         restoredKnowledgeCount > 0 ||
         restoredAnnouncementsCount > 0 ||
-        restoredGroupsCount > 0)
+        restoredGroupsCount > 0 ||
+        restoredDashboardsCount > 0 ||
+        restoredOrdersCount > 0)
     ) {
       await this.persistMemory();
     }
@@ -5883,6 +6230,8 @@ export class ChoyStore {
       restoredLedgerCount,
       restoredKnowledgeCount,
       restoredAnnouncementsCount,
+      restoredDashboardsCount,
+      restoredOrdersCount,
     };
   }
 
@@ -6100,6 +6449,11 @@ export class ChoyStore {
       firstInvestClaimed: Boolean(raw?.firstInvestClaimed),
       firstLoanClaimed: Boolean(raw?.firstLoanClaimed),
       firstAddMusicClaimed: Boolean(raw?.firstAddMusicClaimed),
+      storyReactionDate: typeof raw?.storyReactionDate === 'string' ? raw.storyReactionDate : undefined,
+      storyReactionCount: Number.isFinite(Number(raw?.storyReactionCount)) ? Math.max(0, Math.round(Number(raw?.storyReactionCount))) : 0,
+      storyRewardedPostIds: Array.isArray(raw?.storyRewardedPostIds)
+        ? raw.storyRewardedPostIds.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).slice(-200)
+        : [],
       age18ConfirmedAt: typeof raw?.age18ConfirmedAt === 'string' && raw.age18ConfirmedAt.trim() ? raw.age18ConfirmedAt : undefined,
       updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : now,
     };
@@ -6263,45 +6617,42 @@ export class ChoyStore {
 
   public async listMarketplaceItems(): Promise<StoredMarketplaceItem[]> {
     await this.ready();
+    const mapRow = (r: Record<string, unknown>): StoredMarketplaceItem => ({
+      id: String(r.id),
+      category: (['food', 'groceries', 'medicines', 'appliances'].includes(String(r.category)) ? r.category : 'food') as any,
+      title: String(r.title),
+      description: String(r.description || ''),
+      price: Number(r.price || 0),
+      imageUrl: typeof r.image_url === 'string' && r.image_url ? r.image_url : undefined,
+      stock: Number(r.stock ?? 100),
+      sellerName: String(r.seller_name || 'Choy Store'),
+      sellerUserId: typeof r.seller_user_id === 'string' && r.seller_user_id ? r.seller_user_id : undefined,
+      isMemberListing: Boolean(r.is_member_listing),
+      flashDealPercent:
+        r.flash_deal_percent !== null && r.flash_deal_percent !== undefined && Number(r.flash_deal_percent) > 0
+          ? Number(r.flash_deal_percent)
+          : undefined,
+      flashDealEndsAt:
+        r.flash_deal_ends_at ? new Date(String(r.flash_deal_ends_at)).toISOString() : undefined,
+      createdBy: String(r.created_by || 'Admin'),
+      createdAt: new Date(String(r.created_at)).toISOString(),
+      updatedAt: new Date(String(r.updated_at)).toISOString(),
+    });
     if (this.usePostgres && this.pool) {
       const res = await this.pool.query('SELECT * FROM app_marketplace_items ORDER BY created_at DESC');
       if (res.rows.length > 0) {
-        return res.rows.map((r) => ({
-          id: String(r.id),
-          category: (['food', 'groceries', 'medicines', 'appliances'].includes(String(r.category)) ? r.category : 'food') as any,
-          title: String(r.title),
-          description: String(r.description || ''),
-          price: Number(r.price || 0),
-          imageUrl: typeof r.image_url === 'string' && r.image_url ? r.image_url : undefined,
-          stock: Number(r.stock ?? 100),
-          sellerName: String(r.seller_name || 'Choy Store'),
-          createdBy: String(r.created_by || 'Admin'),
-          createdAt: new Date(String(r.created_at)).toISOString(),
-          updatedAt: new Date(String(r.updated_at)).toISOString(),
-        }));
+        return res.rows.map((r) => mapRow(r as Record<string, unknown>));
       }
       for (const item of DEFAULT_MARKETPLACE_ITEMS) {
         await this.pool.query(
-          `INSERT INTO app_marketplace_items (id, category, title, description, price, image_url, stock, seller_name, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, $11::timestamptz)
+          `INSERT INTO app_marketplace_items (id, category, title, description, price, image_url, stock, seller_name, seller_user_id, is_member_listing, flash_deal_percent, flash_deal_ends_at, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::timestamptz, $13, $14::timestamptz, $15::timestamptz)
            ON CONFLICT (id) DO NOTHING`,
-          [item.id, item.category, item.title, item.description, item.price, item.imageUrl || null, item.stock, item.sellerName, item.createdBy, item.createdAt, item.updatedAt]
+          [item.id, item.category, item.title, item.description, item.price, item.imageUrl || null, item.stock, item.sellerName, item.sellerUserId || null, Boolean(item.isMemberListing), item.flashDealPercent ?? null, item.flashDealEndsAt ?? null, item.createdBy, item.createdAt, item.updatedAt]
         );
       }
       const reread = await this.pool.query('SELECT * FROM app_marketplace_items ORDER BY created_at DESC');
-      return reread.rows.map((r) => ({
-        id: String(r.id),
-        category: (['food', 'groceries', 'medicines', 'appliances'].includes(String(r.category)) ? r.category : 'food') as any,
-        title: String(r.title),
-        description: String(r.description || ''),
-        price: Number(r.price || 0),
-        imageUrl: typeof r.image_url === 'string' && r.image_url ? r.image_url : undefined,
-        stock: Number(r.stock ?? 100),
-        sellerName: String(r.seller_name || 'Choy Store'),
-        createdBy: String(r.created_by || 'Admin'),
-        createdAt: new Date(String(r.created_at)).toISOString(),
-        updatedAt: new Date(String(r.updated_at)).toISOString(),
-      }));
+      return reread.rows.map((r) => mapRow(r as Record<string, unknown>));
     }
     if (this.memMarketplaceItems.length === 0) {
       this.memMarketplaceItems = [...DEFAULT_MARKETPLACE_ITEMS];
@@ -6318,10 +6669,10 @@ export class ChoyStore {
     };
     if (this.usePostgres && this.pool) {
       await this.pool.query(
-        `INSERT INTO app_marketplace_items (id, category, title, description, price, image_url, stock, seller_name, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, $11::timestamptz)
-         ON CONFLICT (id) DO UPDATE SET category = EXCLUDED.category, title = EXCLUDED.title, description = EXCLUDED.description, price = EXCLUDED.price, image_url = EXCLUDED.image_url, stock = EXCLUDED.stock, seller_name = EXCLUDED.seller_name, updated_at = NOW()`,
-        [normalized.id, normalized.category, normalized.title, normalized.description, normalized.price, normalized.imageUrl || null, normalized.stock, normalized.sellerName, normalized.createdBy, normalized.createdAt, normalized.updatedAt]
+        `INSERT INTO app_marketplace_items (id, category, title, description, price, image_url, stock, seller_name, seller_user_id, is_member_listing, flash_deal_percent, flash_deal_ends_at, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::timestamptz, $13, $14::timestamptz, $15::timestamptz)
+         ON CONFLICT (id) DO UPDATE SET category = EXCLUDED.category, title = EXCLUDED.title, description = EXCLUDED.description, price = EXCLUDED.price, image_url = EXCLUDED.image_url, stock = EXCLUDED.stock, seller_name = EXCLUDED.seller_name, seller_user_id = EXCLUDED.seller_user_id, is_member_listing = EXCLUDED.is_member_listing, flash_deal_percent = EXCLUDED.flash_deal_percent, flash_deal_ends_at = EXCLUDED.flash_deal_ends_at, updated_at = NOW()`,
+        [normalized.id, normalized.category, normalized.title, normalized.description, normalized.price, normalized.imageUrl || null, normalized.stock, normalized.sellerName, normalized.sellerUserId || null, Boolean(normalized.isMemberListing), normalized.flashDealPercent ?? null, normalized.flashDealEndsAt ?? null, normalized.createdBy, normalized.createdAt, normalized.updatedAt]
       );
       return this.listMarketplaceItems();
     }
@@ -6364,6 +6715,17 @@ export class ChoyStore {
         totalAmount: Number(r.total_amount || 0),
         paymentMethod: (['wallet', 'choy_wallet'].includes(String(r.payment_method)) ? r.payment_method : 'wallet') as any,
         status: (['pending', 'preparing', 'out_for_delivery', 'completed', 'cancelled'].includes(String(r.status)) ? r.status : 'pending') as any,
+        sellerUserId: typeof r.seller_user_id === 'string' && r.seller_user_id ? r.seller_user_id : undefined,
+        sellerName: typeof r.seller_name === 'string' && r.seller_name ? r.seller_name : undefined,
+        escrowStatus: (['none', 'held', 'released', 'refunded'].includes(String(r.escrow_status)) ? r.escrow_status : undefined) as StoredMarketplaceOrder['escrowStatus'],
+        escrowAmount: r.escrow_amount !== null && r.escrow_amount !== undefined ? Number(r.escrow_amount) : undefined,
+        buyerConfirmedAt: r.buyer_confirmed_at ? new Date(String(r.buyer_confirmed_at)).toISOString() : undefined,
+        trackingCode: typeof r.tracking_code === 'string' && r.tracking_code ? r.tracking_code : undefined,
+        riderName: typeof r.rider_name === 'string' && r.rider_name ? r.rider_name : undefined,
+        riderPhone: typeof r.rider_phone === 'string' && r.rider_phone ? r.rider_phone : undefined,
+        riderNote: typeof r.rider_note === 'string' && r.rider_note ? r.rider_note : undefined,
+        etaMinutes: r.eta_minutes !== null && r.eta_minutes !== undefined ? Number(r.eta_minutes) : undefined,
+        statusUpdatedAt: r.status_updated_at ? new Date(String(r.status_updated_at)).toISOString() : undefined,
         createdAt: new Date(String(r.created_at)).toISOString(),
       }));
     }
@@ -6374,10 +6736,10 @@ export class ChoyStore {
     await this.ready();
     if (this.usePostgres && this.pool) {
       await this.pool.query(
-        `INSERT INTO app_marketplace_orders (id, user_id, user_name, customer_name, customer_phone, delivery_address, delivery_notes, delivery_distance_km, delivery_fee, items, total_amount, payment_method, status, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14::timestamptz)
-         ON CONFLICT (id) DO UPDATE SET items = EXCLUDED.items, total_amount = EXCLUDED.total_amount, status = EXCLUDED.status, customer_name = EXCLUDED.customer_name, customer_phone = EXCLUDED.customer_phone, delivery_address = EXCLUDED.delivery_address, delivery_notes = EXCLUDED.delivery_notes`,
-        [order.id, order.userId, order.userName, order.customerName || null, order.customerPhone || null, order.deliveryAddress || null, order.deliveryNotes || null, order.deliveryDistanceKm || 2, order.deliveryFee || 25, JSON.stringify(order.items), order.totalAmount, order.paymentMethod, order.status, order.createdAt]
+        `INSERT INTO app_marketplace_orders (id, user_id, user_name, customer_name, customer_phone, delivery_address, delivery_notes, delivery_distance_km, delivery_fee, items, total_amount, payment_method, status, seller_user_id, seller_name, escrow_status, escrow_amount, buyer_confirmed_at, tracking_code, rider_name, rider_phone, rider_note, eta_minutes, status_updated_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16, $17, $18::timestamptz, $19, $20, $21, $22, $23, $24::timestamptz, $25::timestamptz)
+         ON CONFLICT (id) DO UPDATE SET items = EXCLUDED.items, total_amount = EXCLUDED.total_amount, status = EXCLUDED.status, customer_name = EXCLUDED.customer_name, customer_phone = EXCLUDED.customer_phone, delivery_address = EXCLUDED.delivery_address, delivery_notes = EXCLUDED.delivery_notes, seller_user_id = EXCLUDED.seller_user_id, seller_name = EXCLUDED.seller_name, escrow_status = EXCLUDED.escrow_status, escrow_amount = EXCLUDED.escrow_amount, buyer_confirmed_at = EXCLUDED.buyer_confirmed_at, tracking_code = EXCLUDED.tracking_code, rider_name = EXCLUDED.rider_name, rider_phone = EXCLUDED.rider_phone, rider_note = EXCLUDED.rider_note, eta_minutes = EXCLUDED.eta_minutes, status_updated_at = EXCLUDED.status_updated_at`,
+        [order.id, order.userId, order.userName, order.customerName || null, order.customerPhone || null, order.deliveryAddress || null, order.deliveryNotes || null, order.deliveryDistanceKm || 2, order.deliveryFee || 25, JSON.stringify(order.items), order.totalAmount, order.paymentMethod, order.status, order.sellerUserId || null, order.sellerName || null, order.escrowStatus || null, order.escrowAmount ?? null, order.buyerConfirmedAt || null, order.trackingCode || null, order.riderName || null, order.riderPhone || null, order.riderNote || null, order.etaMinutes ?? null, order.statusUpdatedAt || null, order.createdAt]
       );
       return this.listMarketplaceOrders();
     }
@@ -7994,6 +8356,170 @@ export class ChoyStore {
     this.memAgentSystemState = normalized;
     await this.persistMemory();
     return normalized;
+  }
+
+  // ==========================================================================
+  // GROUP CHAT ANGPAO & SPLIT-BILL PERSISTENCE
+  // ==========================================================================
+  public async listChatAngpaos(): Promise<StoredChatAngpao[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['chat_angpaos_v1']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredChatAngpao[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memChatAngpaos].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async saveChatAngpaos(items: StoredChatAngpao[]): Promise<StoredChatAngpao[]> {
+    await this.ready();
+    const cleaned = items.slice(0, 300);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['chat_angpaos_v1', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memChatAngpaos = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async listChatSplitBills(): Promise<StoredChatSplitBill[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['chat_split_bills_v1']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredChatSplitBill[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memChatSplitBills].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async saveChatSplitBills(items: StoredChatSplitBill[]): Promise<StoredChatSplitBill[]> {
+    await this.ready();
+    const cleaned = items.slice(0, 300);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['chat_split_bills_v1', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memChatSplitBills = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  // ==========================================================================
+  // CHAT PINNED MESSAGES & PERSISTENT CROSS-DEVICE USER NOTIFICATIONS
+  // ==========================================================================
+  public async listPinnedRoomMessages(): Promise<Record<string, StoredPinnedRoomMessage>> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['chat_pinned_messages_v1']);
+      const data = res.rows[0]?.data;
+      return data && typeof data === 'object' && !Array.isArray(data)
+        ? (data as Record<string, StoredPinnedRoomMessage>)
+        : {};
+    }
+    return { ...this.memPinnedMessages };
+  }
+
+  public async setPinnedRoomMessage(
+    roomId: string,
+    pin: StoredPinnedRoomMessage | null
+  ): Promise<Record<string, StoredPinnedRoomMessage>> {
+    await this.ready();
+    const current = await this.listPinnedRoomMessages();
+    const key = roomId.trim().toLowerCase();
+    const next = { ...current };
+    if (pin) {
+      next[key] = pin;
+    } else {
+      delete next[key];
+    }
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['chat_pinned_messages_v1', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memPinnedMessages = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  public async listUserNotifications(userId: string): Promise<StoredUserNotification[]> {
+    await this.ready();
+    const uid = userId.trim();
+    if (!uid) return [];
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', [`user_notifications_v1:${uid}`]);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredUserNotification[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    const list = Array.isArray(this.memUserNotifications[uid]) ? this.memUserNotifications[uid] : [];
+    return [...list].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async addUserNotification(
+    userId: string,
+    input: Omit<StoredUserNotification, 'id' | 'userId' | 'isRead' | 'createdAt'>
+  ): Promise<StoredUserNotification> {
+    await this.ready();
+    const uid = userId.trim();
+    const item: StoredUserNotification = {
+      id: `notif_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: uid,
+      title: String(input.title || 'ChoyChat Update').slice(0, 120),
+      message: String(input.message || '').slice(0, 320),
+      category: input.category || 'system',
+      linkTab: input.linkTab,
+      linkRoomId: input.linkRoomId,
+      linkOrderId: input.linkOrderId,
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    };
+    const current = await this.listUserNotifications(uid);
+    const next = [item, ...current].slice(0, 50);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        [`user_notifications_v1:${uid}`, JSON.stringify(next)]
+      );
+      return item;
+    }
+    this.memUserNotifications[uid] = next;
+    await this.persistMemory();
+    return item;
+  }
+
+  public async saveUserNotifications(userId: string, items: StoredUserNotification[]): Promise<StoredUserNotification[]> {
+    await this.ready();
+    const uid = userId.trim();
+    const next = items.slice(0, 50);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        [`user_notifications_v1:${uid}`, JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memUserNotifications[uid] = next;
+    await this.persistMemory();
+    return next;
   }
 }
 
