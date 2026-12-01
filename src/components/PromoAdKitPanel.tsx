@@ -22,6 +22,7 @@ import posterStoreImg from '../assets/images/promo_poster_store_1796099797008.jp
 import { PromoVideoPreviewPlayer, type VideoPresetSync } from './PromoVideoPreviewPlayer';
 import {
   fetchPromoVoiceoverWav,
+  mixVoiceoverAndMusicToWavBlob,
   PROMO_MUSIC_OPTIONS,
   PROMO_VOICE_OPTIONS,
   schedulePromoMusicTrack,
@@ -873,17 +874,17 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         setStatusMessage(error || 'AI voiceover WAV is currently unavailable.');
         return;
       }
-      const blob = new Blob([wavBuffer], { type: 'audio/wav' });
+      const blob = await mixVoiceoverAndMusicToWavBlob(wavBuffer, scriptMusic);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `choychat_${activeScriptId}_${lang}_${scriptVoice.toLowerCase()}.wav`;
+      a.download = `choychat_${activeScriptId}_${lang}_${scriptVoice.toLowerCase()}${scriptMusic !== 'none' ? '_with_music' : ''}.wav`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       setStatusMessage(
-        `Downloaded "${activeScript.title}" voiceover (.wav) with ${scriptVoice} narrator.`
+        `Downloaded "${activeScript.title}" audio (.wav) with ${scriptVoice} voiceover${scriptMusic !== 'none' ? ' + background music' : ''}.`
       );
     } catch {
       setStatusMessage('Failed to download voiceover WAV.');
@@ -1268,7 +1269,13 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
                 ) : (
                   <Download className="w-3.5 h-3.5" />
                 )}
-                <span>{isDownloadingWav ? 'Generating WAV...' : 'Download Voice (.wav)'}</span>
+                <span>
+                  {isDownloadingWav
+                    ? 'Mixing Audio...'
+                    : scriptMusic !== 'none'
+                    ? 'Download Voice + Music (.wav)'
+                    : 'Download Voice (.wav)'}
+                </span>
               </button>
               <button
                 type="button"

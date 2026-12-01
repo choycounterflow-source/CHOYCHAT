@@ -351,3 +351,93 @@ export function schedulePromoMusicTrack(
 
   return master;
 }
+
+function encodeAudioBufferToWavBlob(buffer: AudioBuffer): Blob {
+  const numChannels = Math.min(2, buffer.numberOfChannels);
+  const sampleRate = buffer.sampleRate;
+  const length = buffer.length;
+  const bytesPerSample = 2;
+  const blockAlign = numChannels * bytesPerSample;
+  const dataSize = length * blockAlign;
+  const arrayBuf = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(arrayBuf);
+
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      view.setUint8(offset + i, s.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * blockAlign, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < numChannels; c++) {
+    channels.push(buffer.getChannelData(c));
+  }
+
+  let offset = 44;
+  for (let i = 0; i < length; i++) {
+    for (let c = 0; c < numChannels; c++) {
+      const sample = Math.max(-1, Math.min(1, channels[c][i] || 0));
+      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      offset += 2;
+    }
+  }
+
+  return new Blob([arrayBuf], { type: 'audio/wav' });
+}
+
+/**
+ * Mixes a voiceover WAV ArrayBuffer with the selected synthesized background music
+ * using OfflineAudioContext into a downloadable stereo WAV Blob.
+ */
+export async function mixVoiceoverAndMusicToWavBlob(
+  voiceWavBuffer: ArrayBuffer,
+  musicStyle: PromoMusicStyle
+): Promise<Blob> {
+  if (musicStyle === 'none' || typeof OfflineAudioContext === 'undefined') {
+    return new Blob([voiceWavBuffer], { type: 'audio/wav' });
+  }
+
+  const AudioCtor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const tempCtx = new AudioCtor();
+  let decodedVoice: AudioBuffer;
+  try {
+    decodedVoice = await tempCtx.decodeAudioData(voiceWavBuffer.slice(0));
+  } finally {
+    void tempCtx.close().catch(() => {});
+  }
+
+  const sampleRate = 44100;
+  const totalSec = Math.max(2, decodedVoice.duration + 0.9);
+  const offline = new OfflineAudioContext(2, Math.ceil(totalSec * sampleRate), sampleRate);
+
+  schedulePromoMusicTrack(offline, offline.destination, 0, totalSec, musicStyle, 0.16);
+
+  const voiceGain = offline.createGain();
+  voiceGain.gain.setValueAtTime(1.15, 0.1);
+  voiceGain.connect(offline.destination);
+
+  const voiceSource = offline.createBufferSource();
+  voiceSource.buffer = decodedVoice;
+  voiceSource.connect(voiceGain);
+  voiceSource.start(0.1);
+
+  const rendered = await offline.startRendering();
+  return encodeAudioBufferToWavBlob(rendered);
+}
+

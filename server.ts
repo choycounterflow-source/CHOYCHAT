@@ -8856,6 +8856,34 @@ async function hydrateStoreAndVaultInBackground() {
   }
 }
 
+function resolveListenPortAndHost(isDevMode: boolean): { port: number; host: string } {
+  let cliPort: number | null = null;
+  let cliHost: string | null = null;
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--port' || arg === '-p') {
+      const nextVal = Number(argv[i + 1]);
+      if (Number.isFinite(nextVal) && nextVal > 0) cliPort = nextVal;
+    } else if (arg.startsWith('--port=')) {
+      const nextVal = Number(arg.slice('--port='.length));
+      if (Number.isFinite(nextVal) && nextVal > 0) cliPort = nextVal;
+    } else if (arg === '--host') {
+      const nextHost = argv[i + 1];
+      if (nextHost && !nextHost.startsWith('-')) cliHost = nextHost;
+    } else if (arg.startsWith('--host=')) {
+      const nextHost = arg.slice('--host='.length).trim();
+      if (nextHost) cliHost = nextHost;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  const port =
+    cliPort ??
+    (isDevMode ? 3000 : Number.isFinite(envPort) && envPort > 0 ? envPort : 3000);
+  const host = cliHost || '0.0.0.0';
+  return { port, host };
+}
+
 async function startServer() {
   const candidateDistPaths = [
     path.resolve(process.cwd(), 'dist'),
@@ -8867,7 +8895,8 @@ async function startServer() {
   const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
   const isDevMode =
     process.env.NODE_ENV === 'development' ||
-    process.env.npm_lifecycle_event === 'dev';
+    process.env.npm_lifecycle_event === 'dev' ||
+    process.argv.some((a) => a === '--port' || a.startsWith('--port='));
   const isProd =
     process.env.NODE_ENV === 'production' ||
     (!isDevMode && hasBuiltDist);
@@ -8898,40 +8927,56 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
-      plugins: [
-        {
-          name: 'disable-hmr-websocket-connect',
-          transform(code, id) {
-            if (id.includes('vite/dist/client/client.mjs')) {
-              return code
-                .replace(
-                  'transport.connect(createHMRHandler(handleMessage));',
-                  '/* HMR WebSocket disabled in middleware mode */'
-                )
-                .replace(
-                  'throw new SendBeforeConnectError("send was called before connect");',
-                  'return;'
-                )
-                .replace(
-                  'throw new SendBeforeConnectError("invoke was called before connect");',
-                  'return;'
-                );
-            }
-          },
-        },
-      ],
+    let vitePromise: Promise<import('vite').ViteDevServer> | null = null;
+    const getVite = () => {
+      if (!vitePromise) {
+        vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+          createViteServer({
+            server: { middlewareMode: true, hmr: false, ws: false },
+            appType: 'spa',
+            plugins: [
+              {
+                name: 'disable-hmr-websocket-connect',
+                transform(code, id) {
+                  if (id.includes('vite/dist/client/client.mjs')) {
+                    return code
+                      .replace(
+                        'transport.connect(createHMRHandler(handleMessage));',
+                        '/* HMR WebSocket disabled in middleware mode */'
+                      )
+                      .replace(
+                        'throw new SendBeforeConnectError("send was called before connect");',
+                        'return;'
+                      )
+                      .replace(
+                        'throw new SendBeforeConnectError("invoke was called before connect");',
+                        'return;'
+                      );
+                  }
+                },
+              },
+            ],
+          })
+        );
+      }
+      return vitePromise;
+    };
+
+    // Start preparing Vite immediately without blocking TCP port binding
+    void getVite().catch((err) => {
+      console.error('[Vite] Failed to initialize dev middleware:', err);
     });
 
-    app.use(vite.middlewares);
+    app.use((req, res, next) => {
+      getVite()
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
+    });
   }
 
-  // Bind HTTP port immediately so Cloud Run / Render startup health probes succeed without waiting on DB/R2 timeouts
-  const PORT = Number(process.env.PORT || 3000);
-  const server = app.listen(PORT, '0.0.0.0', () => {
+  // Bind HTTP port immediately so dev server & Cloud Run startup health probes succeed without waiting on Vite/DB/R2
+  const { port: PORT, host: HOST } = resolveListenPortAndHost(isDevMode);
+  const server = app.listen(PORT, HOST, () => {
     console.log(`Server running on http://localhost:${PORT} (mode=${isProd ? 'production' : 'development'})`);
   });
   // Prevent Cloud Run / reverse-proxy 5s keep-alive race causing ERR_CONNECTION_RESET / Failed to fetch
@@ -13578,9 +13623,118 @@ app.post(
 );
 
 // ============================================================================
-// WELCOME GREETING VOICE TTS ("WELCOME TO CHOY CHAT")
+// WELCOME GREETING VOICE TTS ("WELCOME TO CHOY CHAT") & PROMO AI VOICEOVER
 // ============================================================================
 let cachedWelcomeWav: Buffer | null = null;
+
+function ensureWavBuffer(rawBuf: Buffer, mimeType?: string): Buffer {
+  if (rawBuf.length >= 12 && rawBuf.subarray(0, 4).toString('ascii') === 'RIFF') {
+    return rawBuf;
+  }
+  const rateMatch = typeof mimeType === 'string' ? mimeType.match(/rate=(\d+)/i) : null;
+  const sampleRate = rateMatch ? Math.max(8000, Math.min(96000, Number(rateMatch[1]) || 24000)) : 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + rawBuf.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(rawBuf.length, 40);
+  return Buffer.concat([header, rawBuf]);
+}
+
+let preferredTtsAttemptIdx = 0;
+
+async function synthesizeGeminiSpeechWav(params: {
+  apiKey: string;
+  text: string;
+  voiceName: string;
+  styleHint?: string;
+}): Promise<Buffer> {
+  const attempts: Array<{
+    label: string;
+    apiVersion?: string;
+    model: string;
+    useSpeechConfig: boolean;
+  }> = [
+    { label: 'lite-tts-v1beta-voice', model: 'gemini-3.8-flash-lite-tts', useSpeechConfig: true },
+    { label: 'lite-tts-v1alpha-voice', apiVersion: 'v1alpha', model: 'gemini-3.8-flash-lite-tts', useSpeechConfig: true },
+    { label: 'lite-tts-v1beta-audio', model: 'gemini-3.8-flash-lite-tts', useSpeechConfig: false },
+    { label: 'flash-tts-v1beta-audio', model: 'gemini-3.8-flash-tts', useSpeechConfig: false },
+    { label: '2.5-tts-v1beta-audio', model: 'gemini-2.5-flash-preview-tts', useSpeechConfig: false },
+  ];
+
+  const orderedIndices = [
+    preferredTtsAttemptIdx,
+    ...attempts.map((_, idx) => idx).filter((idx) => idx !== preferredTtsAttemptIdx),
+  ];
+
+  const attemptErrors: string[] = [];
+
+  for (const idx of orderedIndices) {
+    const attempt = attempts[idx];
+    try {
+      const ai = new GoogleGenAI({
+        apiKey: params.apiKey,
+        httpOptions: {
+          ...(attempt.apiVersion ? { apiVersion: attempt.apiVersion } : {}),
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+      const promptText = params.styleHint
+        ? `Say in a ${params.styleHint} voice: ${params.text}`
+        : params.text;
+
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: promptText }],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          ...(attempt.useSpeechConfig
+            ? {
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: params.voiceName },
+                  },
+                },
+              }
+            : {}),
+        },
+      });
+      const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+      const base64Audio = inlineData?.data;
+      if (!base64Audio) {
+        throw new Error(`Model ${attempt.model} returned empty audio.`);
+      }
+      preferredTtsAttemptIdx = idx;
+      const rawBuf = Buffer.from(base64Audio, 'base64');
+      return ensureWavBuffer(rawBuf, inlineData?.mimeType);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      attemptErrors.push(`${attempt.label}: ${msg.slice(0, 180)}`);
+    }
+  }
+
+  throw new Error(attemptErrors.join(' | '));
+}
 
 app.get('/api/tts/welcome', requireAuth, async (_req: AuthedRequest, res: Response) => {
   try {
@@ -13593,43 +13747,12 @@ app.get('/api/tts/welcome', requireAuth, async (_req: AuthedRequest, res: Respon
     if (!apiKey) {
       return res.status(503).json({ error: 'Voice synthesis API key not configured; use browser speech fallback.' });
     }
-    const ai = new GoogleGenAI({
+    cachedWelcomeWav = await synthesizeGeminiSpeechWav({
       apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
+      text: 'Welcome to Choy Chat!',
+      voiceName: 'Kore',
+      styleHint: 'warm, cheerful, welcoming host',
     });
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: 'Welcome to Choy Chat!',
-              speechMetadata: {
-                style: 'Warm, cheerful, upbeat, welcoming host greeting',
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: 'Kore' },
-          },
-        },
-      },
-    });
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!base64Audio) {
-      return res.status(502).json({ error: 'TTS response returned empty audio.' });
-    }
-    cachedWelcomeWav = Buffer.from(base64Audio, 'base64');
     res.setHeader('Content-Type', 'audio/wav');
     res.setHeader('Cache-Control', 'private, max-age=86400');
     return res.send(cachedWelcomeWav);
@@ -13681,7 +13804,7 @@ app.post('/api/tts/promo-voice', async (req: AuthedRequest, res: Response) => {
     const rawVoice = typeof req.body?.voiceName === 'string' ? req.body.voiceName.trim() : 'Kore';
     const voiceName = ALLOWED_PROMO_VOICES.has(rawVoice) ? rawVoice : 'Kore';
     const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim() : '';
-    const style = (rawStyle || 'Upbeat, friendly, persuasive commercial narrator').slice(0, 160);
+    const style = (rawStyle || 'upbeat, friendly commercial narrator').slice(0, 160);
 
     const cacheKey = crypto
       .createHash('sha256')
@@ -13702,44 +13825,13 @@ app.post('/api/tts/promo-voice', async (req: AuthedRequest, res: Response) => {
       });
     }
 
-    const ai = new GoogleGenAI({
+    const wavBuffer = await synthesizeGeminiSpeechWav({
       apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
+      text: cleanText,
+      voiceName,
+      styleHint: style,
     });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: cleanText,
-              speechMetadata: { style },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName },
-          },
-        },
-      },
-    });
-
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!base64Audio) {
-      return res.status(502).json({ error: 'Voiceover synthesis returned empty audio.' });
-    }
-
-    const wavBuffer = Buffer.from(base64Audio, 'base64');
     if (promoTtsCache.size >= 32) {
       const oldestKey = promoTtsCache.keys().next().value;
       if (oldestKey) promoTtsCache.delete(oldestKey);

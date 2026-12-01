@@ -212,9 +212,10 @@ function getSupportedRecorderMime(): { mimeType: string; ext: 'mp4' | 'webm' } {
   }
   const candidates: Array<{ mimeType: string; ext: 'mp4' | 'webm' }> = [
     { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', ext: 'mp4' },
-    { mimeType: 'video/mp4', ext: 'mp4' },
+    { mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', ext: 'mp4' },
     { mimeType: 'video/webm;codecs=vp9,opus', ext: 'webm' },
     { mimeType: 'video/webm;codecs=vp8,opus', ext: 'webm' },
+    { mimeType: 'video/mp4', ext: 'mp4' },
     { mimeType: 'video/webm', ext: 'webm' },
   ];
   for (const c of candidates) {
@@ -532,10 +533,19 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     }
   };
 
-  const renderPromoVideoFile = useCallback(async (): Promise<{ blob: Blob; ext: 'mp4' | 'webm' }> => {
+  const renderPromoVideoFile = useCallback(async (): Promise<{
+    blob: Blob;
+    ext: 'mp4' | 'webm';
+    voiceIncluded: boolean;
+    voiceError?: string;
+  }> => {
     const cacheKey = `${format}_${clipMode}_${lang}_${effectiveCode}_${inviteUrl}_${musicStyle}_${voiceEnabled ? voiceName : 'novoice'}`;
     if (lastVideoBlobRef.current && lastVideoBlobRef.current.key === cacheKey) {
-      return { blob: lastVideoBlobRef.current.blob, ext: lastVideoBlobRef.current.ext };
+      return {
+        blob: lastVideoBlobRef.current.blob,
+        ext: lastVideoBlobRef.current.ext,
+        voiceIncluded: voiceEnabled,
+      };
     }
 
     const isPortrait = format === '9:16';
@@ -548,9 +558,6 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D is not supported in this browser.');
 
-    const loadedImages = await Promise.all(SCENES.map((s) => loadImgElement(s.image)));
-    const { mimeType, ext } = getSupportedRecorderMime();
-
     if (typeof MediaRecorder === 'undefined' || typeof canvas.captureStream !== 'function') {
       throw new Error('Video recording is not supported on this browser. Try Chrome, Edge, or Safari 16+.');
     }
@@ -559,22 +566,32 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const exportAudioCtx = AudioCtor ? new AudioCtor() : null;
-    let decodedVoiceBuffer: AudioBuffer | null = null;
+    if (exportAudioCtx && exportAudioCtx.state === 'suspended') {
+      void exportAudioCtx.resume().catch(() => {});
+    }
 
-    if (voiceEnabled && exportAudioCtx) {
-      const voiceScript = buildVideoVoiceScript(lang, effectiveCode, clipMode);
-      const { wavBuffer } = await fetchPromoVoiceoverWav({
-        text: voiceScript,
-        voiceName,
-        style: 'Upbeat, clear commercial voiceover narrator',
-        authToken,
-      });
-      if (wavBuffer) {
-        try {
-          decodedVoiceBuffer = await exportAudioCtx.decodeAudioData(wavBuffer.slice(0));
-        } catch {
-          decodedVoiceBuffer = null;
-        }
+    const [loadedImages, voiceResult] = await Promise.all([
+      Promise.all(SCENES.map((s) => loadImgElement(s.image))),
+      voiceEnabled && exportAudioCtx
+        ? fetchPromoVoiceoverWav({
+            text: buildVideoVoiceScript(lang, effectiveCode, clipMode),
+            voiceName,
+            style: 'upbeat, clear commercial voiceover narrator',
+            authToken,
+          })
+        : Promise.resolve({ wavBuffer: null, error: undefined }),
+    ]);
+
+    const { mimeType, ext } = getSupportedRecorderMime();
+    let decodedVoiceBuffer: AudioBuffer | null = null;
+    let voiceError = voiceResult.error;
+
+    if (voiceResult.wavBuffer && exportAudioCtx) {
+      try {
+        decodedVoiceBuffer = await exportAudioCtx.decodeAudioData(voiceResult.wavBuffer.slice(0));
+      } catch {
+        decodedVoiceBuffer = null;
+        voiceError = 'Could not decode voiceover WAV for video mix.';
       }
     }
 
@@ -587,13 +604,24 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     const totalSec = totalMs / 1000;
     const perSceneMs = clipMode === 'all' ? totalMs / SCENES.length : totalMs;
 
+    let activeVoiceSource: AudioBufferSourceNode | null = null;
+
     if (exportAudioCtx) {
       try {
         if (exportAudioCtx.state === 'suspended') {
           await exportAudioCtx.resume();
         }
         const dest = exportAudioCtx.createMediaStreamDestination();
-        const startAt = exportAudioCtx.currentTime + 0.05;
+        const startAt = exportAudioCtx.currentTime + 0.08;
+
+        // Keep Web Audio clock reliably ticking across Chrome/Safari during MediaRecorder capture
+        const clockKeeper = exportAudioCtx.createGain();
+        clockKeeper.gain.value = 0;
+        const silentOsc = exportAudioCtx.createOscillator();
+        silentOsc.connect(clockKeeper);
+        clockKeeper.connect(exportAudioCtx.destination);
+        silentOsc.start(startAt);
+        silentOsc.stop(startAt + totalSec + 0.1);
 
         if (musicStyle !== 'none') {
           schedulePromoMusicTrack(
@@ -602,13 +630,12 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
             startAt,
             totalSec,
             musicStyle,
-            decodedVoiceBuffer ? 0.18 : 0.34
+            decodedVoiceBuffer ? 0.13 : 0.32
           );
         } else if (!decodedVoiceBuffer) {
-          // Quiet keep-alive tone if both music and voice are disabled
           const osc = exportAudioCtx.createOscillator();
           const g = exportAudioCtx.createGain();
-          g.gain.value = 0.001;
+          g.gain.value = 0.0005;
           osc.connect(g);
           g.connect(dest);
           osc.start(startAt);
@@ -619,10 +646,11 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
           const vSource = exportAudioCtx.createBufferSource();
           vSource.buffer = decodedVoiceBuffer;
           const vGain = exportAudioCtx.createGain();
-          vGain.gain.value = 1.0;
+          vGain.gain.setValueAtTime(1.25, startAt);
           vSource.connect(vGain);
           vGain.connect(dest);
-          vSource.start(startAt + 0.15);
+          vSource.start(startAt + 0.12);
+          activeVoiceSource = vSource;
         }
 
         dest.stream.getAudioTracks().forEach((t) => videoStream.addTrack(t));
@@ -642,6 +670,11 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
 
     const blobPromise = new Promise<Blob>((resolve, reject) => {
       recorder.onstop = () => {
+        try {
+          activeVoiceSource?.stop();
+        } catch {
+          // ignore
+        }
         const finalType = mimeType || 'video/webm';
         const out = new Blob(chunks, { type: finalType });
         if (exportAudioCtx) {
@@ -707,8 +740,15 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
 
     recorder.stop();
     const blob = await blobPromise;
-    lastVideoBlobRef.current = { key: cacheKey, blob, ext };
-    return { blob, ext };
+    if (!voiceEnabled || decodedVoiceBuffer) {
+      lastVideoBlobRef.current = { key: cacheKey, blob, ext };
+    }
+    return {
+      blob,
+      ext,
+      voiceIncluded: Boolean(decodedVoiceBuffer),
+      voiceError,
+    };
   }, [format, clipMode, lang, effectiveCode, inviteUrl, musicStyle, voiceEnabled, voiceName, authToken]);
 
   const handleDownloadVideo = async () => {
@@ -718,7 +758,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     setExportProgress(0);
     setFeedback(null);
     try {
-      const { blob, ext } = await renderPromoVideoFile();
+      const { blob, ext, voiceIncluded, voiceError } = await renderPromoVideoFile();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -727,9 +767,15 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
-      setFeedback(
-        `Video (${ext.toUpperCase()}) with ${musicStyle === 'none' ? 'no music' : 'background music'}${voiceEnabled ? ` + ${voiceName} voiceover` : ''} downloaded!`
-      );
+      if (voiceEnabled && !voiceIncluded) {
+        setFeedback(
+          `Downloaded ${ext.toUpperCase()} with background music (${voiceError || 'AI voiceover unavailable'}).`
+        );
+      } else {
+        setFeedback(
+          `Video (${ext.toUpperCase()}) with ${musicStyle === 'none' ? 'no music' : 'background music'}${voiceIncluded ? ` + ${voiceName} voiceover` : ''} downloaded!`
+        );
+      }
     } catch (err: unknown) {
       setFeedback(err instanceof Error ? err.message : 'Unable to export video right now.');
     } finally {
@@ -746,10 +792,13 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     setFeedback(null);
     const caption = `${SCENES[1].title[lang]} — Join Choy Chat free: ${inviteUrl}${effectiveCode ? ` (Code: ${effectiveCode})` : ''}`;
     try {
-      const { blob, ext } = await renderPromoVideoFile();
+      const { blob, ext, voiceIncluded, voiceError } = await renderPromoVideoFile();
       const mime = ext === 'mp4' ? 'video/mp4' : 'video/webm';
       const fileName = `choychat_promo_${effectiveCode || 'invite'}.${ext}`;
       const file = new File([blob], fileName, { type: mime });
+      const audioSummary = voiceIncluded
+        ? 'with voiceover + background music'
+        : `with background music${voiceError ? ` (${voiceError})` : ''}`;
 
       if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
         await navigator.share({
@@ -757,7 +806,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
           text: caption,
           files: [file],
         });
-        setFeedback('Promo video with audio shared successfully.');
+        setFeedback(`Promo video ${audioSummary} shared successfully.`);
         return;
       }
 
@@ -775,7 +824,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
           text: caption,
           url: inviteUrl,
         });
-        setFeedback('Video with audio downloaded & share sheet opened.');
+        setFeedback(`Video ${audioSummary} downloaded & share sheet opened.`);
         return;
       }
 
@@ -788,7 +837,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
       await navigator.clipboard?.writeText(caption);
-      setFeedback(`Video (${ext.toUpperCase()}) with audio downloaded and invite caption copied!`);
+      setFeedback(`Video (${ext.toUpperCase()}) ${audioSummary} downloaded and invite caption copied!`);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
       if (msg.toLowerCase().includes('abort')) {
