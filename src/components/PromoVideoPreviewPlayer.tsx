@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Film,
   Loader2,
   Mic,
@@ -363,6 +364,43 @@ function loadImgElement(src: string): Promise<HTMLImageElement | null> {
     img.onerror = () => resolve(null);
     img.src = src;
   });
+}
+
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+async function safeCopyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below for iframe clipboard restrictions
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 function getSupportedRecorderMime(): { mimeType: string; ext: 'mp4' | 'webm' } {
@@ -768,6 +806,13 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   const [exportProgress, setExportProgress] = useState(0);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [copiedCaption, setCopiedCaption] = useState(false);
+  const [readyShareVideo, setReadyShareVideo] = useState<{
+    blob: Blob;
+    ext: 'mp4' | 'webm';
+    fileName: string;
+    caption: string;
+    audioSummary: string;
+  } | null>(null);
 
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const loadedImagesRef = useRef<Partial<Record<CommercialCut['imgKey'], HTMLImageElement | null>>>({});
@@ -848,7 +893,8 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     elapsedBeforePauseRef.current = 0;
     liveDurationMsRef.current = defaultDurationMs;
     setElapsedMs(0);
-  }, [musicStyle, voiceEnabled, voiceName, lang, clipMode, defaultDurationMs, stopLiveAudio]);
+    setReadyShareVideo(null);
+  }, [musicStyle, voiceEnabled, voiceName, lang, clipMode, format, effectiveCode, defaultDurationMs, stopLiveAudio]);
 
   useEffect(() => {
     if (!externalPreset) return;
@@ -1282,67 +1328,100 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     }
   };
 
+  const tryNativeShareFile = async (item: {
+    blob: Blob;
+    ext: 'mp4' | 'webm';
+    fileName: string;
+    caption: string;
+    audioSummary: string;
+  }): Promise<'shared' | 'aborted' | 'fallback'> => {
+    if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+      return 'fallback';
+    }
+    const mime = item.ext === 'mp4' ? 'video/mp4' : 'video/webm';
+    const file = new File([item.blob], item.fileName, { type: mime });
+    try {
+      if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: 'Choy Chat — Official Commercial Ad',
+          text: item.caption,
+          files: [file],
+        });
+        return 'shared';
+      }
+      await navigator.share({
+        title: 'Choy Chat — Official Commercial Ad',
+        text: item.caption,
+        url: inviteUrl,
+      });
+      return 'shared';
+    } catch (err: unknown) {
+      const name = err instanceof Error ? err.name : '';
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (name === 'AbortError' || msg.includes('abort') || msg.includes('cancel')) {
+        return 'aborted';
+      }
+      return 'fallback';
+    }
+  };
+
   const handleShareVideo = async () => {
     stopLiveAudio();
     setIsPlaying(false);
+
+    // If the exact rendered video is already cached, invoke native share IMMEDIATELY inside this click gesture
+    if (readyShareVideo) {
+      const result = await tryNativeShareFile(readyShareVideo);
+      if (result === 'shared') {
+        setFeedback(`Commercial video ${readyShareVideo.audioSummary} shared successfully!`);
+        return;
+      }
+      if (result === 'aborted') {
+        setFeedback(null);
+        return;
+      }
+      triggerBlobDownload(readyShareVideo.blob, readyShareVideo.fileName);
+      const copied = await safeCopyToClipboard(readyShareVideo.caption);
+      setFeedback(
+        copied
+          ? `Commercial (${readyShareVideo.ext.toUpperCase()}) saved & caption copied — use the Quick Share buttons below to post!`
+          : `Commercial (${readyShareVideo.ext.toUpperCase()}) saved — use the Quick Share buttons below to post!`
+      );
+      return;
+    }
+
     setExportingAction('share');
     setExportProgress(0);
     setFeedback(null);
     const caption = `${ALL_REEL_CUTS[2].headline[lang]} — Join Choy Chat free: ${inviteUrl}${effectiveCode ? ` (Code: ${effectiveCode})` : ''}`;
     try {
       const { blob, ext, voiceIncluded, voiceError } = await renderPromoVideoFile();
-      const mime = ext === 'mp4' ? 'video/mp4' : 'video/webm';
       const fileName = `choychat_commercial_${effectiveCode || 'invite'}.${ext}`;
-      const file = new File([blob], fileName, { type: mime });
       const audioSummary = voiceIncluded
         ? 'with voiceover + background music'
         : `with background music${voiceError ? ` (${voiceError})` : ''}`;
+      const item = { blob, ext, fileName, caption, audioSummary };
+      setReadyShareVideo(item);
 
-      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          title: 'Choy Chat — Official Commercial Ad',
-          text: caption,
-          files: [file],
-        });
-        setFeedback(`Commercial video ${audioSummary} shared successfully.`);
+      const result = await tryNativeShareFile(item);
+      if (result === 'shared') {
+        setFeedback(`Commercial video ${audioSummary} shared successfully!`);
         return;
       }
-
-      if (navigator.share) {
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = fileName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        await navigator.share({
-          title: 'Choy Chat — Official Commercial Ad',
-          text: caption,
-          url: inviteUrl,
-        });
-        setFeedback(`Commercial video ${audioSummary} downloaded & share sheet opened.`);
-        return;
-      }
-
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      await navigator.clipboard?.writeText(caption);
-      setFeedback(`Commercial (${ext.toUpperCase()}) ${audioSummary} downloaded and caption copied!`);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg.toLowerCase().includes('abort')) {
+      if (result === 'aborted') {
         setFeedback(null);
-      } else {
-        setFeedback(msg || 'Could not share commercial video right now.');
+        return;
       }
+
+      // Rendering takes >5s, which expires browser user-gesture activation for navigator.share in desktop/iframe.
+      // Automatically download the rendered video, copy the caption, and surface the 1-tap Share Ready Tray!
+      triggerBlobDownload(blob, fileName);
+      const copied = await safeCopyToClipboard(caption);
+      setFeedback(
+        `Video (${ext.toUpperCase()}) ${audioSummary} ready & saved${copied ? ' + caption copied' : ''}! Tap "Open Share Sheet" or choose a platform below.`
+      );
+    } catch (err: unknown) {
+      setFeedback(err instanceof Error ? err.message : 'Could not prepare commercial video right now.');
     } finally {
       setExportingAction(null);
       setExportProgress(0);
@@ -1354,13 +1433,13 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       lang === 'english'
         ? `Watch & join Choy Chat — private chat, local food delivery, 120 Choy Coins + 2 FREE VIP Crowns on your first 5 invites! Sign up here: ${inviteUrl}${effectiveCode ? ` | Code: ${effectiveCode}` : ''}`
         : `Tan-awa ug apil sa Choy Chat — libre chat, food delivery, ug hangtod 120 Choy Coins + 2 FREE VIP Crowns sa imong 5 ka invites! Register diri: ${inviteUrl}${effectiveCode ? ` | Code: ${effectiveCode}` : ''}`;
-    try {
-      await navigator.clipboard.writeText(caption);
+    const ok = await safeCopyToClipboard(caption);
+    if (ok) {
       setCopiedCaption(true);
       setFeedback('Commercial caption & invite link copied to clipboard.');
       window.setTimeout(() => setCopiedCaption(false), 2000);
-    } catch {
-      setFeedback('Could not copy caption.');
+    } else {
+      setFeedback('Could not copy automatically. Please copy the invite link from the top bar.');
     }
   };
 
@@ -1693,6 +1772,60 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                 <span>{exportingAction === 'share' ? 'Preparing...' : 'Share Commercial'}</span>
               </button>
             </div>
+
+            {readyShareVideo && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-amber-950 dark:text-amber-200">
+                  <span>Commercial Video Ready to Share ({readyShareVideo.ext.toUpperCase()})</span>
+                  <button
+                    type="button"
+                    onClick={() => triggerBlobDownload(readyShareVideo.blob, readyShareVideo.fileName)}
+                    className="underline hover:no-underline text-[#EA580C] dark:text-amber-300"
+                  >
+                    Save File
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleShareVideo()}
+                      className="px-3 py-1.5 rounded-lg bg-[#0D4F2B] hover:bg-[#0A3E22] text-white text-[11px] font-bold inline-flex items-center gap-1 transition"
+                    >
+                      <Share2 className="w-3 h-3" />
+                      <span>Open Share Sheet</span>
+                    </button>
+                  )}
+                  <a
+                    href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(inviteUrl)}&quote=${encodeURIComponent(readyShareVideo.caption)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#1877F2] hover:opacity-90 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition"
+                  >
+                    <span>Facebook</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(readyShareVideo.caption)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#16A34A] hover:opacity-90 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition"
+                  >
+                    <span>WhatsApp</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                  <a
+                    href={`https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(readyShareVideo.caption)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-lg bg-[#0284C7] hover:opacity-90 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition"
+                  >
+                    <span>Telegram</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              </div>
+            )}
 
             <button
               type="button"

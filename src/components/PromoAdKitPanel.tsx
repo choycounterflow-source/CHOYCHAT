@@ -620,14 +620,33 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
   }, [lang, inviteUrl, effectiveCode]);
 
   const handleCopy = async (text: string, key: string, label: string) => {
+    let ok = false;
     try {
       await navigator.clipboard.writeText(text);
+      ok = true;
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        ok = false;
+      }
+    }
+    if (ok) {
       setCopiedKey(key);
       setStatusMessage(`${label} copied to clipboard.`);
       window.setTimeout(() => {
         setCopiedKey((prev) => (prev === key ? null : prev));
       }, 2200);
-    } catch {
+    } else {
       setStatusMessage('Clipboard permission blocked. Select the text manually to copy.');
     }
   };
@@ -656,11 +675,11 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
   const handleSharePoster = async (poster: PosterTemplate) => {
     setDownloadingId(poster.id);
     setStatusMessage(null);
+    const shareText = `${poster.headline[lang]}\n${poster.subheadline[lang]}\n${inviteUrl}${effectiveCode ? `\nReferral Code: ${effectiveCode}` : ''}`;
     try {
-      const shareText = `${poster.headline[lang]}\n${poster.subheadline[lang]}\n${inviteUrl}${effectiveCode ? `\nReferral Code: ${effectiveCode}` : ''}`;
-      if (navigator.share) {
+      const blob = await renderPosterCanvasBlob(poster, lang, effectiveCode, inviteUrl);
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
         try {
-          const blob = await renderPosterCanvasBlob(poster, lang, effectiveCode, inviteUrl);
           const file = new File([blob], `choychat_${poster.id}.png`, { type: 'image/png' });
           if (navigator.canShare && navigator.canShare({ files: [file] })) {
             await navigator.share({
@@ -671,20 +690,34 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             setStatusMessage('Shared poster with image.');
             return;
           }
-        } catch {
-          // Fallback to text/url share below
+          await navigator.share({
+            title: 'Choy Chat — Chat, Food & Rewards',
+            text: shareText,
+            url: inviteUrl,
+          });
+          setStatusMessage('Opened system share sheet.');
+          return;
+        } catch (shareErr: unknown) {
+          const name = shareErr instanceof Error ? shareErr.name : '';
+          const msg = shareErr instanceof Error ? shareErr.message.toLowerCase() : '';
+          if (name === 'AbortError' || msg.includes('abort') || msg.includes('cancel')) {
+            return;
+          }
+          // Fall through to auto-save PNG + copy invite message when iframe/browser blocks Web Share
         }
-        await navigator.share({
-          title: 'Choy Chat — Chat, Food & Rewards',
-          text: shareText,
-          url: inviteUrl,
-        });
-        setStatusMessage('Opened system share sheet.');
-      } else {
-        await handleCopy(shareText, `share_${poster.id}`, 'Promo invite message');
       }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `choychat_${poster.id}_${lang}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      await handleCopy(shareText, `share_${poster.id}`, `"${poster.label}" PNG saved & invite text`);
     } catch {
-      // User dismissed share sheet
+      setStatusMessage('Could not export poster for sharing right now.');
     } finally {
       setDownloadingId(null);
     }
