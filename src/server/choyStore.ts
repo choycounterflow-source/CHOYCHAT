@@ -59,6 +59,42 @@ export function normalizeAnnouncementTone(raw: unknown): AnnouncementTone {
   return 'emerald';
 }
 
+export interface StoredScheduledDrop {
+  id: string;
+  creatorId: string;
+  creatorName: string;
+  roomId: string;
+  currency: 'wallet' | 'choy_wallet';
+  totalAmount: number;
+  count: number;
+  note: string;
+  scheduledAtMs: number;
+  status: 'pending' | 'executed' | 'cancelled';
+  createdAt: string;
+}
+
+export interface BusinessInvoiceItem {
+  description: string;
+  qty: number;
+  price: number;
+}
+
+export interface StoredBusinessInvoice {
+  id: string;
+  merchantId: string;
+  merchantName: string;
+  clientName: string;
+  title: string;
+  items: BusinessInvoiceItem[];
+  totalAmount: number;
+  currency: 'wallet' | 'choy_wallet';
+  status: 'pending' | 'paid' | 'cancelled';
+  dueDate: string;
+  createdAt: string;
+  paidAt?: string;
+  paidByUserId?: string;
+}
+
 export interface StoredUser {
   id: string;
   name: string;
@@ -2343,6 +2379,8 @@ export class ChoyStore {
   private memChatSplitBills: StoredChatSplitBill[] = [];
   private memPinnedMessages: Record<string, StoredPinnedRoomMessage> = {};
   private memUserNotifications: Record<string, StoredUserNotification[]> = {};
+  private memScheduledDrops: StoredScheduledDrop[] = [];
+  private memBusinessInvoices: StoredBusinessInvoice[] = [];
   private memMarketplaceItems: StoredMarketplaceItem[] = [
     {
       id: 'item_food_1',
@@ -2714,6 +2752,7 @@ export class ChoyStore {
           chatSplitBills: this.memChatSplitBills,
           pinnedMessages: this.memPinnedMessages,
           userNotifications: this.memUserNotifications,
+          scheduledDrops: this.memScheduledDrops,
           zeroStarterBalancesV1: this.zeroStarterBalancesV1,
           zeroAllUserCoinsV2: this.zeroAllUserCoinsV2,
         };
@@ -8520,6 +8559,61 @@ export class ChoyStore {
     this.memUserNotifications[uid] = next;
     await this.persistMemory();
     return next;
+  }
+
+  public async listScheduledDrops(): Promise<StoredScheduledDrop[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['chat_scheduled_drops_v1']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredScheduledDrop[]) : [];
+      return list.sort((a, b) => a.scheduledAtMs - b.scheduledAtMs);
+    }
+    return [...this.memScheduledDrops].sort((a, b) => a.scheduledAtMs - b.scheduledAtMs);
+  }
+
+  public async saveScheduledDrop(drop: StoredScheduledDrop): Promise<StoredScheduledDrop[]> {
+    await this.ready();
+    const current = await this.listScheduledDrops();
+    const next = [drop, ...current.filter((d) => d.id !== drop.id)].slice(0, 100);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['chat_scheduled_drops_v1', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memScheduledDrops = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  public async listBusinessInvoices(): Promise<StoredBusinessInvoice[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['business_invoices_v1']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredBusinessInvoice[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memBusinessInvoices].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async saveBusinessInvoices(items: StoredBusinessInvoice[]): Promise<StoredBusinessInvoice[]> {
+    await this.ready();
+    const cleaned = items.slice(0, 200);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['business_invoices_v1', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memBusinessInvoices = cleaned;
+    await this.persistMemory();
+    return cleaned;
   }
 }
 

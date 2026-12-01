@@ -793,6 +793,7 @@ export default function App() {
     | 'rules'
     | 'acknowledgment'
     | 'marketplace'
+    | 'business_invoices'
     | 'payment_terminal'
     | 'invest'
     | 'loan'
@@ -2307,6 +2308,7 @@ export default function App() {
     | 'rules'
     | 'acknowledgment'
     | 'marketplace'
+    | 'business_invoices'
     | 'payment_terminal'
     | 'invest'
     | 'loan'
@@ -9829,6 +9831,7 @@ export default function App() {
                 { id: 'messages', label: 'Message', iconId: 'messages' },
                 { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
                 { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
+                { id: 'business_invoices', label: 'Business Invoices', iconId: 'wallet' },
                 { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
                 { id: 'choy_wallet', label: 'Choy Coins', iconId: 'choy_wallet' },
                 { id: 'choy_store', label: 'CHOY STORE', iconId: 'choy_store' },
@@ -12044,7 +12047,8 @@ export default function App() {
               activeTab === 'subscription' ||
               activeTab === 'rules' ||
               activeTab === 'acknowledgment' ||
-              activeTab === 'marketplace') && (
+              activeTab === 'marketplace' ||
+              activeTab === 'business_invoices') && (
             <UserDashboardPanels
               section={activeTab as UserDashboardTabId}
               currentUser={currentUser}
@@ -16371,9 +16375,8 @@ export default function App() {
           {activeTab === 'github' && <GitHubIntelligence authToken={authToken} />}
         </div>
 
-        <footer className="border-t border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 py-3 px-4 text-center shrink-0 space-y-0.5">
+        <footer className="border-t border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 py-3 px-4 text-center shrink-0">
           <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">CHOYCHAT 2026: All Rights Reserved</div>
-          <div className="text-[8px] text-emerald-500 dark:text-emerald-400 font-medium tracking-wide">( credits to aistudio &amp; render )</div>
         </footer>
       </div>
 
@@ -17199,6 +17202,8 @@ export default function App() {
                     { id: 'messages', label: 'Message', iconId: 'messages' },
                     { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
                     { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
+                 { id: 'business_invoices', label: 'Business Invoices', iconId: 'wallet' },
+                 { id: 'business_invoices', label: 'Business Invoices', iconId: 'wallet' },
                     { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
                     { id: 'choy_wallet', label: 'Choy Coins', iconId: 'choy_wallet' },
                     { id: 'choy_store', label: 'CHOY STORE', iconId: 'choy_store' },

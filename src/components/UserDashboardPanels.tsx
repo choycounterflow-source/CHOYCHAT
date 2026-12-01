@@ -59,6 +59,7 @@ import {
 } from 'lucide-react';
 import { WalletPinLockGate } from './WalletPinLockGate';
 import { WalletBiometricSettingsCard } from './WalletBiometricSettingsCard';
+import { BusinessInvoicingPanel } from './BusinessInvoicingPanel';
 import { SavedPostsSection, type SavedFeedPostItem } from './SavedPostsSection';
 import { FlashDealsAndVouchersBar, getFlashDiscountedAmount } from './FlashDealsAndVouchersBar';
 import { LiveOrderTrackerCard } from './LiveOrderTrackerCard';
@@ -210,7 +211,8 @@ export type UserDashboardTabId =
   | 'subscription'
   | 'rules'
   | 'acknowledgment'
-  | 'marketplace';
+  | 'marketplace'
+  | 'business_invoices';
 
 export interface DashboardUserInfo {
   id: string;

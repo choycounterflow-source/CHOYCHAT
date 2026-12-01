@@ -18196,5 +18196,425 @@ app.post('/api/choy/agent/cash-out/:userId/:withdrawalId/action', requireAuth, a
   }
 });
 
+// ============================================================================
+// CHOYCHAT ADVANCED FEATURES: TIP JAR, SCHEDULED DROPS & AI CONTENT MODERATION
+// ============================================================================
+function checkContentModeration(text: string): { flagged: boolean; reason?: string } {
+  const clean = (text || '').toLowerCase();
+  if (!clean) return { flagged: false };
+  const scamKeywords = [
+    'double your money',
+    'guaranteed profit',
+    'invest now and get rich',
+    'free crypto giveaway',
+    'claim your prize now',
+    'whatsapp verification scam',
+    'phishing login',
+    'send us your seed phrase',
+    'private key request',
+  ];
+  for (const kw of scamKeywords) {
+    if (clean.includes(kw)) {
+      return { flagged: true, reason: `Matched prohibited term or phishing pattern: "${kw}"` };
+    }
+  }
+  return { flagged: false };
+}
+
+app.post('/api/choy/ai/moderate', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const result = checkContentModeration(text);
+    return res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Moderation check failed' });
+  }
+});
+
+app.post('/api/choy/tips', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const sender = req.choyUser!;
+    const recipientUserId = typeof req.body?.recipientUserId === 'string' ? req.body.recipientUserId.trim() : '';
+    const amount = Number(req.body?.amount);
+    const currency = req.body?.currency === 'choy_wallet' ? 'choy_wallet' : 'wallet';
+    const targetType = ['post', 'message', 'profile'].includes(req.body?.targetType) ? req.body.targetType : 'profile';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 120) : '';
+
+    if (!recipientUserId || recipientUserId === sender.id) {
+      return res.status(400).json({ error: 'Invalid tip recipient.' });
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: 'Tip amount must be greater than 0.' });
+    }
+
+    const allUsers = await store.listUsers(true);
+    const recipient = allUsers.find((u) => u.id === recipientUserId);
+    if (!recipient) {
+      return res.status(404).json({ error: 'Recipient user not found.' });
+    }
+
+    const senderDash = await store.getUserDashboard(sender.id);
+    const recipientDash = await store.getUserDashboard(recipient.id);
+
+    const senderBalance = currency === 'wallet' ? senderDash.walletBalance : senderDash.choyWalletBalance;
+    if (senderBalance < amount) {
+      return res.status(400).json({
+        error: `Insufficient ${currency === 'wallet' ? 'PHP Cash Wallet' : 'ChoyCoins'} balance. You have ${senderBalance}, tried to tip ${amount}.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const txId = `tx_tip_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+
+    if (currency === 'wallet') {
+      senderDash.walletBalance = Math.round((senderDash.walletBalance - amount) * 100) / 100;
+    } else {
+      senderDash.choyWalletBalance = Math.round((senderDash.choyWalletBalance - amount) * 100) / 100;
+    }
+    senderDash.transactions = [
+      {
+        id: txId,
+        walletType: currency as 'wallet' | 'choy_wallet',
+        kind: 'withdraw' as const,
+        amount,
+        note: `Tip sent to ${recipient.name} (${targetType})${note ? ` - "${note}"` : ''}`,
+        createdAt: now,
+      },
+      ...(senderDash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(senderDash);
+
+    if (currency === 'wallet') {
+      recipientDash.walletBalance = Math.round((recipientDash.walletBalance + amount) * 100) / 100;
+    } else {
+      recipientDash.choyWalletBalance = Math.round((recipientDash.choyWalletBalance + amount) * 100) / 100;
+    }
+    recipientDash.transactions = [
+      {
+        id: `${txId}_rec`,
+        walletType: currency as 'wallet' | 'choy_wallet',
+        kind: 'topup' as const,
+        amount,
+        note: `Tip received from ${sender.name} (${targetType})${note ? ` - "${note}"` : ''}`,
+        createdAt: now,
+      },
+      ...(recipientDash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(recipientDash);
+
+    await store.addUserNotification(recipient.id, {
+      title: `Received Tip of ${amount} ${currency === 'wallet' ? 'PHP' : 'ChoyCoins'}! 🪙`,
+      message: `${sender.name} tipped you ${amount} ${currency === 'wallet' ? 'PHP' : 'ChoyCoins'}${note ? ` with note: "${note}"` : ''}`,
+      category: 'wallet',
+      linkTab: 'wallet',
+    });
+
+    broadcastSync('users');
+    return res.json({ ok: true, tipId: txId, senderBalance: currency === 'wallet' ? senderDash.walletBalance : senderDash.choyWalletBalance });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to send tip.' });
+  }
+});
+
+app.get('/api/choy/scheduled-drops', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const drops = await store.listScheduledDrops();
+    return res.json({ ok: true, drops });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list scheduled drops' });
+  }
+});
+
+app.post('/api/choy/scheduled-drops', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim() : '';
+    const currency = (req.body?.currency === 'choy_wallet' ? 'choy_wallet' : 'wallet') as 'wallet' | 'choy_wallet';
+    const totalAmount = Number(req.body?.totalAmount);
+    const count = Number(req.body?.count);
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 100) : 'Angpao Drop';
+    const scheduledAtMs = Number(req.body?.scheduledAtMs);
+
+    if (!roomId) return res.status(400).json({ error: 'Room ID is required' });
+    if (!Number.isFinite(totalAmount) || totalAmount <= 0) return res.status(400).json({ error: 'Valid total amount required' });
+    if (!Number.isFinite(count) || count <= 0 || count > 100) return res.status(400).json({ error: 'Valid claim count (1-100) required' });
+    if (!Number.isFinite(scheduledAtMs) || scheduledAtMs <= Date.now()) return res.status(400).json({ error: 'Scheduled time must be in the future' });
+
+    const dash = await store.getUserDashboard(user.id);
+    const balance = currency === 'wallet' ? dash.walletBalance : dash.choyWalletBalance;
+    if (balance < totalAmount) {
+      return res.status(400).json({ error: `Insufficient balance to schedule drop. You have ${balance}.` });
+    }
+
+    const drop = {
+      id: `drop_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      creatorId: user.id,
+      creatorName: user.name,
+      roomId,
+      currency,
+      totalAmount,
+      count,
+      note,
+      scheduledAtMs,
+      status: 'pending' as const,
+      createdAt: new Date().toISOString(),
+    };
+
+    const updatedList = await store.saveScheduledDrop(drop);
+    broadcastSync('messages');
+    return res.json({ ok: true, drops: updatedList });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create scheduled drop' });
+  }
+});
+
+app.delete('/api/choy/scheduled-drops/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const dropId = req.params.id;
+    const current = await store.listScheduledDrops();
+    const target = current.find((d) => d.id === dropId);
+    if (!target) return res.status(404).json({ error: 'Scheduled drop not found' });
+    if (target.creatorId !== user.id && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Not authorized to cancel this drop' });
+    }
+
+    const next = current.map((d) => (d.id === dropId ? { ...d, status: 'cancelled' as const } : d));
+    for (const d of next) {
+      await store.saveScheduledDrop(d);
+    }
+    const latest = await store.listScheduledDrops();
+    broadcastSync('messages');
+    return res.json({ ok: true, drops: latest });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to cancel scheduled drop' });
+  }
+});
+
+setInterval(async () => {
+  try {
+    const drops = await store.listScheduledDrops();
+    const nowMs = Date.now();
+    let changed = false;
+
+    for (const drop of drops) {
+      if (drop.status === 'pending' && drop.scheduledAtMs <= nowMs) {
+        const dash = await store.getUserDashboard(drop.creatorId);
+        const balance = drop.currency === 'wallet' ? dash.walletBalance : dash.choyWalletBalance;
+        if (balance >= drop.totalAmount) {
+          if (drop.currency === 'wallet') {
+            dash.walletBalance = Math.round((dash.walletBalance - drop.totalAmount) * 100) / 100;
+          } else {
+            dash.choyWalletBalance = Math.round((dash.choyWalletBalance - drop.totalAmount) * 100) / 100;
+          }
+          dash.transactions = [
+            {
+              id: `tx_drop_${Date.now().toString(36)}`,
+              walletType: drop.currency as 'wallet' | 'choy_wallet',
+              kind: 'withdraw' as const,
+              amount: drop.totalAmount,
+              note: `Scheduled Angpao Drop in ${drop.roomId}`,
+              createdAt: new Date().toISOString(),
+            },
+            ...(dash.transactions || []),
+          ].slice(0, 60);
+          await store.saveUserDashboard(dash);
+
+          const angpaos = await store.listChatAngpaos();
+          const newAngpao = {
+            id: `angpao_sched_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            roomId: drop.roomId,
+            creatorId: drop.creatorId,
+            creatorName: drop.creatorName,
+            currency: drop.currency,
+            totalAmount: drop.totalAmount,
+            remainingAmount: drop.totalAmount,
+            maxClaims: drop.count,
+            splitMode: 'lucky' as const,
+            note: drop.note,
+            claims: [],
+            status: 'active' as const,
+            createdAt: new Date().toISOString(),
+          };
+          await store.saveChatAngpaos([newAngpao, ...angpaos]);
+
+          await store.createMessage({
+            senderId: drop.creatorId,
+            senderName: drop.creatorName,
+            roomId: drop.roomId,
+            text: `🧧 [Scheduled Angpao Drop Released!] ${drop.note} (${drop.totalAmount} ${drop.currency === 'wallet' ? 'PHP' : 'ChoyCoins'})`,
+            mediaType: 'text',
+          });
+        }
+
+        drop.status = 'executed';
+        await store.saveScheduledDrop(drop);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      broadcastSync('messages');
+      broadcastSync('users');
+    }
+  } catch (err) {
+    console.warn('[ScheduledDrops Background Runner] Error:', err);
+  }
+}, 10000);
+
+// ============================================================================
+// ONLINE BUSINESS INVOICING & PAYMENT LINKS API ROUTES
+// ============================================================================
+app.get('/api/choy/business/invoices', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const invoices = await store.listBusinessInvoices();
+    return res.json({ ok: true, invoices });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list business invoices' });
+  }
+});
+
+app.post('/api/choy/business/invoices', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const clientName = typeof req.body?.clientName === 'string' ? req.body.clientName.trim() : '';
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : 'Invoice';
+    const currency = (req.body?.currency === 'choy_wallet' ? 'choy_wallet' : 'wallet') as 'wallet' | 'choy_wallet';
+    const dueDate = typeof req.body?.dueDate === 'string' ? req.body.dueDate.trim() : new Date().toISOString().split('T')[0];
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+
+    if (!clientName) return res.status(400).json({ error: 'Client name is required' });
+    if (rawItems.length === 0) return res.status(400).json({ error: 'At least one invoice item is required' });
+
+    const items = rawItems.map((it: any) => ({
+      description: String(it?.description || 'Item').trim().slice(0, 160),
+      qty: Math.max(1, Number(it?.qty) || 1),
+      price: Math.max(0, Number(it?.price) || 0),
+    }));
+
+    const totalAmount: number = items.reduce((sum: number, it: any) => sum + (it.qty * it.price), 0);
+    if (totalAmount <= 0) return res.status(400).json({ error: 'Invoice total amount must be greater than 0' });
+
+    const invoice = {
+      id: `inv_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      merchantId: user.id,
+      merchantName: user.name,
+      clientName,
+      title,
+      items,
+      totalAmount,
+      currency,
+      status: 'pending' as const,
+      dueDate,
+      createdAt: new Date().toISOString(),
+    };
+
+    const current = await store.listBusinessInvoices();
+    const updated = await store.saveBusinessInvoices([invoice, ...current]);
+    return res.json({ ok: true, invoices: updated });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create business invoice' });
+  }
+});
+
+app.post('/api/choy/business/invoices/:id/pay', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const invoiceId = req.params.id;
+    const current = await store.listBusinessInvoices();
+    const inv = current.find((i) => i.id === invoiceId);
+
+    if (!inv) return res.status(404).json({ error: 'Invoice not found' });
+    if (inv.status === 'paid') return res.status(400).json({ error: 'Invoice is already paid' });
+
+    const payerDash = await store.getUserDashboard(user.id);
+    const merchantDash = await store.getUserDashboard(inv.merchantId);
+
+    const payerBalance = inv.currency === 'wallet' ? payerDash.walletBalance : payerDash.choyWalletBalance;
+    if (payerBalance < inv.totalAmount) {
+      return res.status(400).json({
+        error: `Insufficient ${inv.currency === 'wallet' ? 'PHP Cash' : 'ChoyCoins'} balance. You have ${payerBalance}, needed ${inv.totalAmount}.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const txId = `tx_inv_${Date.now().toString(36)}`;
+
+    if (inv.currency === 'wallet') {
+      payerDash.walletBalance = Math.round((payerDash.walletBalance - inv.totalAmount) * 100) / 100;
+    } else {
+      payerDash.choyWalletBalance = Math.round((payerDash.choyWalletBalance - inv.totalAmount) * 100) / 100;
+    }
+    payerDash.transactions = [
+      {
+        id: txId,
+        walletType: inv.currency as 'wallet' | 'choy_wallet',
+        kind: 'withdraw' as const,
+        amount: inv.totalAmount,
+        note: `Paid Business Invoice #${inv.id} (${inv.title}) to ${inv.merchantName}`,
+        createdAt: now,
+      },
+      ...(payerDash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(payerDash);
+
+    if (inv.currency === 'wallet') {
+      merchantDash.walletBalance = Math.round((merchantDash.walletBalance + inv.totalAmount) * 100) / 100;
+    } else {
+      merchantDash.choyWalletBalance = Math.round((merchantDash.choyWalletBalance + inv.totalAmount) * 100) / 100;
+    }
+    merchantDash.transactions = [
+      {
+        id: `${txId}_rec`,
+        walletType: inv.currency as 'wallet' | 'choy_wallet',
+        kind: 'topup' as const,
+        amount: inv.totalAmount,
+        note: `Invoice payment received from ${user.name} for ${inv.title}`,
+        createdAt: now,
+      },
+      ...(merchantDash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(merchantDash);
+
+    const updatedInvoices = current.map((i) =>
+      i.id === invoiceId
+        ? { ...i, status: 'paid' as const, paidAt: now, paidByUserId: user.id }
+        : i
+    );
+    const saved = await store.saveBusinessInvoices(updatedInvoices);
+
+    await store.addUserNotification(inv.merchantId, {
+      title: `Business Invoice Paid! (${inv.totalAmount} ${inv.currency === 'wallet' ? 'PHP' : 'ChoyCoins'}) 💰`,
+      message: `${user.name} paid invoice "${inv.title}". Funds credited to your dashboard!`,
+      category: 'wallet',
+      linkTab: 'wallet',
+    });
+
+    broadcastSync('users');
+    return res.json({ ok: true, invoices: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to pay invoice' });
+  }
+});
+
+app.delete('/api/choy/business/invoices/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const invoiceId = req.params.id;
+    const current = await store.listBusinessInvoices();
+    const inv = current.find((i) => i.id === invoiceId);
+    if (!inv) return res.status(404).json({ error: 'Invoice not found' });
+    if (inv.merchantId !== user.id && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Not authorized to delete this invoice' });
+    }
+
+    const next = current.filter((i) => i.id !== invoiceId);
+    const saved = await store.saveBusinessInvoices(next);
+    return res.json({ ok: true, invoices: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete invoice' });
+  }
+});
+
 startServer();
 
