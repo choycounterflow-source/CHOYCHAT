@@ -409,6 +409,12 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
   const [isDownloadingWav, setIsDownloadingWav] = useState(false);
   const [videoPreset, setVideoPreset] = useState<VideoPresetSync | null>(null);
 
+  // Fresh reel concepts interactive state
+  const [activeFreshConcept, setActiveFreshConcept] = useState<1 | 2 | 3>(1);
+  const [phoneDemoStep, setPhoneDemoStep] = useState<1 | 2 | 3>(1);
+  const [splitTestMode, setSplitTestMode] = useState<'juggling' | 'choy_chat'>('choy_chat');
+  const [storeUnboxItem, setStoreUnboxItem] = useState<0 | 1 | 2 | 3>(0);
+
   const videoSectionRef = useRef<HTMLDivElement | null>(null);
   const scriptAudioCtxRef = useRef<AudioContext | null>(null);
   const scriptVoiceSourcesRef = useRef<AudioBufferSourceNode[]>([]);
@@ -1685,6 +1691,348 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             </span>
           </div>
         </div>
+      </section>
+
+      {/* 3 Fresh Reel Concepts & 30-Second Demos Section */}
+      <section className="rounded-2xl border border-emerald-300 dark:border-emerald-700/80 bg-gradient-to-br from-white via-emerald-50/30 to-slate-50 dark:from-slate-900 dark:via-emerald-950/40 dark:to-slate-900 p-5 sm:p-7 space-y-6 shadow-sm">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-emerald-200 dark:border-emerald-800/80 pb-5">
+          <div className="space-y-1.5">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-300 text-xs font-extrabold uppercase tracking-wide">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>3 Fresh Reel Concepts &amp; Interactive Demos</span>
+            </div>
+            <h3 className="text-xl sm:text-2xl font-extrabold text-slate-950 dark:text-white">
+              Remixing Chat, Food &amp; Rewards Without Reshooting
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-2xl">
+              Test-drive the 3 proven video directions requested for Choy Chat: Real Phone Demo (Order in 30s), 1 Chat vs 3 Apps Test, and What I Found in Choy Store.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0">
+            {[
+              { id: 1, label: '1. Real Phone Demo' },
+              { id: 2, label: '2. 1 Chat vs 3 Apps' },
+              { id: 3, label: '3. Choy Store Unbox' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveFreshConcept(tab.id as 1 | 2 | 3)}
+                className={`px-3 py-2 rounded-lg text-xs font-bold transition whitespace-nowrap ${
+                  activeFreshConcept === tab.id
+                    ? 'bg-[#0D4F2B] text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Concept 1: Real Phone Demo (Order in 30s) */}
+        {activeFreshConcept === 1 && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+            <div className="lg:col-span-6 space-y-4">
+              <div className="inline-flex items-center gap-2 text-xs font-bold text-amber-600 dark:text-amber-400">
+                <span>Concept 1</span>
+                <span>•</span>
+                <span>High Trust &amp; Action-Oriented</span>
+              </div>
+              <h4 className="text-lg font-black text-slate-950 dark:text-white">
+                Real Phone Demo: Order Lunch in 30 Seconds
+              </h4>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                Film your phone over your shoulder at a table. Open with: <strong className="text-slate-900 dark:text-white">"I ordered lunch without leaving chat."</strong> Tap through Choy Chat marketplace, select a hot local kitchen dish, pay with Choy Wallet, and end with the delivered food on the table.
+              </p>
+
+              {/* Interactive Phone Screen Simulator */}
+              <div className="bg-slate-900 text-white p-4 rounded-2xl border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between text-xs text-slate-400 border-b border-slate-800 pb-2">
+                  <span>Simulated Phone Step {phoneDemoStep} of 3</span>
+                  <span className="text-emerald-400 font-bold">{phoneDemoStep === 3 ? '0:28 / 0:30 (Delivered! 🎉)' : `0:${phoneDemoStep * 10}s`}</span>
+                </div>
+
+                {phoneDemoStep === 1 && (
+                  <div className="space-y-2 py-2">
+                    <div className="text-xs font-bold text-emerald-400">Step 1: Open Chat &amp; Tap Neighborhood Store</div>
+                    <div className="bg-slate-800 p-3 rounded-xl text-xs space-y-1">
+                      <div className="font-bold text-white">💬 Choy Chat Group Chat</div>
+                      <div className="text-slate-300 text-[11px]">"Order ta lunch guys! Naa bag-ong luto sa Choy Kitchen."</div>
+                      <div className="mt-2 inline-block px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[11px] font-bold">
+                        👉 Tap Food Store Tab
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {phoneDemoStep === 2 && (
+                  <div className="space-y-2 py-2">
+                    <div className="text-xs font-bold text-emerald-400">Step 2: Select Local Kitchen Meal &amp; Pay</div>
+                    <div className="bg-slate-800 p-3 rounded-xl text-xs space-y-1">
+                      <div className="font-bold text-white">🍜 Crispy Sisig &amp; Garlic Rice Meal (PHP 180)</div>
+                      <div className="text-slate-300 text-[11px]">Paid securely via Choy Wallet (No extra apps needed!)</div>
+                      <div className="mt-2 inline-block px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[11px] font-bold">
+                        ⚡ 1-Tap Checkout Confirmed
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {phoneDemoStep === 3 && (
+                  <div className="space-y-2 py-2">
+                    <div className="text-xs font-bold text-emerald-400">Step 3: Food Delivered on Table!</div>
+                    <div className="bg-emerald-950/80 border border-emerald-600 p-3 rounded-xl text-xs space-y-1">
+                      <div className="font-bold text-emerald-300">🎉 Order Delivered in 28 Seconds!</div>
+                      <div className="text-emerald-100 text-[11px]">"See? One fast app for chat, food, and rewards without switching apps."</div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setPhoneDemoStep((prev) => (prev > 1 ? ((prev - 1) as 1 | 2 | 3) : 3))}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold"
+                  >
+                    ← Prev Step
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPhoneDemoStep((prev) => (prev < 3 ? ((prev + 1) as 1 | 2 | 3) : 1))}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold"
+                  >
+                    {phoneDemoStep === 3 ? 'Restart Demo ⟳' : 'Next Step →'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 bg-slate-50 dark:bg-slate-950 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+              <h5 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
+                Reel Script &amp; Production Checklist
+              </h5>
+              <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300 font-mono bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div>[0-3s HOOK] "I ordered lunch without leaving chat."</div>
+                <div>[3-15s BODY] Show thumb tapping Choy Chat marketplace &amp; selecting hot food.</div>
+                <div>[15-25s WALLET] Tap Choy Wallet instantaneous checkout.</div>
+                <div>[25-30s OUTRO] Reveal delivered food on table. "One app does it all."</div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopy(
+                    'I ordered lunch without leaving chat. Watch this 30-second walkthrough of Choy Chat — private messaging, local neighborhood food store, and Choy Wallet in one app. Try it free today!',
+                    'copy_concept_1',
+                    'Concept 1 script'
+                  )
+                }
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+              >
+                {copiedKey === 'copy_concept_1' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedKey === 'copy_concept_1' ? 'Script Copied!' : 'Copy Reel 1 Script'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Concept 2: 1 Chat vs 3 Apps Test */}
+        {activeFreshConcept === 2 && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+            <div className="lg:col-span-6 space-y-4">
+              <div className="inline-flex items-center gap-2 text-xs font-bold text-amber-600 dark:text-amber-400">
+                <span>Concept 2</span>
+                <span>•</span>
+                <span>Split Comparison Hook</span>
+              </div>
+              <h4 className="text-lg font-black text-slate-950 dark:text-white">
+                1 Chat vs 3 Apps Test (Split Comparison)
+              </h4>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                Left side: Juggling messaging app + food delivery app + rewards app with frustration. Right side: Just <strong className="text-slate-900 dark:text-white">Choy Chat</strong> doing everything smoothly in 1 tap. Open with: <strong className="text-slate-900 dark:text-white">"Stop switching between 3 different apps."</strong>
+              </p>
+
+              {/* Interactive Split Comparison Toggle */}
+              <div className="bg-slate-900 text-white p-4 rounded-2xl border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between text-xs text-slate-400 border-b border-slate-800 pb-2">
+                  <span>Interactive Split Test Simulator</span>
+                  <span className="text-emerald-400 font-bold">{splitTestMode === 'juggling' ? 'Left Side: 3 Apps Nightmare 😩' : 'Right Side: Choy Chat Flow 🔥'}</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setSplitTestMode('juggling')}
+                    className={`p-3 rounded-xl border text-left transition space-y-1 ${
+                      splitTestMode === 'juggling'
+                        ? 'bg-rose-950/80 border-rose-500 text-white'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <div className="font-bold text-xs text-rose-300">❌ 3 Apps Routine</div>
+                    <div className="text-[11px] text-slate-300">App 1 (Chat) ➔ App 2 (Food) ➔ App 3 (Rewards). Slow &amp; tedious!</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSplitTestMode('choy_chat')}
+                    className={`p-3 rounded-xl border text-left transition space-y-1 ${
+                      splitTestMode === 'choy_chat'
+                        ? 'bg-emerald-950/80 border-emerald-500 text-white'
+                        : 'bg-slate-800 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <div className="font-bold text-xs text-emerald-300">✅ Choy Chat (1 App)</div>
+                    <div className="text-[11px] text-slate-300">Chat + Food + Rewards in ONE unified fast interface!</div>
+                  </button>
+                </div>
+
+                <div className="text-xs text-center text-slate-400 pt-1">
+                  {splitTestMode === 'juggling'
+                    ? '"Why open three separate apps when Choy Chat handles chat, food orders, and coin rewards in one screen?"'
+                    : '"Boom! Chatting with friends, ordering local food, and claiming Choy Coins without leaving the app."'}
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 bg-slate-50 dark:bg-slate-950 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+              <h5 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
+                Reel Script &amp; Split Screen Setup
+              </h5>
+              <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300 font-mono bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div>[0-3s HOOK] "Stop switching between 3 different apps for chat and food."</div>
+                <div>[3-15s LEFT SIDE] Show someone confused toggling multiple heavy apps.</div>
+                <div>[15-25s RIGHT SIDE] Show clean Choy Chat flow in 1 fast screen.</div>
+                <div>[25-30s CTA] "One app does it all. Download Choy Chat free today!"</div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopy(
+                    'Stop switching between 3 different apps. Watch how Choy Chat combines private chat, neighborhood food ordering, and real rewards in one fast screen. Try it free today!',
+                    'copy_concept_2',
+                    'Concept 2 script'
+                  )
+                }
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+              >
+                {copiedKey === 'copy_concept_2' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedKey === 'copy_concept_2' ? 'Script Copied!' : 'Copy Reel 2 Script'}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Concept 3: What I Found in Choy Store */}
+        {activeFreshConcept === 3 && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+            <div className="lg:col-span-6 space-y-4">
+              <div className="inline-flex items-center gap-2 text-xs font-bold text-amber-600 dark:text-amber-400">
+                <span>Concept 3</span>
+                <span>•</span>
+                <span>Unboxing &amp; Rewards Showcase</span>
+              </div>
+              <h4 className="text-lg font-black text-slate-950 dark:text-white">
+                What I Found in Choy Store (Unboxing Look)
+              </h4>
+              <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                Unbox-style look at the rewards from your last scene. Open with: <strong className="text-slate-900 dark:text-white">"These are inside Choy Store."</strong> Talk through how to redeem Choy Coins for GCash vouchers, mobile load, insulated tumblers, and heavyweight hoodies right inside the app.
+              </p>
+
+              {/* Interactive Unboxing Carousel */}
+              <div className="bg-slate-900 text-white p-4 rounded-2xl border border-slate-800 space-y-3">
+                <div className="flex items-center justify-between text-xs text-slate-400 border-b border-slate-800 pb-2">
+                  <span>Choy Store Item Showcase ({storeUnboxItem + 1} / 4)</span>
+                  <span className="text-amber-400 font-bold">Redeemable with Choy Coins</span>
+                </div>
+
+                {storeUnboxItem === 0 && (
+                  <div className="bg-slate-800 p-4 rounded-xl space-y-2 text-xs">
+                    <div className="flex items-center justify-between font-bold text-white">
+                      <span>🥤 Insulated Steel Tumbler</span>
+                      <span className="text-emerald-400">1,200 Coins</span>
+                    </div>
+                    <p className="text-slate-300 text-[11px]">Matte green finish, keeps coffee hot for 12 hours. Claimed instantly via Choy Store redemption code.</p>
+                  </div>
+                )}
+
+                {storeUnboxItem === 1 && (
+                  <div className="bg-slate-800 p-4 rounded-xl space-y-2 text-xs">
+                    <div className="flex items-center justify-between font-bold text-white">
+                      <span>🧥 Heavyweight Emerald Hoodie</span>
+                      <span className="text-emerald-400">2,500 Coins</span>
+                    </div>
+                    <p className="text-slate-300 text-[11px]">Premium fleece cotton with embroidered Choy Chat badge. Delivered to your doorstep!</p>
+                  </div>
+                )}
+
+                {storeUnboxItem === 2 && (
+                  <div className="bg-slate-800 p-4 rounded-xl space-y-2 text-xs">
+                    <div className="flex items-center justify-between font-bold text-white">
+                      <span>🍰 Artisan Cafe Treat Box</span>
+                      <span className="text-emerald-400">800 Coins</span>
+                    </div>
+                    <p className="text-slate-300 text-[11px]">Fresh pastries &amp; local coffee bundle delivered from partner neighborhood kitchens.</p>
+                  </div>
+                )}
+
+                {storeUnboxItem === 3 && (
+                  <div className="bg-slate-800 p-4 rounded-xl space-y-2 text-xs">
+                    <div className="flex items-center justify-between font-bold text-white">
+                      <span>💵 Instant GCash &amp; Load Vouchers</span>
+                      <span className="text-emerald-400">300+ Coins</span>
+                    </div>
+                    <p className="text-slate-300 text-[11px]">Instant mobile load and GCash cash-in vouchers sent straight to your wallet.</p>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setStoreUnboxItem((prev) => (prev > 0 ? ((prev - 1) as 0 | 1 | 2 | 3) : 3))}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold"
+                  >
+                    ← Prev Item
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStoreUnboxItem((prev) => (prev < 3 ? ((prev + 1) as 0 | 1 | 2 | 3) : 0))}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold"
+                  >
+                    {storeUnboxItem === 3 ? 'Restart Unbox ⟳' : 'Next Item →'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 bg-slate-50 dark:bg-slate-950 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+              <h5 className="text-xs font-black text-slate-900 dark:text-white uppercase tracking-wider">
+                Reel Script &amp; Unboxing Guide
+              </h5>
+              <div className="space-y-2 text-xs text-slate-700 dark:text-slate-300 font-mono bg-white dark:bg-slate-900 p-3.5 rounded-xl border border-slate-200 dark:border-slate-800">
+                <div>[0-3s HOOK] "These are inside Choy Store."</div>
+                <div>[3-15s UNBOX] Show tumbler, hoodie, and cafe box items up close.</div>
+                <div>[15-25s EARN] Explain how chatting and inviting friends earns Choy Coins.</div>
+                <div>[25-30s OUTRO] "Check out CHOY STORE inside the app today!"</div>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  void handleCopy(
+                    'These are inside Choy Store! Watch how easy it is to turn your Choy Coins into insulated tumblers, hoodies, cafe boxes, and GCash vouchers. Open Choy Store inside Choy Chat today!',
+                    'copy_concept_3',
+                    'Concept 3 script'
+                  )
+                }
+                className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+              >
+                {copiedKey === 'copy_concept_3' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedKey === 'copy_concept_3' ? 'Script Copied!' : 'Copy Reel 3 Script'}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );

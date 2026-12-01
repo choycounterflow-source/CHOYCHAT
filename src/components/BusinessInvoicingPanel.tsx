@@ -129,8 +129,12 @@ export const BusinessInvoicingPanel: React.FC<BusinessInvoicingPanelProps> = ({ 
     }
   };
 
+  const [payingId, setPayingId] = useState<string | null>(null);
+
   const handlePayInvoice = async (invoiceId: string) => {
+    if (payingId) return; // Prevent double tap
     setError(null);
+    setPayingId(invoiceId);
     try {
       const res = await fetch(`/api/choy/business/invoices/${invoiceId}/pay`, {
         method: 'POST',
@@ -145,6 +149,8 @@ export const BusinessInvoicingPanel: React.FC<BusinessInvoicingPanelProps> = ({ 
       setTimeout(() => setSuccess(null), 4000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to pay invoice.');
+    } finally {
+      setPayingId(null);
     }
   };
 
@@ -394,11 +400,14 @@ export const BusinessInvoicingPanel: React.FC<BusinessInvoicingPanelProps> = ({ 
                       {!isPaid && (
                         <button
                           type="button"
+                          disabled={payingId === inv.id}
                           onClick={() => handlePayInvoice(inv.id)}
-                          className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-xs transition inline-flex items-center gap-1"
+                          className={`px-3.5 py-1.5 rounded-lg text-white text-xs font-bold shadow-xs transition inline-flex items-center gap-1 ${
+                            payingId === inv.id ? 'bg-emerald-400 opacity-70 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-500'
+                          }`}
                         >
                           <DollarSign className="w-3.5 h-3.5" />
-                          <span>Pay Now ({inv.currency === 'wallet' ? 'PHP' : 'ChoyCoins'})</span>
+                          <span>{payingId === inv.id ? 'Processing...' : `Pay Now (${inv.currency === 'wallet' ? 'PHP' : 'ChoyCoins'})`}</span>
                         </button>
                       )}
                       <button
