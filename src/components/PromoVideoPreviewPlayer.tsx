@@ -29,14 +29,23 @@ import {
   type PromoVoiceId,
 } from '../utils/promoAudioEngine';
 
+export interface VideoPresetSync {
+  clipMode: 'all' | 0 | 1 | 2;
+  voiceName: PromoVoiceId;
+  musicStyle: PromoMusicStyle;
+  nonce: number;
+}
+
 interface PromoVideoPreviewPlayerProps {
   referralCode?: string;
   inviteUrl: string;
   lang: PromoLanguage;
   authToken?: string | null;
+  externalPreset?: VideoPresetSync | null;
 }
 
 type VideoAspectFormat = '9:16' | '16:9';
+type ClipMode = 'all' | 0 | 1 | 2;
 
 interface VideoScene {
   id: string;
@@ -131,8 +140,33 @@ const SCENES: VideoScene[] = [
   },
 ];
 
-function buildVideoVoiceScript(lang: PromoLanguage, referralCode: string): string {
-  const codeLine = referralCode ? ` Use code ${referralCode} when you register today!` : ' Create your free account today!';
+function buildVideoVoiceScript(
+  lang: PromoLanguage,
+  referralCode: string,
+  clipMode: ClipMode = 'all'
+): string {
+  const codeLine = referralCode
+    ? ` Use code ${referralCode} when you register today!`
+    : ' Create your free account today!';
+
+  if (clipMode === 0) {
+    return lang === 'english'
+      ? `Meet Choy Chat — one fast app for private chat, HD video calls, neighborhood food delivery, and real Choy Store rewards.${codeLine}`
+      : `Apil na sa Choy Chat! Usa ka app lang para sa libre chat, HD video call, local food delivery, ug CHOY STORE rewards.${codeLine}`;
+  }
+
+  if (clipMode === 1) {
+    return lang === 'english'
+      ? `Invite five friends to Choy Chat and automatically unlock 120 Choy Coins plus free one-month Starter and Enterprise VIP Crowns in your Achievement Table!${codeLine}`
+      : `Pag-invite ug lima ka friends sa Choy Chat para maka-kuha ug 120 Choy Coins plus libre nga 1-Month Starter ug Enterprise VIP Crowns sa imong Achievement Table!${codeLine}`;
+  }
+
+  if (clipMode === 2) {
+    return lang === 'english'
+      ? `Turn your Choy Coins into real rewards at CHOY STORE — redeem GCash vouchers, mobile load, insulated tumblers, hoodies, and cafe treats anytime!${codeLine}`
+      : `I-baylo imong Choy Coins sa CHOY STORE ug tinuod nga rewards sama sa GCash vouchers, mobile load, tumblers, hoodies, ug cafe boxes!${codeLine}`;
+  }
+
   if (lang === 'english') {
     return `Welcome to Choy Chat! Private messaging, HD video calls, fresh local food delivery, and real rewards in one fast app. Invite five friends and automatically unlock 120 Choy Coins plus two free monthly VIP Crowns in your Achievement Table. Redeem coins anytime at CHOY STORE for mobile load, GCash vouchers, and exclusive gear.${codeLine}`;
   }
@@ -315,8 +349,10 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   inviteUrl,
   lang,
   authToken,
+  externalPreset,
 }) => {
   const [format, setFormat] = useState<VideoAspectFormat>('9:16');
+  const [clipMode, setClipMode] = useState<ClipMode>('all');
   const [musicStyle, setMusicStyle] = useState<PromoMusicStyle>('upbeat_pop');
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [voiceName, setVoiceName] = useState<PromoVoiceId>('Kore');
@@ -338,7 +374,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   const liveMusicGainRef = useRef<GainNode | null>(null);
 
   const effectiveCode = referralCode.trim().toUpperCase();
-  const sceneDurationMs = 3600;
+  const sceneDurationMs = clipMode === 'all' ? 3600 : 6000;
 
   const stopLiveAudio = useCallback(() => {
     stopBrowserSpeech();
@@ -379,7 +415,24 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       setIsPlaying(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [musicStyle, voiceEnabled, voiceName, lang]);
+  }, [musicStyle, voiceEnabled, voiceName, lang, clipMode]);
+
+  useEffect(() => {
+    if (!externalPreset) return;
+    stopLiveAudio();
+    setIsPlaying(false);
+    setClipMode(externalPreset.clipMode);
+    setVoiceEnabled(true);
+    setVoiceName(externalPreset.voiceName);
+    setMusicStyle(externalPreset.musicStyle);
+    setCurrentSceneIdx(externalPreset.clipMode === 'all' ? 0 : externalPreset.clipMode);
+    setProgress(0);
+    setFeedback(
+      externalPreset.clipMode === 'all'
+        ? 'Loaded Full 3-Scene Reel with AI Voiceover & Background Music.'
+        : `Loaded Poster 0${externalPreset.clipMode + 1} Video with ${externalPreset.voiceName} Voiceover & Background Music.`
+    );
+  }, [externalPreset, stopLiveAudio]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -389,7 +442,11 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     const timer = window.setInterval(() => {
       setProgress((prev) => {
         if (prev + stepPct >= 100) {
-          setCurrentSceneIdx((idx) => (idx + 1) % SCENES.length);
+          if (clipMode === 'all') {
+            setCurrentSceneIdx((idx) => (idx + 1) % SCENES.length);
+          } else {
+            setCurrentSceneIdx(clipMode);
+          }
           return 0;
         }
         return prev + stepPct;
@@ -397,7 +454,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     }, intervalMs);
 
     return () => window.clearInterval(timer);
-  }, [isPlaying]);
+  }, [isPlaying, clipMode, sceneDurationMs]);
 
   const handleTogglePlay = async () => {
     if (isPlaying) {
@@ -428,7 +485,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       let usedBrowserVoiceFallback = false;
 
       if (voiceEnabled) {
-        const script = buildVideoVoiceScript(lang, effectiveCode);
+        const script = buildVideoVoiceScript(lang, effectiveCode, clipMode);
         const { wavBuffer } = await fetchPromoVoiceoverWav({
           text: script,
           voiceName,
@@ -464,7 +521,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         vSrc.start(ctx.currentTime + 0.12);
         liveVoiceSourceRef.current = vSrc;
       } else if (usedBrowserVoiceFallback) {
-        speakBrowserAdFallback(buildVideoVoiceScript(lang, effectiveCode));
+        speakBrowserAdFallback(buildVideoVoiceScript(lang, effectiveCode, clipMode));
       }
 
       setIsPlaying(true);
@@ -476,7 +533,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
   };
 
   const renderPromoVideoFile = useCallback(async (): Promise<{ blob: Blob; ext: 'mp4' | 'webm' }> => {
-    const cacheKey = `${format}_${lang}_${effectiveCode}_${inviteUrl}_${musicStyle}_${voiceEnabled ? voiceName : 'novoice'}`;
+    const cacheKey = `${format}_${clipMode}_${lang}_${effectiveCode}_${inviteUrl}_${musicStyle}_${voiceEnabled ? voiceName : 'novoice'}`;
     if (lastVideoBlobRef.current && lastVideoBlobRef.current.key === cacheKey) {
       return { blob: lastVideoBlobRef.current.blob, ext: lastVideoBlobRef.current.ext };
     }
@@ -505,7 +562,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     let decodedVoiceBuffer: AudioBuffer | null = null;
 
     if (voiceEnabled && exportAudioCtx) {
-      const voiceScript = buildVideoVoiceScript(lang, effectiveCode);
+      const voiceScript = buildVideoVoiceScript(lang, effectiveCode, clipMode);
       const { wavBuffer } = await fetchPromoVoiceoverWav({
         text: voiceScript,
         voiceName,
@@ -522,12 +579,13 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     }
 
     const videoStream = canvas.captureStream(30);
+    const minDurationMs = clipMode === 'all' ? 8400 : 5400;
     const totalMs = Math.max(
-      8400,
-      decodedVoiceBuffer ? Math.ceil(decodedVoiceBuffer.duration * 1000) + 900 : 8400
+      minDurationMs,
+      decodedVoiceBuffer ? Math.ceil(decodedVoiceBuffer.duration * 1000) + 900 : minDurationMs
     );
     const totalSec = totalMs / 1000;
-    const perSceneMs = totalMs / SCENES.length;
+    const perSceneMs = clipMode === 'all' ? totalMs / SCENES.length : totalMs;
 
     if (exportAudioCtx) {
       try {
@@ -605,12 +663,13 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         setExportProgress(pct);
 
         if (elapsed >= totalMs) {
+          const finalScene = clipMode === 'all' ? SCENES.length - 1 : clipMode;
           drawVideoFrame(
             ctx,
             width,
             height,
             loadedImages,
-            SCENES.length - 1,
+            finalScene,
             1,
             lang,
             effectiveCode,
@@ -621,8 +680,14 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
           return;
         }
 
-        const sIdx = Math.min(SCENES.length - 1, Math.floor(elapsed / perSceneMs));
-        const sProg = (elapsed % perSceneMs) / perSceneMs;
+        const sIdx =
+          clipMode === 'all'
+            ? Math.min(SCENES.length - 1, Math.floor(elapsed / perSceneMs))
+            : clipMode;
+        const sProg =
+          clipMode === 'all'
+            ? (elapsed % perSceneMs) / perSceneMs
+            : Math.min(1, elapsed / totalMs);
         drawVideoFrame(
           ctx,
           width,
@@ -644,7 +709,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
     const blob = await blobPromise;
     lastVideoBlobRef.current = { key: cacheKey, blob, ext };
     return { blob, ext };
-  }, [format, lang, effectiveCode, inviteUrl, musicStyle, voiceEnabled, voiceName, authToken]);
+  }, [format, clipMode, lang, effectiveCode, inviteUrl, musicStyle, voiceEnabled, voiceName, authToken]);
 
   const handleDownloadVideo = async () => {
     stopLiveAudio();
@@ -1007,19 +1072,40 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
             </div>
           </div>
 
-          {/* Scene Selector */}
+          {/* Scene / Clip Selector */}
           <div className="space-y-2">
-            <div className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Scenes Included in Video Export
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Video Clip Mode
+              </span>
+              <button
+                type="button"
+                disabled={Boolean(exportingAction)}
+                onClick={() => {
+                  setClipMode('all');
+                  setCurrentSceneIdx(0);
+                  setProgress(0);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                  clipMode === 'all'
+                    ? 'bg-[#0D4F2B] text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                All 3 Scenes Reel
+              </button>
             </div>
             <div className="space-y-1.5">
               {SCENES.map((s, idx) => {
-                const active = idx === currentSceneIdx;
+                const typedIdx = idx as 0 | 1 | 2;
+                const active = clipMode === typedIdx || (clipMode === 'all' && idx === currentSceneIdx);
                 return (
                   <button
                     key={s.id}
                     type="button"
+                    disabled={Boolean(exportingAction)}
                     onClick={() => {
+                      setClipMode(typedIdx);
                       setCurrentSceneIdx(idx);
                       setProgress(0);
                     }}
@@ -1031,7 +1117,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                        Scene {s.step}
+                        {clipMode === typedIdx ? `Solo Poster ${s.step} Video` : `Scene ${s.step}`}
                       </div>
                       <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                         {s.title[lang]}

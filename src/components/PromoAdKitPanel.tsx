@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Download,
+  Film,
   Image as ImageIcon,
   Loader2,
   Megaphone,
@@ -18,7 +19,7 @@ import {
 import posterAllInOneImg from '../assets/images/promo_poster_allinone_1796099796317.jpg';
 import posterRewardsImg from '../assets/images/promo_poster_rewards_1796099796971.jpg';
 import posterStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
-import { PromoVideoPreviewPlayer } from './PromoVideoPreviewPlayer';
+import { PromoVideoPreviewPlayer, type VideoPresetSync } from './PromoVideoPreviewPlayer';
 import {
   fetchPromoVoiceoverWav,
   PROMO_MUSIC_OPTIONS,
@@ -44,11 +45,15 @@ interface PromoAdKitPanelProps {
 
 interface PosterTemplate {
   id: PromoPosterId;
+  sceneIdx: 0 | 1 | 2;
   issue: string;
   label: string;
   image: string;
   imageAlt: string;
   accentHex: string;
+  defaultVoice: PromoVoiceId;
+  defaultMusic: PromoMusicStyle;
+  voiceoverScript: Record<PromoLanguage, string>;
   kicker: Record<PromoLanguage, string>;
   headline: Record<PromoLanguage, string>;
   subheadline: Record<PromoLanguage, string>;
@@ -56,14 +61,29 @@ interface PosterTemplate {
   cta: Record<PromoLanguage, string>;
 }
 
+const SCRIPT_AUDIO_PRESETS: Record<PromoScriptId, { voice: PromoVoiceId; music: PromoMusicStyle }> = {
+  facebook: { voice: 'Kore', music: 'upbeat_pop' },
+  messenger: { voice: 'Zephyr', music: 'warm_cafe' },
+  tiktok: { voice: 'Puck', music: 'hype_beat' },
+};
+
 const POSTER_TEMPLATES: PosterTemplate[] = [
   {
     id: 'all_in_one',
+    sceneIdx: 0,
     issue: '01',
     label: 'All-in-One App Poster',
     image: posterAllInOneImg,
     imageAlt: 'Friends at a sunlit local cafe using Choy Chat over coffee and freshly cooked meals',
     accentHex: '#EA580C',
+    defaultVoice: 'Kore',
+    defaultMusic: 'upbeat_pop',
+    voiceoverScript: {
+      bisaya:
+        'Kapoy na mag-balhin-balhin ug app? Sulayi ang Choy Chat! Usa ka app lang para sa libre nga private chat, HD video call, food store delivery, ug CHOY STORE rewards. Apil na karon!',
+      english:
+        'Tired of switching between five different apps? Meet Choy Chat — one fast app for private chat, HD video calls, neighborhood food delivery, and real CHOY STORE rewards. Join free today!',
+    },
     kicker: {
       bisaya: 'CHOY CHAT · CHAT · FOOD · WALLET · REWARDS',
       english: 'CHOY CHAT · MESSAGING · FOOD · WALLET · REWARDS',
@@ -97,11 +117,20 @@ const POSTER_TEMPLATES: PosterTemplate[] = [
   },
   {
     id: 'invite_earn',
+    sceneIdx: 1,
     issue: '02',
     label: 'Invite & Earn Crown Poster',
     image: posterRewardsImg,
     imageAlt: 'Gold Choy reward coins and emerald metallic VIP Crown membership card beside a smartphone',
     accentHex: '#D97706',
+    defaultVoice: 'Puck',
+    defaultMusic: 'hype_beat',
+    voiceoverScript: {
+      bisaya:
+        'Gusto ka ug libre coins ug VIP Crowns? Pag-invite ug lima ka friends sa Choy Chat! Kuha dayon ug 20, 40, ug 60 Choy Coins plus libre 1-Month Starter ug Enterprise VIP Crown automatic sa imong Achievement Table!',
+      english:
+        'Want free Choy Coins and VIP Crowns? Invite five friends to Choy Chat and automatically unlock 120 Choy Coins plus free one-month Starter and Enterprise VIP Crown coupons in your Achievement Table!',
+    },
     kicker: {
       bisaya: 'INVITE & EARN · AUTOMATIC ACHIEVEMENT REWARDS',
       english: 'INVITE & EARN · AUTOMATIC ACHIEVEMENT REWARDS',
@@ -135,11 +164,20 @@ const POSTER_TEMPLATES: PosterTemplate[] = [
   },
   {
     id: 'choy_store',
+    sceneIdx: 2,
     issue: '03',
     label: 'CHOY STORE Redeem Poster',
     image: posterStoreImg,
     imageAlt: 'Matte tumbler, heavyweight green hoodie, artisan pastry box, and metallic reward voucher card',
     accentHex: '#0D4F2B',
+    defaultVoice: 'Zephyr',
+    defaultMusic: 'warm_cafe',
+    voiceoverScript: {
+      bisaya:
+        'I-baylo imong natigom nga Choy Coins sa CHOY STORE ug tinuod nga premyo — GCash vouchers, prepaid load, insulated tumblers, hoodies, ug cafe boxes nga pwede nimo ma-track anytime!',
+      english:
+        'Turn your Choy Coins into real everyday rewards inside CHOY STORE! Redeem instant GCash vouchers, mobile load, insulated tumblers, heavyweight hoodies, and artisan cafe treats anytime.',
+    },
     kicker: {
       bisaya: 'CHOY STORE · COINS TO REAL REWARDS',
       english: 'CHOY STORE · TURN CHOY COINS INTO REWARDS',
@@ -363,17 +401,19 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [scriptVoice, setScriptVoice] = useState<PromoVoiceId>('Kore');
   const [scriptMusic, setScriptMusic] = useState<PromoMusicStyle>('upbeat_pop');
-  const [isLoadingScriptAudio, setIsLoadingScriptAudio] = useState(false);
-  const [isPlayingScriptAudio, setIsPlayingScriptAudio] = useState(false);
+  const [loadingAudioKey, setLoadingAudioKey] = useState<string | null>(null);
+  const [playingAudioKey, setPlayingAudioKey] = useState<string | null>(null);
   const [isDownloadingWav, setIsDownloadingWav] = useState(false);
+  const [videoPreset, setVideoPreset] = useState<VideoPresetSync | null>(null);
 
+  const videoSectionRef = useRef<HTMLDivElement | null>(null);
   const scriptAudioCtxRef = useRef<AudioContext | null>(null);
   const scriptVoiceSourceRef = useRef<AudioBufferSourceNode | null>(null);
   const scriptMusicGainRef = useRef<GainNode | null>(null);
   const scriptStopTimerRef = useRef<number | null>(null);
   const scriptPlaybackRunIdRef = useRef(0);
 
-  const stopScriptAudio = useCallback(() => {
+  const stopAllPanelAudio = useCallback(() => {
     scriptPlaybackRunIdRef.current += 1;
     stopBrowserSpeech();
     if (scriptStopTimerRef.current !== null) {
@@ -403,19 +443,25 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       scriptAudioCtxRef.current = null;
       ctx.close().catch(() => undefined);
     }
-    setIsLoadingScriptAudio(false);
-    setIsPlayingScriptAudio(false);
+    setLoadingAudioKey(null);
+    setPlayingAudioKey(null);
   }, []);
 
   useEffect(() => {
-    stopScriptAudio();
-  }, [activeScriptId, lang, stopScriptAudio]);
+    stopAllPanelAudio();
+  }, [activeScriptId, lang, stopAllPanelAudio]);
+
+  useEffect(() => {
+    const preset = SCRIPT_AUDIO_PRESETS[activeScriptId];
+    setScriptVoice(preset.voice);
+    setScriptMusic(preset.music);
+  }, [activeScriptId]);
 
   useEffect(() => {
     return () => {
-      stopScriptAudio();
+      stopAllPanelAudio();
     };
-  }, [stopScriptAudio]);
+  }, [stopAllPanelAudio]);
 
   useEffect(() => {
     if (referralCode) {
@@ -643,17 +689,22 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
     }
   };
 
-  const handlePlayScriptAudio = async () => {
-    if (isPlayingScriptAudio || isLoadingScriptAudio) {
-      stopScriptAudio();
-      return;
-    }
+  const playVoicePlusMusic = async (params: {
+    audioKey: string;
+    label: string;
+    text: string;
+    voiceName: PromoVoiceId;
+    musicStyle: PromoMusicStyle;
+  }) => {
+    const isSameActive =
+      playingAudioKey === params.audioKey || loadingAudioKey === params.audioKey;
+    stopAllPanelAudio();
+    if (isSameActive) return;
 
-    const activeScript = scripts[activeScriptId];
     const runId = scriptPlaybackRunIdRef.current + 1;
     scriptPlaybackRunIdRef.current = runId;
 
-    setIsLoadingScriptAudio(true);
+    setLoadingAudioKey(params.audioKey);
     setStatusMessage(null);
 
     try {
@@ -663,8 +714,8 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
           : 'Upbeat, friendly, persuasive commercial narrator';
 
       const { wavBuffer, error } = await fetchPromoVoiceoverWav({
-        text: activeScript.text,
-        voiceName: scriptVoice,
+        text: params.text,
+        voiceName: params.voiceName,
         style: voiceStyle,
         authToken,
       });
@@ -690,13 +741,13 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         const totalDuration = Math.max(4, decodedVoice.duration + 0.8);
         const startAt = ctx.currentTime + 0.08;
 
-        if (scriptMusic !== 'none') {
+        if (params.musicStyle !== 'none') {
           scriptMusicGainRef.current = schedulePromoMusicTrack(
             ctx,
             ctx.destination,
             startAt,
             totalDuration,
-            scriptMusic,
+            params.musicStyle,
             0.22
           );
         }
@@ -711,59 +762,96 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         voiceSrc.start(startAt);
         scriptVoiceSourceRef.current = voiceSrc;
 
-        setIsLoadingScriptAudio(false);
-        setIsPlayingScriptAudio(true);
+        setLoadingAudioKey(null);
+        setPlayingAudioKey(params.audioKey);
         setStatusMessage(
-          `Playing ${activeScript.title} with ${scriptVoice} voiceover${
-            scriptMusic !== 'none' ? ' + background beat' : ''
+          `Playing ${params.label} with ${params.voiceName} voiceover${
+            params.musicStyle !== 'none' ? ' + background music' : ''
           }.`
         );
 
         scriptStopTimerRef.current = window.setTimeout(() => {
           if (scriptPlaybackRunIdRef.current === runId) {
-            stopScriptAudio();
+            stopAllPanelAudio();
           }
         }, Math.ceil((totalDuration + 0.25) * 1000));
         return;
       }
 
-      // Fallback: play Web Audio music bed + browser Web Speech synthesis
-      const fallbackDuration = 22;
+      const fallbackDuration = 20;
       const startAt = ctx.currentTime + 0.08;
-      if (scriptMusic !== 'none') {
+      if (params.musicStyle !== 'none') {
         scriptMusicGainRef.current = schedulePromoMusicTrack(
           ctx,
           ctx.destination,
           startAt,
           fallbackDuration,
-          scriptMusic,
+          params.musicStyle,
           0.2
         );
       }
 
-      setIsLoadingScriptAudio(false);
-      setIsPlayingScriptAudio(true);
+      setLoadingAudioKey(null);
+      setPlayingAudioKey(params.audioKey);
       setStatusMessage(
         error
-          ? `${error} Playing with background music & device voice.`
-          : 'Playing ad script with background music & device voice.'
+          ? `${error} Playing ${params.label} with background music & device voice.`
+          : `Playing ${params.label} with background music & device voice.`
       );
 
-      speakBrowserAdFallback(activeScript.text, () => {
+      speakBrowserAdFallback(params.text, () => {
         if (scriptPlaybackRunIdRef.current === runId) {
-          stopScriptAudio();
+          stopAllPanelAudio();
         }
       });
 
       scriptStopTimerRef.current = window.setTimeout(() => {
         if (scriptPlaybackRunIdRef.current === runId) {
-          stopScriptAudio();
+          stopAllPanelAudio();
         }
       }, (fallbackDuration + 0.5) * 1000);
     } catch {
-      stopScriptAudio();
-      setStatusMessage('Unable to start script audio playback right now.');
+      stopAllPanelAudio();
+      setStatusMessage('Unable to start audio playback right now.');
     }
+  };
+
+  const handlePlayScriptAudio = () => {
+    const activeScript = scripts[activeScriptId];
+    return playVoicePlusMusic({
+      audioKey: `script_${activeScriptId}`,
+      label: activeScript.title,
+      text: activeScript.text,
+      voiceName: scriptVoice,
+      musicStyle: scriptMusic,
+    });
+  };
+
+  const handlePlayPosterAudio = (poster: PosterTemplate) => {
+    const codeSuffix = effectiveCode
+      ? lang === 'bisaya'
+        ? ` Gamita ang referral code ${effectiveCode}!`
+        : ` Use referral code ${effectiveCode}!`
+      : '';
+    return playVoicePlusMusic({
+      audioKey: `poster_${poster.id}`,
+      label: poster.label,
+      text: `${poster.voiceoverScript[lang]}${codeSuffix}`,
+      voiceName: poster.defaultVoice,
+      musicStyle: poster.defaultMusic,
+    });
+  };
+
+  const handleOpenPosterVideo = (poster: PosterTemplate) => {
+    stopAllPanelAudio();
+    setActivePosterId(poster.id);
+    setVideoPreset({
+      clipMode: poster.sceneIdx,
+      voiceName: poster.defaultVoice,
+      musicStyle: poster.defaultMusic,
+      nonce: Date.now(),
+    });
+    videoSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleDownloadScriptWav = async () => {
@@ -813,9 +901,9 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             <div className="text-xs font-semibold text-[#0D4F2B] dark:text-emerald-400">
               <span>Choy Chat Promo Studio</span>
               <span className="mx-2 text-slate-400" aria-hidden="true">·</span>
-              <span>3 Downloadable Posters</span>
+              <span>Video + 3 Posters + 3 Scripts</span>
               <span className="mx-2 text-slate-400" aria-hidden="true">·</span>
-              <span>3 Ready-to-Post Ad Scripts</span>
+              <span>All With Voiceover &amp; Music</span>
             </div>
             <h2
               className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white text-balance"
@@ -825,8 +913,8 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               {userName
-                ? `Welcome, ${userName}. Your referral code and live invite link are automatically stamped onto every downloadable PNG poster and ready-to-copy social ad below.`
-                : 'Download high-resolution campaign posters stamped with your referral code and copy proven Bisaya or English scripts for Facebook, Messenger, and TikTok.'}
+                ? `Welcome, ${userName}. Your video reel, all 3 campaign posters, and all 3 ad scripts are pre-loaded with AI voiceover, background music, and your referral link.`
+                : 'Play, download, and share promo videos, 3 campaign posters, and 3 Bisaya or English ad scripts — all pre-loaded with AI voiceover and background music.'}
             </p>
           </div>
 
@@ -915,14 +1003,17 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
       </section>
 
       {/* SECTION 1: INTERACTIVE DOWNLOADABLE & SHAREABLE VIDEO PREVIEW */}
-      <PromoVideoPreviewPlayer
-        referralCode={effectiveCode}
-        inviteUrl={inviteUrl}
-        lang={lang}
-        authToken={authToken}
-      />
+      <div ref={videoSectionRef}>
+        <PromoVideoPreviewPlayer
+          referralCode={effectiveCode}
+          inviteUrl={inviteUrl}
+          lang={lang}
+          authToken={authToken}
+          externalPreset={videoPreset}
+        />
+      </div>
 
-      {/* SECTION 2: 3 DOWNLOADABLE CAMPAIGN POSTERS */}
+      {/* SECTION 2: 3 DOWNLOADABLE CAMPAIGN POSTERS (EACH WITH VOICEOVER & MUSIC) */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
@@ -930,14 +1021,14 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
               className="text-xl font-bold tracking-tight text-slate-950 dark:text-white"
               style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
             >
-              02. Campaign Promo Posters (Ready to Download PNG)
+              02. Campaign Promo Posters (Voiceover + Music + PNG)
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-              Click any poster to preview full layout or download a crisp 1200×1500 PNG stamped with your invite link.
+              Every poster comes with its own AI voiceover &amp; background beat — play directly, export as Video w/ Audio, or download 1200×1500 PNG.
             </p>
           </div>
           <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-            1200 × 1500 PNG · Social Ready
+            3 Posters · Voice + Music Ready
           </div>
         </div>
 
@@ -945,6 +1036,10 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
           {POSTER_TEMPLATES.map((poster) => {
             const isSelected = activePoster.id === poster.id;
             const isBusy = downloadingId === poster.id;
+            const posterAudioKey = `poster_${poster.id}`;
+            const isPosterLoading = loadingAudioKey === posterAudioKey;
+            const isPosterPlaying = playingAudioKey === posterAudioKey;
+            const musicOption = PROMO_MUSIC_OPTIONS.find((m) => m.id === poster.defaultMusic);
             return (
               <article
                 key={poster.id}
@@ -1006,43 +1101,104 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
                         </li>
                       ))}
                     </ul>
-                    {effectiveCode && (
-                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                        <span className="text-slate-500 dark:text-slate-400">Stamped Code</span>
-                        <span className="font-mono font-bold text-slate-950 dark:text-amber-300">
-                          {effectiveCode}
+
+                    {/* Pre-configured Voiceover + Music Metadata Strip */}
+                    <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                        <span className="inline-flex items-center gap-1 font-semibold truncate">
+                          <Mic className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          <span>{poster.defaultVoice}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-medium text-slate-500 dark:text-slate-400 truncate">
+                          <Music className="w-3 h-3 text-[#EA580C] shrink-0" />
+                          <span>{musicOption?.label || 'Upbeat Beat'}</span>
                         </span>
                       </div>
-                    )}
+
+                      {effectiveCode && (
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-500 dark:text-slate-400">Stamped Code</span>
+                          <span className="font-mono font-bold text-slate-950 dark:text-amber-300">
+                            {effectiveCode}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
 
-                {/* Actions */}
-                <div className="px-5 pb-5 pt-2 flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleDownloadPoster(poster);
-                    }}
-                    className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition disabled:opacity-60"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>{isBusy ? 'Rendering...' : 'Download PNG'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleSharePoster(poster);
-                    }}
-                    className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>Share</span>
-                  </button>
+                {/* Actions: Voice+Music, Video w/ Audio, PNG Download & Share */}
+                <div className="px-5 pb-5 pt-1 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handlePlayPosterAudio(poster);
+                      }}
+                      className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition ${
+                        isPosterPlaying || isPosterLoading
+                          ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                          : 'bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-[#0D4F2B] dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                      }`}
+                    >
+                      {isPosterLoading ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Loading...</span>
+                        </>
+                      ) : isPosterPlaying ? (
+                        <>
+                          <Square className="w-3.5 h-3.5 fill-current" />
+                          <span>Stop Audio</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-3.5 h-3.5" />
+                          <span>Play Voice + Music</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleOpenPosterVideo(poster);
+                      }}
+                      className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-900/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      <span>Video</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDownloadPoster(poster);
+                      }}
+                      className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition disabled:opacity-60"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{isBusy ? 'Rendering...' : 'Download PNG'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleSharePoster(poster);
+                      }}
+                      className="px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      <span>Share</span>
+                    </button>
+                  </div>
                 </div>
               </article>
             );
@@ -1163,7 +1319,11 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
                   className="bg-transparent text-xs font-semibold text-slate-900 dark:text-white focus:outline-none"
                 >
                   {PROMO_VOICE_OPTIONS.map((v) => (
-                    <option key={v.id} value={v.id}>
+                    <option
+                      key={v.id}
+                      value={v.id}
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
                       {v.label} · {v.role}
                     </option>
                   ))}
@@ -1179,39 +1339,50 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
                   className="bg-transparent text-xs font-semibold text-slate-900 dark:text-white focus:outline-none"
                 >
                   {PROMO_MUSIC_OPTIONS.map((m) => (
-                    <option key={m.id} value={m.id}>
+                    <option
+                      key={m.id}
+                      value={m.id}
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
                       {m.label} ({m.bpmLabel})
                     </option>
                   ))}
                 </select>
               </label>
 
-              <button
-                type="button"
-                onClick={() => void handlePlayScriptAudio()}
-                className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
-                  isPlayingScriptAudio || isLoadingScriptAudio
-                    ? 'bg-rose-600 hover:bg-rose-500 text-white'
-                    : 'bg-[#0D4F2B] hover:bg-[#0A3E22] text-white'
-                }`}
-              >
-                {isLoadingScriptAudio ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Preparing Audio...</span>
-                  </>
-                ) : isPlayingScriptAudio ? (
-                  <>
-                    <Square className="w-3.5 h-3.5 fill-current" />
-                    <span>Stop Audio</span>
-                  </>
-                ) : (
-                  <>
-                    <Volume2 className="w-3.5 h-3.5" />
-                    <span>Play Voice + Music</span>
-                  </>
-                )}
-              </button>
+              {(() => {
+                const scriptKey = `script_${activeScriptId}`;
+                const isScriptLoading = loadingAudioKey === scriptKey;
+                const isScriptPlaying = playingAudioKey === scriptKey;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => void handlePlayScriptAudio()}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                      isScriptPlaying || isScriptLoading
+                        ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                        : 'bg-[#0D4F2B] hover:bg-[#0A3E22] text-white'
+                    }`}
+                  >
+                    {isScriptLoading ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Preparing Audio...</span>
+                      </>
+                    ) : isScriptPlaying ? (
+                      <>
+                        <Square className="w-3.5 h-3.5 fill-current" />
+                        <span>Stop Audio</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-3.5 h-3.5" />
+                        <span>Play Voice + Music</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })()}
             </div>
           </div>
 
