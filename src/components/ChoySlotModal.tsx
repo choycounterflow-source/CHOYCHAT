@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Coins, Sparkles, Trophy, RotateCcw, ShieldCheck, Flame, Zap, Play, ShoppingBag, HelpCircle, BarChart2 } from 'lucide-react';
+import { SuperAceCardBack, SuperAceCardFace, type SuperAceSymbolId } from './SuperAceCardArtwork';
 
 interface ChoySlotModalProps {
   currentUser: { id: string; name: string };
@@ -12,6 +13,7 @@ interface ChoySlotModalProps {
 
 interface SlotCardSymbol {
   id: string;
+  symbolId: SuperAceSymbolId;
   label: string;
   suit?: '♠' | '♥' | '♦' | '♣';
   color: string;
@@ -19,15 +21,16 @@ interface SlotCardSymbol {
   weight: number;
   isWild?: boolean;
   isScatter?: boolean;
+  isGolden?: boolean;
 }
 
 const SLOT_CARDS: SlotCardSymbol[] = [
-  { id: 'ace', label: 'A', suit: '♠', color: 'text-amber-200 border-amber-400 bg-gradient-to-b from-amber-900 to-amber-950', multiplier: 100, weight: 1 },
-  { id: 'king', label: 'K', suit: '♥', color: 'text-rose-300 border-rose-500 bg-gradient-to-b from-rose-900 to-rose-950', multiplier: 50, weight: 2 },
-  { id: 'queen', label: 'Q', suit: '♦', color: 'text-sky-300 border-sky-500 bg-gradient-to-b from-sky-900 to-sky-950', multiplier: 25, weight: 4 },
-  { id: 'jack', label: 'J', suit: '♣', color: 'text-emerald-300 border-emerald-500 bg-gradient-to-b from-emerald-900 to-emerald-950', multiplier: 15, weight: 8 },
-  { id: 'wild', label: 'WILD', color: 'text-yellow-300 border-yellow-400 bg-gradient-to-b from-yellow-700 to-amber-950 font-black', multiplier: 75, weight: 3, isWild: true },
-  { id: 'scatter', label: '🃏 JOKER', color: 'text-purple-300 border-purple-400 bg-gradient-to-b from-purple-800 to-indigo-950 font-black', multiplier: 150, weight: 2, isScatter: true },
+  { id: 'ace', symbolId: 'ace', label: 'A', suit: '♠', color: 'text-amber-200 border-amber-400 bg-gradient-to-b from-amber-900 to-amber-950', multiplier: 100, weight: 1, isGolden: true },
+  { id: 'king', symbolId: 'king', label: 'K', suit: '♥', color: 'text-rose-300 border-rose-500 bg-gradient-to-b from-rose-900 to-rose-950', multiplier: 50, weight: 2, isGolden: true },
+  { id: 'queen', symbolId: 'queen', label: 'Q', suit: '♦', color: 'text-sky-300 border-sky-500 bg-gradient-to-b from-sky-900 to-sky-950', multiplier: 25, weight: 4 },
+  { id: 'jack', symbolId: 'jack', label: 'J', suit: '♣', color: 'text-emerald-300 border-emerald-500 bg-gradient-to-b from-emerald-900 to-emerald-950', multiplier: 15, weight: 8 },
+  { id: 'wild', symbolId: 'wild_big', label: 'WILD', color: 'text-yellow-300 border-yellow-400 bg-gradient-to-b from-yellow-700 to-amber-950 font-black', multiplier: 75, weight: 3, isWild: true },
+  { id: 'scatter', symbolId: 'scatter', label: 'CHOY ACE', color: 'text-purple-300 border-purple-400 bg-gradient-to-b from-purple-800 to-indigo-950 font-black', multiplier: 150, weight: 2, isScatter: true },
 ];
 
 const BET_OPTIONS = [0.5, 1, 2, 3, 5, 8, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200];
@@ -372,28 +375,38 @@ export const ChoySlotModal: React.FC<ChoySlotModalProps> = ({
         </span>
       </div>
 
-      {/* Slot Machine Reels Display with Super Ace Cards Style */}
-      <div className="relative bg-gradient-to-b from-slate-900 via-black to-slate-950 border-4 border-amber-500/80 rounded-3xl p-6 shadow-[inset_0_0_30px_rgba(245,158,11,0.2)]">
-        <div className="absolute -top-3 left-1/2 -translate-x-1/2 bg-amber-500 text-slate-950 px-4 py-0.5 rounded-full text-[10px] font-black uppercase tracking-widest shadow">
-          CHOY JACKPOT LINE
+      {/* Slot Machine Reels Display with Authentic Super Ace Poker Table & Card Artwork */}
+      <div
+        className="relative border-4 border-amber-700/90 rounded-3xl p-5 sm:p-6 shadow-[inset_0_0_40px_rgba(0,0,0,0.75)]"
+        style={{
+          background: 'radial-gradient(ellipse at 50% 45%, #134e54 0%, #0c353a 60%, #072226 100%)',
+        }}
+      >
+        <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-gradient-to-b from-yellow-300 via-amber-500 to-amber-700 text-stone-950 px-4 py-0.5 rounded-full text-[10px] font-black uppercase tracking-widest shadow border border-yellow-100">
+          CHOY SUPER ACE LINE
         </div>
 
-        <div className="grid grid-cols-3 gap-3 md:gap-4 my-2">
+        <div className="grid grid-cols-3 gap-3 sm:gap-5 max-w-md mx-auto my-2">
           {reels.map((card, idx) => (
             <motion.div
               key={idx}
-              animate={isSpinning ? { y: [0, -15, 15, 0], scale: [1, 0.95, 1.05, 1] } : { y: 0, scale: 1 }}
-              transition={{ repeat: isSpinning ? Infinity : 0, duration: turboMode === 2 ? 0.08 : turboMode === 1 ? 0.12 : 0.18, delay: idx * 0.08 }}
-              className={`h-28 sm:h-36 border-2 rounded-2xl flex flex-col items-center justify-center shadow-xl relative overflow-hidden ${card.color}`}
+              animate={isSpinning ? { y: [0, -14, 14, 0], scale: [1, 0.96, 1.03, 1] } : { y: 0, scale: 1 }}
+              transition={{
+                repeat: isSpinning ? Infinity : 0,
+                duration: turboMode === 2 ? 0.08 : turboMode === 1 ? 0.12 : 0.18,
+                delay: idx * 0.08,
+              }}
+              className="aspect-[100/136] w-full"
             >
-              <div className="absolute inset-0 bg-white/5 pointer-events-none" />
-              <span className="text-4xl sm:text-5xl font-black drop-shadow-[0_0_15px_rgba(255,255,255,0.4)] select-none">
-                {isSpinning ? '🃁' : card.label}
-              </span>
-              {card.suit && <span className="text-base font-bold opacity-90 mt-0.5">{card.suit}</span>}
-              <span className="text-[10px] font-bold text-amber-300/90 mt-1">
-                {isSpinning ? 'SPINNING...' : card.isWild ? 'WILD CARD' : card.isScatter ? 'JOKER' : 'CARD'}
-              </span>
+              {isSpinning ? (
+                <SuperAceCardBack />
+              ) : (
+                <SuperAceCardFace
+                  symbolId={card.symbolId}
+                  isGolden={card.isGolden}
+                  isWinning={lastWin > 0}
+                />
+              )}
             </motion.div>
           ))}
         </div>
@@ -407,8 +420,8 @@ export const ChoySlotModal: React.FC<ChoySlotModalProps> = ({
               exit={{ opacity: 0 }}
               className={`mt-4 p-3 rounded-2xl text-center text-xs font-black border ${
                 lastWin > 0
-                  ? 'bg-amber-500/20 border-amber-500 text-amber-300 shadow-[0_0_20px_rgba(245,158,11,0.3)] animate-bounce'
-                  : 'bg-slate-900/80 border-slate-700 text-slate-300'
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-200 shadow-[0_0_20px_rgba(245,158,11,0.35)]'
+                  : 'bg-black/60 border-amber-500/30 text-amber-100/85'
               }`}
             >
               {winMessage}

@@ -9861,7 +9861,7 @@ export default function App() {
                   : activeTab === item.id;
               return (
                 <button
-                  key={item.id}
+                  key={`desktop-nav-${item.id}`}
                   type="button"
                   onClick={() => {
                     if (item.id === 'payment_terminal') {
@@ -17204,8 +17204,7 @@ export default function App() {
                     { id: 'messages', label: 'Message', iconId: 'messages' },
                     { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
                     { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
-                 { id: 'business_invoices', label: 'Business Invoices', iconId: 'wallet' },
-                 { id: 'business_invoices', label: 'Business Invoices', iconId: 'wallet' },
+                    { id: 'business_invoices', label: 'Business Invoices', iconId: 'wallet' },
                     { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
                     { id: 'choy_wallet', label: 'Choy Coins', iconId: 'choy_wallet' },
                     { id: 'choy_store', label: 'CHOY STORE', iconId: 'choy_store' },
@@ -17236,7 +17235,7 @@ export default function App() {
                       : activeTab === item.id;
                   return (
                     <button
-                      key={item.id}
+                      key={`mobile-nav-${item.id}`}
                       type="button"
                       onClick={() => {
                         if (item.id === 'payment_terminal') {

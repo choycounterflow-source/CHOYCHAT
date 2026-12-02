@@ -36,6 +36,7 @@ import {
   TrendingDown,
   Minus,
   FolderGit2,
+  GitPullRequestDraft,
 } from 'lucide-react';
 import {
   Area,
@@ -60,6 +61,10 @@ import {
   type RepoContributorStat,
 } from './GitHubRepoCharts';
 import { GitHubCloneModal, type CloneRepoTarget } from './GitHubCloneModal';
+import {
+  GitHubDraftPrWorkflowPanel,
+  type DraftPrReviewSeed,
+} from './GitHubDraftPrWorkflowPanel';
 
 interface GitHubIntelligenceProps {
   authToken: string | null;
@@ -701,7 +706,8 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
   const [expandedCommitSha, setExpandedCommitSha] = useState<string | null>(null);
   const [copiedSha, setCopiedSha] = useState<string | null>(null);
   const [mobilePanel, setMobilePanel] = useState<'files' | 'review' | 'structure' | 'commits' | 'readme'>('files');
-  const [activeIntelSubTab, setActiveIntelSubTab] = useState<'inspector' | 'org_sync' | 'heatmap' | 'insights'>('inspector');
+  const [activeIntelSubTab, setActiveIntelSubTab] = useState<'inspector' | 'draft_pr' | 'org_sync' | 'heatmap' | 'insights'>('inspector');
+  const [draftPrReviewSeed, setDraftPrReviewSeed] = useState<DraftPrReviewSeed | null>(null);
   const [pastReviewReports, setPastReviewReports] = useState<AiCodeReviewResult[]>([]);
 
   const weeklyInsightsData = useMemo(() => {
@@ -830,6 +836,7 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
       setReviewTargetPath('');
       setReviewResult(null);
       setReviewError('');
+      setDraftPrReviewSeed(null);
       // Auto-expand the first top-level folder (for example: src) so users immediately see nested structure
       const firstFolder = (payload as IntelligencePayload)?.structure?.topLevelFolders?.find(
         (f) => f.name && f.name !== '(root)'
@@ -914,6 +921,7 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
     setReviewTargetPath('');
     setReviewResult(null);
     setReviewError('');
+    setDraftPrReviewSeed(null);
     setReadmeExpanded(false);
     setReadmeViewMode('preview');
     setErrorMsg('');
@@ -1159,6 +1167,26 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
     navigator.clipboard?.writeText(lines.join('\n')).catch(() => {});
     setCopiedReviewReport(true);
     setTimeout(() => setCopiedReviewReport(false), 1500);
+  };
+
+  const handleCreateDraftPrFromReview = () => {
+    if (!reviewResult) return;
+    const findingsLines = reviewResult.findings.map((f, idx) =>
+      `${idx + 1}. [${String(f.severity || 'info').toUpperCase()}] ${f.title} (${f.lineHint || 'general'}): ${f.recommendation || f.impact}`
+    );
+    const quickWinLines = reviewResult.quickWins.map((q) => `- Quick win: ${q}`);
+    const combinedFindings = [
+      ...findingsLines,
+      ...(quickWinLines.length > 0 ? ['', ...quickWinLines] : []),
+    ].join('\n');
+
+    setDraftPrReviewSeed({
+      filePath: reviewResult.filePath,
+      summary: reviewResult.summary,
+      findingsText: combinedFindings || reviewResult.summary,
+      reviewType: reviewResult.reviewType,
+    });
+    setActiveIntelSubTab('draft_pr');
   };
 
   const fullTreeNodes = useMemo(() => {
@@ -1521,11 +1549,11 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
       </section>
 
       {/* Intelligence Sub-Tabs Navigation */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-white dark:bg-emerald-900/50 p-1.5 rounded-2xl border border-emerald-200 dark:border-emerald-800 shadow-xs">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 bg-white dark:bg-emerald-900/50 p-1.5 rounded-2xl border border-emerald-200 dark:border-emerald-800 shadow-xs">
         <button
           type="button"
           onClick={() => setActiveIntelSubTab('inspector')}
-          className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 ${
+          className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 whitespace-nowrap ${
             activeIntelSubTab === 'inspector'
               ? 'bg-emerald-600 text-white dark:bg-emerald-400 dark:text-slate-950 shadow-xs'
               : 'text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/60'
@@ -1536,8 +1564,20 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
         </button>
         <button
           type="button"
+          onClick={() => setActiveIntelSubTab('draft_pr')}
+          className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 whitespace-nowrap ${
+            activeIntelSubTab === 'draft_pr'
+              ? 'bg-emerald-600 text-white dark:bg-emerald-400 dark:text-slate-950 shadow-xs'
+              : 'text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/60'
+          }`}
+        >
+          <GitPullRequestDraft className="w-4 h-4 shrink-0" />
+          <span>Draft PR Workflow</span>
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveIntelSubTab('org_sync')}
-          className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 ${
+          className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 whitespace-nowrap ${
             activeIntelSubTab === 'org_sync'
               ? 'bg-emerald-600 text-white dark:bg-emerald-400 dark:text-slate-950 shadow-xs'
               : 'text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/60'
@@ -1549,7 +1589,7 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
         <button
           type="button"
           onClick={() => setActiveIntelSubTab('heatmap')}
-          className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 ${
+          className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 whitespace-nowrap ${
             activeIntelSubTab === 'heatmap'
               ? 'bg-emerald-600 text-white dark:bg-emerald-400 dark:text-slate-950 shadow-xs'
               : 'text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/60'
@@ -1561,7 +1601,7 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
         <button
           type="button"
           onClick={() => setActiveIntelSubTab('insights')}
-          className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 ${
+          className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 whitespace-nowrap ${
             activeIntelSubTab === 'insights'
               ? 'bg-emerald-600 text-white dark:bg-emerald-400 dark:text-slate-950 shadow-xs'
               : 'text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/60'
@@ -1571,6 +1611,22 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
           <span>Insights &amp; Trends</span>
         </button>
       </div>
+
+      {/* SUB-TAB: AUTOMATED AI DRAFT PR WORKFLOW */}
+      {activeIntelSubTab === 'draft_pr' && (
+        <GitHubDraftPrWorkflowPanel
+          authToken={authToken}
+          linkedRepoUrl={linkedRepoUrl}
+          repoFullName={data?.repo.fullName || ''}
+          selectedBranch={selectedBranch || data?.repo.selectedBranch || ''}
+          availableBranches={data?.branches || []}
+          patInput={patInput}
+          reviewableFiles={reviewableFiles.map((f) => ({ path: f.path, size: f.size ?? 0 }))}
+          activeSelectedFilePath={selectedFilePath}
+          reviewSeed={draftPrReviewSeed}
+          onClearReviewSeed={() => setDraftPrReviewSeed(null)}
+        />
+      )}
 
       {/* SUB-TAB 1: ORG SYNC */}
       {activeIntelSubTab === 'org_sync' && (
@@ -2847,23 +2903,33 @@ export const GitHubIntelligence: React.FC<GitHubIntelligenceProps> = ({ authToke
               </div>
 
               {reviewResult && (
-                <button
-                  type="button"
-                  onClick={handleCopyReviewReport}
-                  className="px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100 dark:hover:bg-emerald-800 text-[11px] font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap shrink-0 transition"
-                >
-                  {copiedReviewReport ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      <span>Copied Report</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Report</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleCreateDraftPrFromReview}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 text-white dark:text-slate-950 text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition shadow-xs"
+                  >
+                    <GitPullRequestDraft className="w-3.5 h-3.5 shrink-0" />
+                    <span>Draft PR from Findings</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyReviewReport}
+                    className="px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100 dark:hover:bg-emerald-800 text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                  >
+                    {copiedReviewReport ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <span>Copied Report</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Report</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               )}
             </div>
 

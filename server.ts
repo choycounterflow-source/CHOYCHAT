@@ -10295,6 +10295,896 @@ app.post('/api/github/archive', requireAuth, async (req: AuthedRequest, res: Res
   }
 });
 
+// Shared helpers for AI Draft PR automation routes
+const DRAFT_PR_BINARY_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff',
+  '.pdf', '.zip', '.tar', '.gz', '.7z', '.rar',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg',
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.wasm', '.pyc', '.class', '.jar',
+]);
+
+function isSafeRepoFilePath(rawPath: string): boolean {
+  const cleaned = rawPath.trim().replace(/^\/+/, '');
+  if (!cleaned || cleaned.length > 500 || cleaned.includes('\0') || cleaned.includes('\\')) {
+    return false;
+  }
+  const segments = cleaned.split('/');
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+    return false;
+  }
+  const fileName = segments[segments.length - 1] || cleaned;
+  const dotIdx = fileName.lastIndexOf('.');
+  const ext = dotIdx > 0 ? fileName.slice(dotIdx).toLowerCase() : '';
+  return !DRAFT_PR_BINARY_EXTENSIONS.has(ext);
+}
+
+function isSafeGitBranchName(branch: string): boolean {
+  const trimmed = branch.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  if (!/^[A-Za-z0-9._/-]+$/.test(trimmed)) return false;
+  if (trimmed.startsWith('/') || trimmed.endsWith('/') || trimmed.startsWith('.') || trimmed.endsWith('.')) return false;
+  if (trimmed.includes('..') || trimmed.includes('//') || trimmed.endsWith('.lock')) return false;
+  return true;
+}
+
+function verifyGitHubCsrf(req: AuthedRequest): boolean {
+  const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+  if (hasBearer) return true;
+  const origin = req.headers.origin;
+  const expectedHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
+  let originMatches = false;
+  if (typeof origin === 'string' && expectedHost) {
+    try {
+      originMatches = new URL(origin).host === expectedHost;
+    } catch {
+      originMatches = false;
+    }
+  }
+  return originMatches || hasRequestedWith;
+}
+
+// 5h. AI Code Analysis & Draft PR Proposal Generator (analyzes up to 4 repo files and proposes edits + PR metadata)
+app.post('/api/github/analyze-for-pr', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!geminiApiKey) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured. Please add GEMINI_API_KEY in Settings > Secrets to run AI PR analysis.',
+      });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const requestedBranch = typeof req.body?.branch === 'string' ? req.body.branch.trim() : '';
+    const mode =
+      req.body?.mode === 'feature'
+        ? 'feature'
+        : req.body?.mode === 'review_findings'
+          ? 'review_findings'
+          : 'issues';
+    const goalPrompt = typeof req.body?.goalPrompt === 'string' ? req.body.goalPrompt.trim().slice(0, 3000) : '';
+    const rawFilePaths: unknown[] = Array.isArray(req.body?.filePaths) ? req.body.filePaths : [];
+    const reviewFindingsContext =
+      typeof req.body?.reviewFindings === 'string' ? req.body.reviewFindings.trim().slice(0, 6000) : '';
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    if (requestedBranch && !isSafeGitBranchName(requestedBranch)) {
+      return res.status(400).json({ error: 'Invalid branch name.' });
+    }
+
+    const uniqueFilePaths = Array.from(
+      new Set(
+        rawFilePaths
+          .filter((p): p is string => typeof p === 'string')
+          .map((p) => p.trim().replace(/^\/+/, ''))
+          .filter((p) => isSafeRepoFilePath(p))
+      )
+    ).slice(0, 4);
+
+    if (uniqueFilePaths.length === 0) {
+      return res.status(400).json({ error: 'Select 1 to 4 text source files from the repository to analyze.' });
+    }
+
+    if (mode === 'feature' && goalPrompt.length < 6) {
+      return res.status(400).json({ error: 'Describe the feature or enhancement you want the AI to implement.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (effectiveToken) {
+      ghHeaders.Authorization = `Bearer ${effectiveToken}`;
+    }
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+    const queryRef = requestedBranch ? `?ref=${encodeURIComponent(requestedBranch)}` : '';
+
+    const fetchedFiles: Array<{ path: string; content: string; sha: string }> = [];
+    let totalChars = 0;
+    const MAX_TOTAL_CHARS = 65_000;
+
+    for (const filePath of uniqueFilePaths) {
+      const encodedFilePath = filePath
+        .split('/')
+        .map((segment) => encodeURIComponent(segment))
+        .join('/');
+      const fileRes = await fetch(`${baseApi}/contents/${encodedFilePath}${queryRef}`, { headers: ghHeaders });
+      const fileJson: any = await fileRes.json().catch(() => ({}));
+      if (!fileRes.ok) {
+        const ghMsg = typeof fileJson?.message === 'string' ? fileJson.message : 'GitHub API error';
+        if (fileRes.status === 401) {
+          return res.status(401).json({ error: 'GitHub rejected the Personal Access Token.' });
+        }
+        if (fileRes.status === 404) {
+          return res.status(404).json({ error: `File not found on branch: ${filePath}` });
+        }
+        if (fileRes.status === 403 && ghMsg.toLowerCase().includes('rate limit')) {
+          return res.status(403).json({
+            error: 'GitHub API rate limit reached. Add a Personal Access Token to continue.',
+          });
+        }
+        return res.status(fileRes.status).json({ error: `Failed to fetch ${filePath}: ${ghMsg}` });
+      }
+      if (Array.isArray(fileJson) || fileJson?.type !== 'file' || typeof fileJson.content !== 'string') {
+        return res.status(400).json({ error: `Path is not a readable source file: ${filePath}` });
+      }
+      const fileSize = typeof fileJson.size === 'number' ? fileJson.size : 0;
+      if (fileSize > 256 * 1024) {
+        return res.status(400).json({ error: `File exceeds 256 KB limit for automated PR generation: ${filePath}` });
+      }
+      const rawBuffer =
+        fileJson.encoding === 'base64'
+          ? Buffer.from(fileJson.content.replace(/\s+/g, ''), 'base64')
+          : Buffer.from(fileJson.content, 'utf8');
+      if (rawBuffer.subarray(0, Math.min(rawBuffer.length, 4096)).includes(0)) {
+        return res.status(400).json({ error: `Binary file cannot be edited in automated PR workflow: ${filePath}` });
+      }
+      const textContent = rawBuffer.toString('utf8');
+      if (totalChars + textContent.length > MAX_TOTAL_CHARS) {
+        return res.status(400).json({
+          error: `Selected files exceed ${MAX_TOTAL_CHARS.toLocaleString()} characters combined. Select fewer or smaller files.`,
+        });
+      }
+      totalChars += textContent.length;
+      fetchedFiles.push({
+        path: filePath,
+        content: textContent,
+        sha: typeof fileJson.sha === 'string' ? fileJson.sha : '',
+      });
+    }
+
+    const fileBundlePrompt = fetchedFiles
+      .map(
+        (f) =>
+          `=== FILE: ${f.path} ===\n\`\`\`\n${f.content}\n\`\`\``
+      )
+      .join('\n\n');
+
+    const modeDirective =
+      mode === 'feature'
+        ? `MODE: FEATURE IMPLEMENTATION
+Requested Feature:
+${goalPrompt}
+Implement this feature cleanly inside the provided files (and optionally propose at most 1 new helper file if truly required) while preserving existing behavior, types, imports, and code style.`
+        : mode === 'review_findings'
+          ? `MODE: RESOLVE CODE REVIEW FINDINGS
+Address the verified security/performance findings below cleanly and conservatively without breaking existing behavior:
+${reviewFindingsContext || goalPrompt || 'Fix the highest-priority bugs, security issues, and performance issues in the provided files.'}`
+          : `MODE: AUTOMATED ISSUE DETECTION & FIX
+Analyze the provided files for real bugs, security flaws, edge-case crashes, race conditions, or performance bottlenecks.${goalPrompt ? `\nAdditional Focus from Developer:\n${goalPrompt}` : ''}
+Fix the highest-impact verified issues cleanly without rewriting unrelated working code.`;
+
+    const systemInstruction = `You are a Staff Software Engineer preparing an automated GitHub Draft Pull Request.
+${modeDirective}
+
+STRICT RULES:
+1. Return the COMPLETE, valid, ready-to-commit file contents for every modified or created file in "fileChanges". NEVER use placeholder comments like "// ... rest of file unchanged" or "... existing code ...".
+2. Only include files in "fileChanges" that actually have concrete, meaningful changes.
+3. Preserve existing formatting, imports, exports, and TypeScript/language validity.
+4. Keep "branchSlug" lowercase kebab-case starting with "ai/" (e.g., "ai/fix-input-validation" or "ai/feat-rate-limit"), max 48 characters.
+5. Write a clear, concise GitHub Markdown "prBody" with sections: ## Summary, ## Issues / Feature Scope, ## Key Changes, and ## Verification Checklist.`;
+
+    const response = await getGeminiClient().models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Repository: ${parsedRepo.owner}/${parsedRepo.repo}\nBase Branch: ${requestedBranch || 'default'}\n\n${fileBundlePrompt}`,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            branchSlug: {
+              type: Type.STRING,
+              description: 'Lowercase kebab-case git branch name starting with ai/',
+            },
+            prTitle: {
+              type: Type.STRING,
+              description: 'Conventional Pull Request title under 80 characters',
+            },
+            prSummary: {
+              type: Type.STRING,
+              description: '2-3 sentence overview of the analysis and proposed PR',
+            },
+            prBody: {
+              type: Type.STRING,
+              description: 'Markdown pull request description',
+            },
+            commitMessage: {
+              type: Type.STRING,
+              description: 'Single-line conventional git commit message',
+            },
+            identifiedIssues: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  severity: {
+                    type: Type.STRING,
+                    description: 'One of: critical, high, medium, low, feature',
+                  },
+                  filePath: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                },
+                required: ['severity', 'filePath', 'title', 'description'],
+              },
+            },
+            fileChanges: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  path: { type: Type.STRING },
+                  action: {
+                    type: Type.STRING,
+                    description: 'Either "update" or "create"',
+                  },
+                  changeSummary: { type: Type.STRING },
+                  newContent: {
+                    type: Type.STRING,
+                    description: 'Complete updated file content with zero omissions',
+                  },
+                },
+                required: ['path', 'action', 'changeSummary', 'newContent'],
+              },
+            },
+          },
+          required: ['branchSlug', 'prTitle', 'prSummary', 'prBody', 'commitMessage', 'identifiedIssues', 'fileChanges'],
+        },
+      },
+    });
+
+    const rawText = (response.text ?? '{}').trim();
+    const parsed = JSON.parse(rawText);
+
+    const originalMap = new Map(fetchedFiles.map((f) => [f.path, f.content]));
+
+    const rawSlug = typeof parsed?.branchSlug === 'string' ? parsed.branchSlug.toLowerCase() : 'ai/automated-update';
+    const cleanedSlugBody = rawSlug
+      .replace(/^ai\//, '')
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 44);
+    const branchSlug = `ai/${cleanedSlugBody || 'automated-update'}`;
+
+    const sanitizedChanges = (Array.isArray(parsed?.fileChanges) ? parsed.fileChanges : [])
+      .filter((item: any) => item && typeof item.path === 'string' && typeof item.newContent === 'string')
+      .map((item: any) => {
+        const cleanPath = item.path.trim().replace(/^\/+/, '');
+        return {
+          path: cleanPath,
+          action: originalMap.has(cleanPath) ? ('update' as const) : ('create' as const),
+          changeSummary: typeof item.changeSummary === 'string' ? item.changeSummary.trim() : 'Automated update',
+          originalContent: originalMap.get(cleanPath) ?? '',
+          newContent: item.newContent,
+        };
+      })
+      .filter((item: any) => isSafeRepoFilePath(item.path) && item.newContent !== item.originalContent)
+      .slice(0, 5)
+      .map((item: any) => {
+        const oldLines = item.originalContent ? item.originalContent.split(/\r?\n/) : [];
+        const newLines = item.newContent ? item.newContent.split(/\r?\n/) : [];
+        const oldSet = new Map<string, number>();
+        for (const l of oldLines) oldSet.set(l, (oldSet.get(l) || 0) + 1);
+        let additions = 0;
+        for (const l of newLines) {
+          const count = oldSet.get(l) || 0;
+          if (count > 0) {
+            oldSet.set(l, count - 1);
+          } else {
+            additions += 1;
+          }
+        }
+        let deletions = 0;
+        for (const rem of oldSet.values()) deletions += rem;
+        return {
+          ...item,
+          additions,
+          deletions,
+        };
+      });
+
+    const identifiedIssues = (Array.isArray(parsed?.identifiedIssues) ? parsed.identifiedIssues : [])
+      .filter((it: any) => it && typeof it.title === 'string')
+      .slice(0, 12)
+      .map((it: any) => ({
+        severity: ['critical', 'high', 'medium', 'low', 'feature'].includes(String(it.severity).toLowerCase())
+          ? String(it.severity).toLowerCase()
+          : 'medium',
+        filePath: typeof it.filePath === 'string' ? it.filePath : uniqueFilePaths[0],
+        title: String(it.title).slice(0, 140),
+        description: typeof it.description === 'string' ? it.description.slice(0, 400) : '',
+      }));
+
+    return res.json({
+      ok: true,
+      repoFullName: `${parsedRepo.owner}/${parsedRepo.repo}`,
+      baseBranch: requestedBranch || 'main',
+      mode,
+      model: 'gemini-4-hydrogen',
+      generatedAt: new Date().toISOString(),
+      branchSlug,
+      prTitle: typeof parsed?.prTitle === 'string' && parsed.prTitle.trim() ? parsed.prTitle.trim().slice(0, 120) : 'chore: automated AI code improvements',
+      prSummary: typeof parsed?.prSummary === 'string' ? parsed.prSummary.trim() : '',
+      prBody: typeof parsed?.prBody === 'string' ? parsed.prBody.trim() : '',
+      commitMessage:
+        typeof parsed?.commitMessage === 'string' && parsed.commitMessage.trim()
+          ? parsed.commitMessage.trim().slice(0, 120)
+          : 'chore: apply AI-generated code improvements',
+      identifiedIssues,
+      fileChanges: sanitizedChanges,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to analyze repository files for Draft PR',
+    });
+  }
+});
+
+// 5i. Create Branch, Commit AI Changes, and Open a Draft Pull Request on GitHub
+app.post('/api/github/create-draft-pr', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const requestedBaseBranch = typeof req.body?.baseBranch === 'string' ? req.body.baseBranch.trim() : '';
+    const requestedBranchName = typeof req.body?.branchName === 'string' ? req.body.branchName.trim() : '';
+    const prTitle = typeof req.body?.prTitle === 'string' ? req.body.prTitle.trim().slice(0, 140) : '';
+    const prBody = typeof req.body?.prBody === 'string' ? req.body.prBody.trim().slice(0, 15000) : '';
+    const commitMessage =
+      typeof req.body?.commitMessage === 'string' && req.body.commitMessage.trim()
+        ? req.body.commitMessage.trim().slice(0, 160)
+        : prTitle || 'chore: automated AI changes';
+    const isDraft = req.body?.draft !== false;
+    const rawFileChanges: unknown[] = Array.isArray(req.body?.fileChanges) ? req.body.fileChanges : [];
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    if (!prTitle) {
+      return res.status(400).json({ error: 'Pull request title is required.' });
+    }
+
+    if (requestedBaseBranch && !isSafeGitBranchName(requestedBaseBranch)) {
+      return res.status(400).json({ error: 'Invalid base branch name.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    if (!effectiveToken) {
+      return res.status(401).json({
+        error: 'A GitHub Personal Access Token with Contents (read/write) and Pull Requests (write) access is required to create a Draft PR.',
+      });
+    }
+
+    const fileChanges = rawFileChanges
+      .filter(
+        (f): f is { path: string; newContent: string } =>
+          Boolean(f && typeof f === 'object' && typeof (f as any).path === 'string' && typeof (f as any).newContent === 'string')
+      )
+      .map((f) => ({
+        path: f.path.trim().replace(/^\/+/, ''),
+        newContent: f.newContent,
+      }))
+      .filter((f) => isSafeRepoFilePath(f.path) && f.newContent.length <= 350_000)
+      .slice(0, 6);
+
+    if (fileChanges.length === 0) {
+      return res.status(400).json({ error: 'At least one valid file change is required to create a Draft PR.' });
+    }
+
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${effectiveToken}`,
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+    };
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+
+    // 1. Resolve base branch and check repo info
+    let baseBranch = requestedBaseBranch;
+    if (!baseBranch) {
+      const repoRes = await fetch(baseApi, { headers: ghHeaders });
+      const repoJson: any = await repoRes.json().catch(() => ({}));
+      if (!repoRes.ok) {
+        return res.status(repoRes.status).json({
+          error: typeof repoJson?.message === 'string' ? repoJson.message : 'Unable to access repository metadata on GitHub.',
+        });
+      }
+      baseBranch = typeof repoJson?.default_branch === 'string' ? repoJson.default_branch : 'main';
+    }
+
+    // 2. Get base branch tip SHA
+    const encodedBaseRef = baseBranch.split('/').map(encodeURIComponent).join('/');
+    const baseRefRes = await fetch(`${baseApi}/git/ref/heads/${encodedBaseRef}`, { headers: ghHeaders });
+    const baseRefJson: any = await baseRefRes.json().catch(() => ({}));
+    if (!baseRefRes.ok || typeof baseRefJson?.object?.sha !== 'string') {
+      const ghMsg = typeof baseRefJson?.message === 'string' ? baseRefJson.message : 'Base branch not found';
+      return res.status(baseRefRes.status === 404 ? 404 : 400).json({
+        error: `Could not resolve base branch "${baseBranch}": ${ghMsg}`,
+      });
+    }
+    const baseSha: string = baseRefJson.object.sha;
+
+    // 3. Create unique feature branch from base SHA
+    let candidateBranch = requestedBranchName
+      .toLowerCase()
+      .replace(/[^a-z0-9/_-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^\/+|\/+$/g, '')
+      .slice(0, 64);
+    if (!candidateBranch || !isSafeGitBranchName(candidateBranch) || candidateBranch === baseBranch) {
+      candidateBranch = `ai/draft-pr-${Date.now().toString(36)}`;
+    }
+
+    let createdBranchName = candidateBranch;
+    let createRefRes = await fetch(`${baseApi}/git/refs`, {
+      method: 'POST',
+      headers: ghHeaders,
+      body: JSON.stringify({
+        ref: `refs/heads/${createdBranchName}`,
+        sha: baseSha,
+      }),
+    });
+    let createRefJson: any = await createRefRes.json().catch(() => ({}));
+
+    // Retry once with unique suffix if branch already exists (HTTP 422 Reference already exists)
+    if (createRefRes.status === 422) {
+      createdBranchName = `${candidateBranch.slice(0, 52)}-${Date.now().toString(36).slice(-4)}`;
+      createRefRes = await fetch(`${baseApi}/git/refs`, {
+        method: 'POST',
+        headers: ghHeaders,
+        body: JSON.stringify({
+          ref: `refs/heads/${createdBranchName}`,
+          sha: baseSha,
+        }),
+      });
+      createRefJson = await createRefRes.json().catch(() => ({}));
+    }
+
+    if (!createRefRes.ok) {
+      const ghMsg = typeof createRefJson?.message === 'string' ? createRefJson.message : 'GitHub refused branch creation';
+      if (createRefRes.status === 401 || createRefRes.status === 403) {
+        return res.status(403).json({
+          error: 'GitHub denied creating a branch. Ensure your Personal Access Token has "repo" (or fine-grained Contents: Read & Write + Pull requests: Read & Write) permission.',
+        });
+      }
+      return res.status(createRefRes.status).json({ error: `Branch creation failed: ${ghMsg}` });
+    }
+
+    // 4. Commit each file change to the newly created branch
+    const committedFiles: Array<{ path: string; commitSha: string }> = [];
+    for (const change of fileChanges) {
+      const encodedPath = change.path.split('/').map(encodeURIComponent).join('/');
+      let existingSha: string | undefined;
+      const existingRes = await fetch(
+        `${baseApi}/contents/${encodedPath}?ref=${encodeURIComponent(createdBranchName)}`,
+        { headers: ghHeaders }
+      );
+      if (existingRes.ok) {
+        const existingJson: any = await existingRes.json().catch(() => ({}));
+        if (!Array.isArray(existingJson) && typeof existingJson?.sha === 'string') {
+          existingSha = existingJson.sha;
+        }
+      }
+
+      const putBody: Record<string, unknown> = {
+        message: `${commitMessage} (${change.path})`,
+        content: Buffer.from(change.newContent, 'utf8').toString('base64'),
+        branch: createdBranchName,
+      };
+      if (existingSha) {
+        putBody.sha = existingSha;
+      }
+
+      const putRes = await fetch(`${baseApi}/contents/${encodedPath}`, {
+        method: 'PUT',
+        headers: ghHeaders,
+        body: JSON.stringify(putBody),
+      });
+      const putJson: any = await putRes.json().catch(() => ({}));
+      if (!putRes.ok) {
+        const ghMsg = typeof putJson?.message === 'string' ? putJson.message : 'Commit failed';
+        return res.status(putRes.status).json({
+          error: `Failed to commit ${change.path} on branch ${createdBranchName}: ${ghMsg}`,
+        });
+      }
+      committedFiles.push({
+        path: change.path,
+        commitSha: typeof putJson?.commit?.sha === 'string' ? putJson.commit.sha : '',
+      });
+    }
+
+    // 5. Open the Draft Pull Request
+    const prRes = await fetch(`${baseApi}/pulls`, {
+      method: 'POST',
+      headers: ghHeaders,
+      body: JSON.stringify({
+        title: prTitle,
+        head: createdBranchName,
+        base: baseBranch,
+        body: prBody || 'Automated Draft Pull Request generated via AI Code Analysis.',
+        draft: isDraft,
+      }),
+    });
+    const prJson: any = await prRes.json().catch(() => ({}));
+    if (!prRes.ok) {
+      const ghMsg = typeof prJson?.message === 'string' ? prJson.message : 'Pull Request creation failed';
+      return res.status(prRes.status).json({
+        error: `Branch "${createdBranchName}" was committed, but opening the Draft PR failed: ${ghMsg}`,
+        branchName: createdBranchName,
+      });
+    }
+
+    return res.json({
+      ok: true,
+      success: true,
+      prNumber: Number(prJson?.number) || 0,
+      prUrl:
+        safeGitHubExternalUrl(prJson?.html_url) ||
+        `https://github.com/${parsedRepo.owner}/${parsedRepo.repo}/pulls`,
+      branchName: createdBranchName,
+      baseBranch,
+      draft: Boolean(prJson?.draft ?? isDraft),
+      committedFiles,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to create Draft Pull Request on GitHub',
+    });
+  }
+});
+
+// 5j. List open Pull Requests (including Draft PRs) for the linked repository
+app.post('/api/github/draft-prs', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (effectiveToken) {
+      ghHeaders.Authorization = `Bearer ${effectiveToken}`;
+    }
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+    const prsRes = await fetch(`${baseApi}/pulls?state=open&sort=updated&direction=desc&per_page=20`, {
+      headers: ghHeaders,
+    });
+    const prsJson: any = await prsRes.json().catch(() => []);
+    if (!prsRes.ok) {
+      const ghMsg = typeof prsJson?.message === 'string' ? prsJson.message : 'Failed to fetch pull requests';
+      return res.status(prsRes.status).json({ error: ghMsg });
+    }
+
+    const pulls = (Array.isArray(prsJson) ? prsJson : []).map((pr: any) => ({
+      number: Number(pr?.number) || 0,
+      title: typeof pr?.title === 'string' ? pr.title : 'Untitled PR',
+      draft: Boolean(pr?.draft),
+      headBranch: typeof pr?.head?.ref === 'string' ? pr.head.ref : '',
+      baseBranch: typeof pr?.base?.ref === 'string' ? pr.base.ref : '',
+      htmlUrl:
+        safeGitHubExternalUrl(pr?.html_url) ||
+        `https://github.com/${parsedRepo.owner}/${parsedRepo.repo}/pulls`,
+      createdAt: typeof pr?.created_at === 'string' ? pr.created_at : null,
+      updatedAt: typeof pr?.updated_at === 'string' ? pr.updated_at : null,
+      userLogin: typeof pr?.user?.login === 'string' ? pr.user.login : 'unknown',
+    }));
+
+    return res.json({ ok: true, pulls });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load pull requests',
+    });
+  }
+});
+
+// 5k. List open GitHub Issues (excluding PRs) for automated Issue-to-Draft-PR workflows
+app.post('/api/github/issues', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (effectiveToken) {
+      ghHeaders.Authorization = `Bearer ${effectiveToken}`;
+    }
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+    const issuesRes = await fetch(`${baseApi}/issues?state=open&sort=updated&direction=desc&per_page=30`, {
+      headers: ghHeaders,
+    });
+    const issuesJson: any = await issuesRes.json().catch(() => []);
+    if (!issuesRes.ok) {
+      const ghMsg = typeof issuesJson?.message === 'string' ? issuesJson.message : 'Failed to fetch repository issues';
+      return res.status(issuesRes.status).json({ error: ghMsg });
+    }
+
+    const issues = (Array.isArray(issuesJson) ? issuesJson : [])
+      .filter((item: any) => !item?.pull_request)
+      .slice(0, 20)
+      .map((item: any) => ({
+        number: Number(item?.number) || 0,
+        title: typeof item?.title === 'string' ? item.title : 'Untitled issue',
+        body: typeof item?.body === 'string' ? item.body.slice(0, 4000) : '',
+        labels: Array.isArray(item?.labels)
+          ? item.labels
+              .map((l: any) => (typeof l === 'string' ? l : typeof l?.name === 'string' ? l.name : ''))
+              .filter(Boolean)
+              .slice(0, 8)
+          : [],
+        htmlUrl:
+          safeGitHubExternalUrl(item?.html_url) ||
+          `https://github.com/${parsedRepo.owner}/${parsedRepo.repo}/issues`,
+        updatedAt: typeof item?.updated_at === 'string' ? item.updated_at : null,
+        userLogin: typeof item?.user?.login === 'string' ? item.user.login : 'unknown',
+        comments: Number(item?.comments) || 0,
+      }));
+
+    return res.json({ ok: true, issues });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load repository issues',
+    });
+  }
+});
+
+// 5l. AI auto-selects the 1-4 most relevant repository files for an issue or feature prompt
+app.post('/api/github/suggest-files', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const goalPrompt = typeof req.body?.goalPrompt === 'string' ? req.body.goalPrompt.trim().slice(0, 4000) : '';
+    const issueTitle = typeof req.body?.issueTitle === 'string' ? req.body.issueTitle.trim().slice(0, 300) : '';
+    const issueBody = typeof req.body?.issueBody === 'string' ? req.body.issueBody.trim().slice(0, 3000) : '';
+    const rawFiles: unknown[] = Array.isArray(req.body?.availableFiles) ? req.body.availableFiles : [];
+
+    const validFiles = Array.from(
+      new Set(
+        rawFiles
+          .map((f) => (typeof f === 'string' ? f.trim().replace(/^\/+/, '') : ''))
+          .filter((p) => isSafeRepoFilePath(p))
+      )
+    ).slice(0, 350);
+
+    if (validFiles.length === 0) {
+      return res.status(400).json({ error: 'No repository files available for matching.' });
+    }
+
+    const taskDescription = [issueTitle, issueBody, goalPrompt].filter(Boolean).join('\n\n').trim();
+    if (taskDescription.length < 4) {
+      return res.status(400).json({ error: 'Provide an issue or task description so the AI can choose relevant files.' });
+    }
+
+    const ai = getGeminiClient();
+    const prompt = [
+      'You are a senior software engineer triaging a GitHub repository task.',
+      'Select between 1 and 4 files from the EXACT repository file list below that are most likely to need changes to resolve the issue or implement the requested feature.',
+      'Only return paths that appear verbatim in the list.',
+      '',
+      '=== TASK / ISSUE ===',
+      taskDescription,
+      '',
+      '=== REPOSITORY FILES ===',
+      validFiles.join('\n'),
+    ].join('\n');
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            selectedFiles: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  path: { type: Type.STRING },
+                  reason: { type: Type.STRING },
+                },
+                required: ['path', 'reason'],
+              },
+            },
+          },
+          required: ['selectedFiles'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{}');
+    const validSet = new Set(validFiles);
+    const suggestions = (Array.isArray(parsed?.selectedFiles) ? parsed.selectedFiles : [])
+      .map((item: any) => ({
+        path: typeof item?.path === 'string' ? item.path.trim().replace(/^\/+/, '') : '',
+        reason: typeof item?.reason === 'string' ? item.reason.trim().slice(0, 220) : '',
+      }))
+      .filter((item: { path: string; reason: string }) => validSet.has(item.path))
+      .slice(0, 4);
+
+    return res.json({
+      ok: true,
+      suggestions,
+      selectedPaths: suggestions.map((s: { path: string }) => s.path),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to suggest relevant repository files',
+    });
+  }
+});
+
+// 5m. Manage Pull Request status directly (Mark Draft Ready for Review or Close PR)
+app.post('/api/github/pr-action', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const prNumber = Number(req.body?.prNumber);
+    const action = req.body?.action === 'ready_for_review' || req.body?.action === 'close' ? req.body.action : null;
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return res.status(400).json({ error: 'Invalid pull request number.' });
+    }
+    if (!action) {
+      return res.status(400).json({ error: 'Unsupported PR action.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    if (!effectiveToken) {
+      return res.status(400).json({
+        error: 'A GitHub Personal Access Token with Pull Requests write permission is required for this action.',
+      });
+    }
+
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${effectiveToken}`,
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+    };
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+
+    if (action === 'close') {
+      const closeRes = await fetch(`${baseApi}/pulls/${prNumber}`, {
+        method: 'PATCH',
+        headers: ghHeaders,
+        body: JSON.stringify({ state: 'closed' }),
+      });
+      const closeJson: any = await closeRes.json().catch(() => ({}));
+      if (!closeRes.ok) {
+        return res.status(closeRes.status).json({
+          error: typeof closeJson?.message === 'string' ? closeJson.message : 'Failed to close pull request',
+        });
+      }
+      return res.json({ ok: true, prNumber, action, state: 'closed' });
+    }
+
+    // Fetch PR server-side to obtain authoritative node_id scoped strictly to parsedRepo
+    const prLookupRes = await fetch(`${baseApi}/pulls/${prNumber}`, { headers: ghHeaders });
+    const prLookupJson: any = await prLookupRes.json().catch(() => ({}));
+    if (!prLookupRes.ok || typeof prLookupJson?.node_id !== 'string') {
+      return res.status(prLookupRes.ok ? 404 : prLookupRes.status).json({
+        error: typeof prLookupJson?.message === 'string' ? prLookupJson.message : 'Unable to locate pull request',
+      });
+    }
+
+    const gqlRes = await fetch('https://api.github.com/graphql', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${effectiveToken}`,
+        'User-Agent': 'ChoyChat-GitHub-Intelligence',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        query:
+          'mutation($pullRequestId: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) { pullRequest { number isDraft } } }',
+        variables: { pullRequestId: prLookupJson.node_id },
+      }),
+    });
+    const gqlJson: any = await gqlRes.json().catch(() => ({}));
+    if (!gqlRes.ok || (Array.isArray(gqlJson?.errors) && gqlJson.errors.length > 0)) {
+      const msg =
+        gqlJson?.errors?.[0]?.message ||
+        gqlJson?.message ||
+        'Failed to mark draft pull request ready for review';
+      return res.status(400).json({ error: msg });
+    }
+
+    return res.json({
+      ok: true,
+      prNumber,
+      action,
+      draft: Boolean(gqlJson?.data?.markPullRequestReadyForReview?.pullRequest?.isDraft),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to update pull request status',
+    });
+  }
+});
+
 // Marketplace Endpoints (Food, Groceries, Medicines, Appliances)
 app.get('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
