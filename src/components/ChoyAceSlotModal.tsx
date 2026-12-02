@@ -6,9 +6,12 @@ import {
   ChevronRight,
   Coins,
   Headphones,
+  History,
+  Layers,
   RotateCw,
   Settings,
   Square,
+  Trophy,
   Volume2,
   VolumeX,
   Wifi,
@@ -29,9 +32,18 @@ interface ChoyAceSlotModalProps {
   walletBalance: number;
   choyWalletBalance: number;
   onBalanceUpdated: () => void;
+  onDashboardUpdated?: (next: any) => void;
 }
 
-const ROWS = 4;
+interface SpinHistoryRecord {
+  id: number;
+  bet: number;
+  win: number;
+  maxCombo: number;
+  wasFree: boolean;
+  time: string;
+}
+
 const COLS = 5;
 const BET_OPTIONS = [0.5, 1, 2, 3, 5, 8, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 200];
 const AUTO_SPIN_OPTIONS = [10, 50, 100, 1000];
@@ -113,9 +125,9 @@ function drawCard(col: number, allowSpecial = true): SuperAceCardData {
  * Exact iconic opening board from the user's screenshots:
  * Col 0: A, A, A, A | Col 1: Golden K, K, K, K | Col 2: Q, Q, Q, Q | Col 3: J, J, J, J | Col 4: ♠, ♠, ♠, ♠
  */
-function buildSignatureOpeningGrid(): SuperAceCardData[][] {
+function buildSignatureOpeningGrid(rows = 4): SuperAceCardData[][] {
   const colSymbols: SuperAceSymbolId[] = ['ace', 'king', 'queen', 'jack', 'spade'];
-  return Array.from({ length: ROWS }, (_, row) =>
+  return Array.from({ length: rows }, (_, row) =>
     Array.from({ length: COLS }, (_, col) => ({
       uid: nextUid(`init-${row}-${col}`),
       symbolId: colSymbols[col],
@@ -124,15 +136,15 @@ function buildSignatureOpeningGrid(): SuperAceCardData[][] {
   );
 }
 
-function generateFreshGrid(forceScatterBonus = false): SuperAceCardData[][] {
-  const grid = Array.from({ length: ROWS }, () =>
+function generateFreshGrid(rows = 4, forceScatterBonus = false): SuperAceCardData[][] {
+  const grid = Array.from({ length: rows }, () =>
     Array.from({ length: COLS }, (_, col) => drawCard(col, true))
   );
   if (forceScatterBonus) {
     // Place 3 guaranteed CHOY ACE Joker Scatters across distinct columns
     const cols = [0, 2, 4];
     cols.forEach((c) => {
-      const r = Math.floor(Math.random() * ROWS);
+      const r = Math.floor(Math.random() * rows);
       grid[r][c] = { uid: nextUid('bonus-sc'), symbolId: 'scatter', isGolden: false };
     });
   }
@@ -152,12 +164,13 @@ interface WaysEvaluation {
  * (and optionally Col 3 & Col 4). If Column 1 has no match, the chain breaks and cannot win.
  */
 function evaluateWays(grid: SuperAceCardData[][], bet: number): WaysEvaluation {
+  const rows = grid.length;
   const winningCoords = new Set<string>();
   const winningSymbols: SuperAceSymbolId[] = [];
   let basePayout = 0;
   let scatterCount = 0;
 
-  for (let r = 0; r < ROWS; r += 1) {
+  for (let r = 0; r < rows; r += 1) {
     for (let c = 0; c < COLS; c += 1) {
       if (grid[r][c].symbolId === 'scatter') {
         scatterCount += 1;
@@ -169,7 +182,7 @@ function evaluateWays(grid: SuperAceCardData[][], bet: number): WaysEvaluation {
     const colMatches: number[][] = [];
     for (let c = 0; c < COLS; c += 1) {
       const rowsInCol: number[] = [];
-      for (let r = 0; r < ROWS; r += 1) {
+      for (let r = 0; r < rows; r += 1) {
         const cell = grid[r][c];
         if (cell.symbolId === sym || cell.symbolId === 'wild_small' || cell.symbolId === 'wild_big') {
           rowsInCol.push(r);
@@ -220,6 +233,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
   walletBalance,
   choyWalletBalance,
   onBalanceUpdated,
+  onDashboardUpdated,
 }) => {
   // Screen flow: 'intro' (Screenshot 4) -> 'ready' (Screenshot 1 PLAY) -> 'playing' (Screenshots 2 & 3)
   const [screen, setScreen] = useState<'intro' | 'ready' | 'playing'>(() => {
@@ -234,26 +248,33 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
 
   const [currency, setCurrency] = useState<'wallet' | 'choy_wallet'>('wallet');
   const [betAmount, setBetAmount] = useState<number>(1);
+  const [boardRows, setBoardRows] = useState<4 | 6>(4); // 5x4 Super Ace Classic default; 5x6 Extended selectable
   const [localBalanceDelta, setLocalBalanceDelta] = useState<number>(0);
 
-  // Core 5x4 poker card board
-  const [grid, setGrid] = useState<SuperAceCardData[][]>(() => buildSignatureOpeningGrid());
+  // Core poker card board
+  const [grid, setGrid] = useState<SuperAceCardData[][]>(() => buildSignatureOpeningGrid(4));
   const [spinSeq, setSpinSeq] = useState<number>(0);
   const [winningKeys, setWinningKeys] = useState<Set<string>>(() => new Set());
   const [breakingKeys, setBreakingKeys] = useState<Set<string>>(() => new Set());
   const [flippingKeys, setFlippingKeys] = useState<Set<string>>(() => new Set());
+  const [clonedWildKeys, setClonedWildKeys] = useState<Set<string>>(() => new Set());
 
   const [isSpinning, setIsSpinning] = useState<boolean>(false);
   const [turboMode, setTurboMode] = useState<0 | 1 | 2>(0); // 0 = No Flash, 1 = 1 Flash, 2 = 2 Flashes
   const [comboIndex, setComboIndex] = useState<number>(0); // 0..3 -> [1,2,3,5] or [2,4,6,10]
   const [freeSpinsLeft, setFreeSpinsLeft] = useState<number>(0);
+  const [freeGameTotalWin, setFreeGameTotalWin] = useState<number>(0);
+  const [freeGameBanner, setFreeGameBanner] = useState<{ mode: 'start' | 'summary'; amount?: number; spins?: number } | null>(null);
+  const [floatingCascadeWin, setFloatingCascadeWin] = useState<{ id: number; mult: number; amount: number } | null>(null);
   const [lastWin, setLastWin] = useState<number>(0);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
   const [bigWinOverlay, setBigWinOverlay] = useState<{ title: string; amount: number } | null>(null);
 
-  // Player level & session stats
+  // Player level, side drawer & spin history
   const [totalSpins, setTotalSpins] = useState<number>(0);
   const [totalWonSession, setTotalWonSession] = useState<number>(0);
+  const [spinHistory, setSpinHistory] = useState<SpinHistoryRecord[]>([]);
+  const [showSideDrawer, setShowSideDrawer] = useState<boolean>(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
 
   // Popover modals
@@ -262,12 +283,24 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
   const [showSettingsModal, setShowSettingsModal] = useState<boolean>(false);
   const [showBuyBonusConfirm, setShowBuyBonusConfirm] = useState<boolean>(false);
 
-  // Auto Spin state
+  // Auto Spin state + Tap/Hold setting behavior matching Screenshots 2 & 3
   const [autoSpinsRemaining, setAutoSpinsRemaining] = useState<number>(0);
+  const [defaultAutoCount, setDefaultAutoCount] = useState<number>(50);
+  const [stopOnFreeSpins, setStopOnFreeSpins] = useState<boolean>(true);
+  const [stopOnBigWin, setStopOnBigWin] = useState<boolean>(true);
+  const [autoHintFlip, setAutoHintFlip] = useState<boolean>(false);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const spinLockRef = useRef<boolean>(false);
+  const holdTimerRef = useRef<number | null>(null);
+  const didLongPressRef = useRef<boolean>(false);
+
+  // Alternate "Tap to autoplay" / "Hold for setting" hint subtly matching Screenshots 2 & 3
+  useEffect(() => {
+    const id = window.setInterval(() => setAutoHintFlip((f) => !f), 3200);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -394,13 +427,19 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
       setIsSpinning(true);
       setBannerMessage(null);
       setBigWinOverlay(null);
+      setFreeGameBanner(null);
+      setFloatingCascadeWin(null);
       setWinningKeys(new Set());
       setBreakingKeys(new Set());
       setFlippingKeys(new Set());
+      setClonedWildKeys(new Set());
       setLastWin(0);
       setComboIndex(0);
       setTotalSpins((prev) => prev + 1);
       playSound('spin');
+
+      const wasLastFreeSpin = freeSpinsLeft === 1 && !options?.skipWager;
+      const rowsCount = boardRows;
 
       try {
         const token = authToken || localStorage.getItem('choy_session_token');
@@ -418,11 +457,15 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
               note: `CHOY ACE Wager (${effectiveBet})`,
             }),
           });
+          const dJson = await deductRes.json().catch(() => ({}));
           if (!deductRes.ok) {
-            const dErr = await deductRes.json().catch(() => ({}));
-            throw new Error(dErr.error || 'Failed to process spin wager.');
+            throw new Error(dJson.error || 'Failed to process spin wager.');
           }
-          setLocalBalanceDelta((d) => d - effectiveBet);
+          if (dJson?.userDashboard && onDashboardUpdated) {
+            onDashboardUpdated(dJson.userDashboard);
+          } else {
+            setLocalBalanceDelta((d) => d - effectiveBet);
+          }
         }
 
         if (freeSpinsLeft > 0 && !options?.skipWager) {
@@ -434,8 +477,8 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
         const winHighlightMs = turboMode === 2 ? 220 : turboMode === 1 ? 380 : 620;
         const breakMs = turboMode === 2 ? 150 : turboMode === 1 ? 240 : 340;
 
-        // Deal fresh 5x4 board column-by-column
-        let workingGrid = generateFreshGrid(Boolean(options?.forceBonus));
+        // Deal fresh board column-by-column
+        let workingGrid = generateFreshGrid(rowsCount, Boolean(options?.forceBonus));
         setGrid(workingGrid);
         setSpinSeq((s) => s + 1);
 
@@ -452,6 +495,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
         // Cascading Combo Evaluation Loop!
         const activeMultLadder = isFreeSpin ? [2, 4, 6, 10] : [1, 2, 3, 5];
         let stepCombo = 0;
+        let maxComboMult = activeMultLadder[0];
         let spinTotalWin = 0;
         let bonusTriggered = false;
 
@@ -467,15 +511,15 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
           }
 
           const mult = activeMultLadder[Math.min(3, stepCombo)];
+          maxComboMult = Math.max(maxComboMult, mult);
           const cascadeWin = Number((evalResult.basePayout * mult).toFixed(3));
           spinTotalWin = Number((spinTotalWin + cascadeWin).toFixed(3));
 
           setComboIndex(Math.min(3, stepCombo));
           setWinningKeys(new Set(evalResult.winningCoords));
           setLastWin(spinTotalWin);
-          setBannerMessage(
-            `COMBO ×${mult}! +₱${formatMoney(cascadeWin)}`
-          );
+          setFloatingCascadeWin({ id: Date.now() + cascadePass, mult, amount: cascadeWin });
+          setBannerMessage(`COMBO ×${mult}! +₱${formatMoney(cascadeWin)}`);
           playSound('win');
 
           await sleep(winHighlightMs);
@@ -496,7 +540,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
             }
           });
 
-          // Animate Golden Card flip & regular card shatter
+          // Animate Golden Card 3D flip & regular card shatter
           if (goldenCoords.length > 0) {
             setFlippingKeys(new Set(goldenCoords.map((g) => `${g.r}-${g.c}`)));
             playSound('wild');
@@ -524,7 +568,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
               // Big Joker clones 1-2 extra wilds onto random positions
               const cloneCount = 1 + Math.floor(Math.random() * 2);
               for (let k = 0; k < cloneCount; k += 1) {
-                const rr = Math.floor(Math.random() * ROWS);
+                const rr = Math.floor(Math.random() * rowsCount);
                 const cc = 1 + Math.floor(Math.random() * 3);
                 if (!breakCoords.has(`${rr}-${cc}`) && nextGrid[rr][cc].symbolId !== 'scatter') {
                   extraBigWildTargets.push({ r: rr, c: cc });
@@ -533,26 +577,28 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
             }
           });
 
+          const clonedSet = new Set<string>();
           extraBigWildTargets.forEach(({ r, c }) => {
             nextGrid[r][c] = {
               uid: nextUid('big-clone'),
               symbolId: 'wild_small',
               isGolden: false,
             };
+            clonedSet.add(`${r}-${c}`);
           });
 
           // Gravity drop per column for broken cells
           for (let c = 0; c < COLS; c += 1) {
             const survivors: SuperAceCardData[] = [];
-            for (let r = ROWS - 1; r >= 0; r -= 1) {
+            for (let r = rowsCount - 1; r >= 0; r -= 1) {
               if (!breakCoords.has(`${r}-${c}`)) {
                 survivors.push(nextGrid[r][c]);
               }
             }
-            const missing = ROWS - survivors.length;
+            const missing = rowsCount - survivors.length;
             const newCards: SuperAceCardData[] = Array.from({ length: missing }, () => drawCard(c, true));
             const fullCol = [...newCards, ...survivors.reverse()];
-            for (let r = 0; r < ROWS; r += 1) {
+            for (let r = 0; r < rowsCount; r += 1) {
               nextGrid[r][c] = fullCol[r];
             }
           }
@@ -561,18 +607,34 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
           setWinningKeys(new Set());
           setBreakingKeys(new Set());
           setFlippingKeys(new Set());
+          setClonedWildKeys(clonedSet);
           setGrid(workingGrid);
           playSound('drop');
 
           stepCombo += 1;
           await sleep(turboMode === 2 ? 150 : 280);
           if (!isMountedRef.current) return;
+          setClonedWildKeys(new Set());
+        }
+
+        setFloatingCascadeWin(null);
+
+        // Track cumulative Free Game winnings
+        const updatedFreeWin = isFreeSpin ? Number((freeGameTotalWin + spinTotalWin).toFixed(3)) : freeGameTotalWin;
+        if (isFreeSpin) {
+          setFreeGameTotalWin(updatedFreeWin);
         }
 
         // Trigger 10 Free Spins if 3+ CHOY ACE Joker Scatters landed
         if (bonusTriggered) {
           setFreeSpinsLeft((prev) => prev + 10);
+          if (!isFreeSpin) setFreeGameTotalWin(0);
+          setFreeGameBanner({ mode: 'start', spins: 10 });
           setBannerMessage('CHOY ACE JOKER BONUS! +10 FREE SPINS (×2 → ×10)!');
+          playSound('jackpot');
+          if (stopOnFreeSpins) setAutoSpinsRemaining(0);
+        } else if (wasLastFreeSpin) {
+          setFreeGameBanner({ mode: 'summary', amount: updatedFreeWin });
           playSound('jackpot');
         }
 
@@ -583,16 +645,27 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
             amount: spinTotalWin,
           });
           playSound('jackpot');
+          if (stopOnBigWin) setAutoSpinsRemaining(0);
         }
 
         setTotalWonSession((prev) => Number((prev + spinTotalWin).toFixed(3)));
+        setSpinHistory((prev) => [
+          {
+            id: Date.now(),
+            bet: effectiveBet,
+            win: spinTotalWin,
+            maxCombo: maxComboMult,
+            wasFree: isFreeSpin,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          },
+          ...prev.slice(0, 14),
+        ]);
 
         // Credit payout to real wallet backend
         if (spinTotalWin > 0) {
           const roundedCredit = Math.max(0.01, Number(spinTotalWin.toFixed(2)));
-          setLocalBalanceDelta((d) => d + spinTotalWin);
           if (currency === 'wallet') {
-            await fetch('/api/choy/games/credit-win', {
+            const creditRes = await fetch('/api/choy/games/credit-win', {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -603,7 +676,15 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                 gameLabel: 'CHOY ACE Win',
                 note: `CHOY ACE Payout (₱${roundedCredit})`,
               }),
-            }).catch(() => {});
+            }).catch(() => null);
+            const cJson = creditRes ? await creditRes.json().catch(() => ({})) : {};
+            if (cJson?.userDashboard && onDashboardUpdated) {
+              onDashboardUpdated(cJson.userDashboard);
+            } else {
+              setLocalBalanceDelta((d) => d + spinTotalWin);
+            }
+          } else {
+            setLocalBalanceDelta((d) => d + spinTotalWin);
           }
           onBalanceUpdated();
         }
@@ -618,7 +699,21 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
         }
       }
     },
-    [authToken, betAmount, currency, displayBalance, freeSpinsLeft, onBalanceUpdated, playSound, turboMode]
+    [
+      authToken,
+      betAmount,
+      boardRows,
+      currency,
+      displayBalance,
+      freeGameTotalWin,
+      freeSpinsLeft,
+      onBalanceUpdated,
+      onDashboardUpdated,
+      playSound,
+      stopOnBigWin,
+      stopOnFreeSpins,
+      turboMode,
+    ]
   );
 
   const handleBuyBonus = async () => {
@@ -680,6 +775,39 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
 
   const handleCycleTurbo = () => {
     setTurboMode((prev) => ((prev + 1) % 3) as 0 | 1 | 2);
+  };
+
+  const handleSwitchBoardRows = (nextRows: 4 | 6) => {
+    if (isSpinning || nextRows === boardRows) return;
+    setBoardRows(nextRows);
+    setGrid(buildSignatureOpeningGrid(nextRows));
+    setSpinSeq((s) => s + 1);
+    setWinningKeys(new Set());
+    setBreakingKeys(new Set());
+    setFlippingKeys(new Set());
+    setClonedWildKeys(new Set());
+  };
+
+  const handleAutoPointerDown = () => {
+    didLongPressRef.current = false;
+    if (holdTimerRef.current) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = window.setTimeout(() => {
+      didLongPressRef.current = true;
+      setShowAutoModal(true);
+    }, 420);
+  };
+
+  const handleAutoPointerUp = () => {
+    if (holdTimerRef.current) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    if (didLongPressRef.current) return;
+    if (autoSpinsRemaining > 0) {
+      setAutoSpinsRemaining(0);
+    } else {
+      setAutoSpinsRemaining(defaultAutoCount);
+    }
   };
 
   // ==================== SCREEN A: FEATURE PREVIEW INTRO (SCREENSHOT 4) ====================
@@ -1005,12 +1133,17 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
             'linear-gradient(180deg, #5c2812 0%, #3d180a 35%, #260d05 100%)',
         }}
       >
-        {/* Left Vertical Gold Edge Tab (like JILI left ribbon in Screenshot 2) */}
-        <div className="absolute -top-6 left-0 px-1.5 py-2.5 rounded-r-lg bg-gradient-to-b from-amber-700 via-amber-900 to-stone-950 border-y border-r border-amber-400/70 shadow-lg">
-          <span className="block text-[9px] font-black tracking-widest text-amber-200 [writing-mode:vertical-rl] rotate-180">
+        {/* Interactive Left Vertical Gold Edge Tab (opens slide-out CHOY Side Drawer matching Screenshot 3!) */}
+        <button
+          type="button"
+          onClick={() => setShowSideDrawer((v) => !v)}
+          aria-label="Open Choy Ace side drawer"
+          className="absolute -top-6 left-0 px-1.5 py-2.5 rounded-r-lg bg-gradient-to-b from-amber-600 via-amber-800 to-stone-950 hover:from-amber-500 border-y border-r border-amber-300/80 shadow-lg z-20 transition"
+        >
+          <span className="block text-[9px] font-black tracking-widest text-amber-100 [writing-mode:vertical-rl] rotate-180">
             CHOY
           </span>
-        </div>
+        </button>
 
         {/* Title Logo + Multiplier Pill Track */}
         <div className="flex flex-col items-center">
@@ -1116,7 +1249,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
           </div>
         </div>
 
-        {/* 5 Columns × 4 Rows Poker Card Grid */}
+        {/* 5 Columns × 4 (or 6) Rows Poker Card Grid */}
         <div className="relative grid grid-cols-5 gap-1.5">
           {grid.map((row, rIdx) =>
             row.map((card, cIdx) => {
@@ -1124,6 +1257,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
               const isWin = winningKeys.has(coord);
               const isBreak = breakingKeys.has(coord);
               const isFlip = flippingKeys.has(coord);
+              const isClonedWild = clonedWildKeys.has(coord);
               const colDelay =
                 turboMode === 2 ? cIdx * 0.02 : turboMode === 1 ? cIdx * 0.045 : cIdx * 0.085;
 
@@ -1131,14 +1265,21 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                 <motion.div
                   key={`${spinSeq}-${card.uid}`}
                   initial={{ y: -28, opacity: 0.25 }}
-                  animate={{ y: 0, opacity: 1 }}
+                  animate={{
+                    y: 0,
+                    opacity: 1,
+                    rotateY: isFlip ? 180 : 0,
+                    scale: isClonedWild ? [1.14, 1] : 1,
+                  }}
                   transition={{
                     type: 'spring',
                     stiffness: turboMode === 2 ? 480 : 320,
                     damping: 24,
                     delay: colDelay + rIdx * 0.015,
                   }}
-                  className="aspect-[100/136] w-full"
+                  className={`aspect-[100/136] w-full ${
+                    isClonedWild ? 'ring-2 ring-yellow-300 rounded-[8px] shadow-[0_0_20px_rgba(250,204,21,0.95)]' : ''
+                  }`}
                 >
                   <SuperAceCardFace
                     symbolId={card.symbolId}
@@ -1152,6 +1293,76 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
               );
             })
           )}
+
+          {/* Floating Cascade Combo Win Callout */}
+          <AnimatePresence>
+            {floatingCascadeWin && (
+              <motion.div
+                key={floatingCascadeWin.id}
+                initial={{ opacity: 0, y: 18, scale: 0.8 }}
+                animate={{ opacity: 1, y: -6, scale: 1 }}
+                exit={{ opacity: 0, y: -28, scale: 0.9 }}
+                className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 z-20 flex flex-col items-center"
+              >
+                <div
+                  className="px-4 py-1.5 rounded-2xl bg-black/75 border-2 border-amber-300 shadow-[0_0_24px_rgba(250,204,21,0.75)] text-center"
+                >
+                  <div className="text-[11px] font-black tracking-wider text-amber-300">
+                    COMBO ×{floatingCascadeWin.mult}
+                  </div>
+                  <div className="text-xl font-black font-mono tabular-nums text-yellow-200 leading-tight">
+                    +{currency === 'wallet' ? '₱' : '🪙'} {formatMoney(floatingCascadeWin.amount)}
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Free Game Trigger / Completion Celebration Overlay */}
+          <AnimatePresence>
+            {freeGameBanner && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.75 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.9 }}
+                onClick={() => setFreeGameBanner(null)}
+                className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/75 backdrop-blur-[2px] rounded-xl cursor-pointer p-4 text-center"
+              >
+                <Trophy className="w-10 h-10 text-yellow-300 mb-1 drop-shadow-[0_0_12px_rgba(250,204,21,0.9)]" />
+                {freeGameBanner.mode === 'start' ? (
+                  <>
+                    <div className="text-xs font-black tracking-widest text-amber-300 uppercase">
+                      CHOY ACE JOKER SCATTER
+                    </div>
+                    <div
+                      className="text-3xl font-black tracking-tight mt-0.5"
+                      style={{
+                        background: 'linear-gradient(180deg, #fffbeb 0%, #fde047 50%, #ea580c 100%)',
+                        WebkitBackgroundClip: 'text',
+                        WebkitTextFillColor: 'transparent',
+                      }}
+                    >
+                      {freeGameBanner.spins ?? 10} FREE GAMES
+                    </div>
+                    <div className="mt-1.5 text-xs font-bold text-amber-100">
+                      Combo Ladder Boosted: <span className="text-yellow-300">×2 → ×4 → ×6 → ×10</span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="text-xs font-black tracking-widest text-amber-300 uppercase">
+                      FREE GAME COMPLETE
+                    </div>
+                    <div className="mt-1 text-3xl font-black font-mono tabular-nums text-yellow-300 drop-shadow-[0_3px_10px_rgba(250,204,21,0.9)]">
+                      {currency === 'wallet' ? '₱' : '🪙'} {formatMoney(freeGameBanner.amount ?? 0)}
+                    </div>
+                    <div className="mt-1 text-xs text-amber-100/90">Total Bonus Won</div>
+                  </>
+                )}
+                <span className="mt-3 text-[11px] text-amber-200/80">Tap to continue</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {/* Big Win Celebration Overlay */}
           <AnimatePresence>
@@ -1175,7 +1386,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                   {bigWinOverlay.title}
                 </div>
                 <div className="mt-1 text-3xl font-black font-mono tabular-nums text-yellow-300 drop-shadow-[0_3px_10px_rgba(250,204,21,0.9)]">
-                  ₱ {formatMoney(bigWinOverlay.amount)}
+                  {currency === 'wallet' ? '₱' : '🪙'} {formatMoney(bigWinOverlay.amount)}
                 </div>
                 <span className="mt-2 text-[11px] text-amber-100/80">Tap to continue</span>
               </motion.div>
@@ -1288,18 +1499,19 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
             </button>
           </div>
 
-          {/* 4. Autoplay Button */}
+          {/* 4. Autoplay Button (Tap to autoplay / Hold for setting matching Screenshots 2 & 3!) */}
           <div className="flex flex-col items-center gap-1">
             <button
               type="button"
-              onClick={() => {
-                if (autoSpinsRemaining > 0) {
-                  setAutoSpinsRemaining(0);
-                } else {
-                  setShowAutoModal(true);
+              onPointerDown={handleAutoPointerDown}
+              onPointerUp={handleAutoPointerUp}
+              onPointerLeave={() => {
+                if (holdTimerRef.current) {
+                  window.clearTimeout(holdTimerRef.current);
+                  holdTimerRef.current = null;
                 }
               }}
-              aria-label="Autoplay settings"
+              aria-label="Tap to autoplay, hold for settings"
               className={`w-11 h-11 rounded-full border-2 flex items-center justify-center shadow-md transition active:scale-95 ${
                 autoSpinsRemaining > 0
                   ? 'bg-amber-400 text-stone-950 border-yellow-100 shadow-[0_0_16px_rgba(250,204,21,0.8)]'
@@ -1308,9 +1520,17 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
             >
               <RotateCw className="w-5 h-5" />
             </button>
-            <span className="text-[10px] text-amber-100/80 font-medium whitespace-nowrap">
-              {autoSpinsRemaining > 0 ? `Auto (${autoSpinsRemaining})` : 'Autoplay'}
-            </span>
+            <button
+              type="button"
+              onClick={() => setShowAutoModal(true)}
+              className="text-[9px] leading-tight text-amber-100/80 hover:text-amber-300 font-medium whitespace-nowrap"
+            >
+              {autoSpinsRemaining > 0
+                ? `Auto (${autoSpinsRemaining})`
+                : autoHintFlip
+                  ? 'Hold for setting'
+                  : 'Tap to autoplay'}
+            </button>
           </div>
 
           {/* 5. Speed Flash Button (0 / 1 / 2 Flashes) */}
@@ -1486,6 +1706,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                     key={count}
                     type="button"
                     onClick={() => {
+                      setDefaultAutoCount(count);
                       setAutoSpinsRemaining(count);
                       setShowAutoModal(false);
                     }}
@@ -1495,7 +1716,148 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                   </button>
                 ))}
               </div>
+              <div className="pt-2 border-t border-amber-500/25 space-y-2 text-xs text-amber-100/90">
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>Stop on 10 Free Spins trigger</span>
+                  <input
+                    type="checkbox"
+                    checked={stopOnFreeSpins}
+                    onChange={(e) => setStopOnFreeSpins(e.target.checked)}
+                    className="accent-amber-400 w-4 h-4"
+                  />
+                </label>
+                <label className="flex items-center justify-between cursor-pointer">
+                  <span>Stop on Big Win (8×+ bet)</span>
+                  <input
+                    type="checkbox"
+                    checked={stopOnBigWin}
+                    onChange={(e) => setStopOnBigWin(e.target.checked)}
+                    className="accent-amber-400 w-4 h-4"
+                  />
+                </label>
+              </div>
             </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================== INTERACTIVE LEFT CHOY SIDE DRAWER (SCREENSHOT 3) ==================== */}
+      <AnimatePresence>
+        {showSideDrawer && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="absolute inset-0 z-40 bg-black/55 flex"
+            onClick={() => setShowSideDrawer(false)}
+          >
+            <motion.div
+              initial={{ x: '-100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '-100%' }}
+              transition={{ type: 'spring', stiffness: 360, damping: 32 }}
+              onClick={(e) => e.stopPropagation()}
+              className="relative w-[78%] max-w-[290px] h-full bg-[#090d1a]/95 border-r border-amber-500/45 p-4 flex flex-col gap-3.5 overflow-y-auto shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-amber-500/25 pb-2.5">
+                <div>
+                  <div className="text-sm font-black text-amber-300 tracking-wide">CHOY ACE HUB</div>
+                  <div className="text-[10px] text-amber-100/70">LV {playerLevel} • {(totalSpins % 10)}/10 spins to next LV</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSideDrawer(false)}
+                  aria-label="Close drawer"
+                  className="w-7 h-7 rounded-lg bg-amber-900/50 border border-amber-400/40 flex items-center justify-center text-amber-200"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Level XP Progress Bar */}
+              <div className="space-y-1">
+                <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-500 to-yellow-300 transition-all"
+                    style={{ width: `${((totalSpins % 10) / 10) * 100}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[10px] font-mono text-amber-200/80 tabular-nums">
+                  <span>Spins: {totalSpins}</span>
+                  <span>Won: ₱{formatMoney(totalWonSession)}</span>
+                </div>
+              </div>
+
+              {/* Board Size Switcher: 5x4 Classic vs 5x6 Extended */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold text-amber-200 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Card Grid Layout</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isSpinning}
+                    onClick={() => handleSwitchBoardRows(4)}
+                    className={`py-2 rounded-lg text-[11px] font-bold border transition ${
+                      boardRows === 4
+                        ? 'bg-amber-400 text-stone-950 border-yellow-100'
+                        : 'bg-slate-900 text-amber-100 border-amber-500/30 hover:border-amber-400'
+                    }`}
+                  >
+                    5×4 Classic
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSpinning}
+                    onClick={() => handleSwitchBoardRows(6)}
+                    className={`py-2 rounded-lg text-[11px] font-bold border transition ${
+                      boardRows === 6
+                        ? 'bg-amber-400 text-stone-950 border-yellow-100'
+                        : 'bg-slate-900 text-amber-100 border-amber-500/30 hover:border-amber-400'
+                    }`}
+                  >
+                    5×6 Extended
+                  </button>
+                </div>
+              </div>
+
+              {/* Recent Spin History */}
+              <div className="space-y-1.5 flex-1 min-h-0">
+                <div className="text-[11px] font-bold text-amber-200 flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5" />
+                  <span>Recent Spins</span>
+                </div>
+                {spinHistory.length === 0 ? (
+                  <div className="p-3 rounded-xl border border-dashed border-amber-500/25 text-[11px] text-amber-100/60 text-center">
+                    Spin the reels to track your combo multipliers and payouts.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                    {spinHistory.map((item) => (
+                      <div
+                        key={item.id}
+                        className="px-2.5 py-2 rounded-lg bg-slate-900/90 border border-slate-700/70 flex items-center justify-between text-[11px]"
+                      >
+                        <div>
+                          <div className="font-mono text-slate-200 tabular-nums">
+                            {item.wasFree ? 'FREE' : `₱${item.bet}`} · ×{item.maxCombo}
+                          </div>
+                          <div className="text-[9px] text-slate-400">{item.time}</div>
+                        </div>
+                        <div
+                          className={`font-mono font-bold tabular-nums ${
+                            item.win > 0 ? 'text-amber-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {item.win > 0 ? `+₱${formatMoney(item.win)}` : '₱0.000'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
@@ -1604,6 +1966,33 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                 <p>• Match 3+ identical cards across consecutive reels starting from Reel 1 to shatter &amp; cascade.</p>
                 <p>• Golden Cards on Reels 2–4 flip into Small or Big Joker Wilds when they win.</p>
                 <p>• Consecutive cascades step up multipliers: <strong>×1 → ×2 → ×3 → ×5</strong> (Free Spins: <strong>×2 → ×4 → ×6 → ×10</strong>).</p>
+              </div>
+
+              {/* Board Layout Toggle inside Settings too */}
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-amber-500/20 text-xs">
+                <span className="font-bold text-amber-200">Grid Size:</span>
+                <div className="inline-flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isSpinning}
+                    onClick={() => handleSwitchBoardRows(4)}
+                    className={`px-2.5 py-1 rounded-lg font-bold ${
+                      boardRows === 4 ? 'bg-amber-400 text-stone-950' : 'bg-stone-800 text-amber-100'
+                    }`}
+                  >
+                    5×4
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSpinning}
+                    onClick={() => handleSwitchBoardRows(6)}
+                    className={`px-2.5 py-1 rounded-lg font-bold ${
+                      boardRows === 6 ? 'bg-amber-400 text-stone-950' : 'bg-stone-800 text-amber-100'
+                    }`}
+                  >
+                    5×6
+                  </button>
+                </div>
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-amber-500/20">

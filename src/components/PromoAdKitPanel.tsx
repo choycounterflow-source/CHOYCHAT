@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Archive,
   Check,
   Copy,
   Download,
@@ -11,6 +12,7 @@ import {
   Mic,
   Music,
   Share2,
+  ShieldCheck,
   Sparkles,
   Square,
   Video,
@@ -20,6 +22,7 @@ import posterAllInOneImg from '../assets/images/promo_poster_allinone_1796099796
 import posterRewardsImg from '../assets/images/promo_poster_rewards_1796099796971.jpg';
 import posterStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
 import { PromoVideoPreviewPlayer, type VideoPresetSync } from './PromoVideoPreviewPlayer';
+import { ChoySlotVideoPosterAd } from './ChoySlotVideoPosterAd';
 import {
   fetchMultiPartPromoVoiceoverWavs,
   mixMultiVoiceoverAndMusicToWavBlob,
@@ -41,6 +44,7 @@ interface PromoAdKitPanelProps {
   authToken?: string | null;
   userName?: string;
   compact?: boolean;
+  isAdmin?: boolean;
   onCreateAccount?: () => void;
 }
 
@@ -392,8 +396,10 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
   authToken,
   userName,
   compact = false,
+  isAdmin = false,
   onCreateAccount,
 }) => {
+  const [activeStudioView, setActiveStudioView] = useState<'choy_slot' | 'admin_saved'>('choy_slot');
   const [lang, setLang] = useState<PromoLanguage>('bisaya');
   const [customCode, setCustomCode] = useState(referralCode);
   const [activePosterId, setActivePosterId] = useState<PromoPosterId>('all_in_one');
@@ -1163,22 +1169,26 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div className="space-y-2 max-w-2xl">
             <div className="text-xs font-semibold text-[#0D4F2B] dark:text-emerald-400">
-              <span>Choy Chat Promo Studio</span>
+              <span>{activeStudioView === 'admin_saved' && isAdmin ? 'Admin Saved Videos Archive' : 'CHOY SLOT Promo Studio'}</span>
               <span className="mx-2 text-slate-400" aria-hidden="true">·</span>
-              <span>Video + 3 Posters + 3 Scripts</span>
+              <span>{activeStudioView === 'admin_saved' && isAdmin ? 'Saved Old Ads Vault' : 'Animated Video Poster Ad'}</span>
               <span className="mx-2 text-slate-400" aria-hidden="true">·</span>
-              <span>All With Voiceover &amp; Music</span>
+              <span>Voiceover &amp; Beat Ready</span>
             </div>
             <h2
               className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white text-balance"
               style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
             >
-              Promote Choy Chat and Convert New Customers Faster
+              {activeStudioView === 'admin_saved' && isAdmin
+                ? 'Admin Saved Videos — Previous Choy Chat Ads'
+                : 'CHOY SLOT Video Poster Ad Studio'}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              {userName
-                ? `Welcome, ${userName}. Your video reel, all 3 campaign posters, and all 3 ad scripts are pre-loaded with AI voiceover, background music, and your referral link.`
-                : 'Play, download, and share promo videos, 3 campaign posters, and 3 Bisaya or English ad scripts — all pre-loaded with AI voiceover and background music.'}
+              {activeStudioView === 'admin_saved' && isAdmin
+                ? 'All previous Choy Chat promo videos, 3 campaign posters, ad scripts, and reel concepts are preserved safely here for admin access.'
+                : userName
+                  ? `Welcome, ${userName}. Preview, download, and share the new CHOY SLOT animated video poster ad (3:4 Poster & 9:16 Reels) with AI voiceover, beat, and your invite link.`
+                  : 'Play, download, and share the new CHOY SLOT animated video poster ad in 3:4 Poster or 9:16 Reels format — pre-loaded with AI voiceover, beat, and captions.'}
             </p>
           </div>
 
@@ -1220,6 +1230,48 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
             )}
           </div>
         </div>
+
+        {/* Admin Vault Switcher: Active CHOY SLOT Video Poster vs Admin Saved Videos (Old Ads) */}
+        {isAdmin && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+            <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllPanelAudio();
+                  setActiveStudioView('choy_slot');
+                }}
+                className={`px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition ${
+                  activeStudioView === 'choy_slot'
+                    ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>CHOY SLOT Video Poster Ad</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllPanelAudio();
+                  setActiveStudioView('admin_saved');
+                }}
+                className={`px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition ${
+                  activeStudioView === 'admin_saved'
+                    ? 'bg-emerald-700 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Archive className="w-3.5 h-3.5" />
+                <span>Admin Saved Videos (Old Ads)</span>
+              </button>
+            </div>
+            <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>Admin Access · Old Ads Safely Preserved</span>
+            </div>
+          </div>
+        )}
 
         {/* Referral Code & Link Stamp Input */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
@@ -1266,16 +1318,55 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         )}
       </section>
 
-      {/* SECTION 1: INTERACTIVE DOWNLOADABLE & SHAREABLE VIDEO PREVIEW */}
-      <div ref={videoSectionRef}>
-        <PromoVideoPreviewPlayer
+      {/* ACTIVE FEATURED AD: CHOY SLOT ANIMATED VIDEO POSTER */}
+      {(!isAdmin || activeStudioView === 'choy_slot') && (
+        <ChoySlotVideoPosterAd
           referralCode={effectiveCode}
           inviteUrl={inviteUrl}
           lang={lang}
           authToken={authToken}
-          externalPreset={videoPreset}
         />
-      </div>
+      )}
+
+      {/* ADMIN SAVED VIDEOS VAULT: ALL PREVIOUS ADS PRESERVED INTACT */}
+      {isAdmin && activeStudioView === 'admin_saved' && (
+        <div className="space-y-8">
+          <div className="rounded-2xl border border-emerald-300 dark:border-emerald-800/80 bg-emerald-50/90 dark:bg-emerald-950/35 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-emerald-700 text-white shrink-0 mt-0.5">
+                <Archive className="w-4 h-4" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="text-sm font-extrabold text-emerald-950 dark:text-emerald-200">
+                  Admin Saved Videos — Archived Classic Choy Chat Ads
+                </div>
+                <p className="text-xs text-emerald-800 dark:text-emerald-300/90 leading-relaxed">
+                  Tanan karaan nga Choy Chat video reels, 3 campaign posters, voiceover scripts, ug reel concepts naa gihapon diri ug wala gi-erase. Pwede nimo i-play, i-download, ug i-share anytime.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                stopAllPanelAudio();
+                setActiveStudioView('choy_slot');
+              }}
+              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-amber-500 dark:hover:bg-amber-400 text-white dark:text-slate-950 text-xs font-bold whitespace-nowrap shrink-0 transition"
+            >
+              Back to CHOY SLOT Ad
+            </button>
+          </div>
+
+          {/* SECTION 1: INTERACTIVE DOWNLOADABLE & SHAREABLE VIDEO PREVIEW */}
+          <div ref={videoSectionRef}>
+            <PromoVideoPreviewPlayer
+              referralCode={effectiveCode}
+              inviteUrl={inviteUrl}
+              lang={lang}
+              authToken={authToken}
+              externalPreset={videoPreset}
+            />
+          </div>
 
       {/* SECTION 2: 3 DOWNLOADABLE CAMPAIGN POSTERS (EACH WITH VOICEOVER & MUSIC) */}
       <section className="space-y-4">
@@ -2034,6 +2125,8 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
           </div>
         )}
       </section>
+        </div>
+      )}
     </div>
   );
 };

@@ -1028,6 +1028,7 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
             walletBalance={walletBalance ?? 1000}
             choyWalletBalance={choyWalletBalance ?? 1000}
             onBalanceUpdated={() => {}}
+            onDashboardUpdated={onOwnDashboardUpdated}
           />
         ) : (
           <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>

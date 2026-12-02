@@ -1047,7 +1047,9 @@ export const AchievementPanel: React.FC<AchievementPanelProps> = ({
       {/* SHAREABLE PROMO POSTERS & INVITE AD KIT */}
       <PromoAdKitPanel
         referralCode={referralCode}
+        authToken={authToken}
         userName={currentUser.name}
+        isAdmin={currentUser.role === 'admin'}
         compact
       />
     </div>

@@ -15954,6 +15954,7 @@ export default function App() {
             <PromoAdKitPanel
               userName={currentUser.name}
               authToken={authToken}
+              isAdmin={isAdmin}
             />
           )}
 
