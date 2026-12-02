@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import choySlotPosterBg from '../assets/images/choy_slot_poster_bg_1796233046827.jpg';
 import {
-  fetchPromoVoiceoverWav,
+  fetchMultiPartPromoVoiceoverWavs,
   PROMO_MUSIC_OPTIONS,
   PROMO_VOICE_OPTIONS,
   schedulePromoMusicTrack,
@@ -37,13 +37,24 @@ interface ChoySlotVideoPosterAdProps {
 
 type PosterAspect = 'portrait_3_4' | 'reels_9_16';
 
-const DURATION_SEC = 16;
+const SCENE_DURATION_SEC = 6;
+const SCENE_COUNT = 6;
+const DURATION_SEC = SCENE_DURATION_SEC * SCENE_COUNT; // 36 seconds (+20s extended cut)
+
+const CHOY_SLOT_VOICEOVER_PARTS: Record<PromoLanguage, [string, string]> = {
+  bisaya: [
+    'Ready na ba ka mo-daog? Sulayi ang bag-ong CHOY SLOT ug CHOY ACE — Super Ace Edition sa Choy Chat! Sugod lang sa singkwenta sentabos hangtod dos syentos pesos, makadula ka sa authentic five by four ug five by six poker card reels. Kada panalo, automatic mo-cascade ug mo-saka ang multiplier hangtod times five, samtang ang Golden Card mo-flip ngadto sa Big ug Small Joker Wild!',
+    'Mas grabi pa sa Free Game! Kuha ug tulo ka Choy Ace Joker Scatter o gamita ang Buy Bonus para sa napulo ka Free Spins nga naay multiplier hangtod times ten! Naa pa gyud 2-Flash Turbo speed, Auto Spin hangtod one thousand, ug instant payout sa PHP Wallet ug ChoyCoins. Gamita ang referral code, apil ug dula na karon sa Choy Chat! Eighteen plus only, play responsibly.',
+  ],
+  english: [
+    'Ready to spin and win big? Play the all-new CHOY SLOT and CHOY ACE — Super Ace Edition inside Choy Chat! Bet from fifty centavos up to two hundred pesos on authentic five by four and five by six poker card reels. Every winning combo cascades automatically up to five times multiplier, while Golden Cards flip straight into Big and Small Joker Wilds!',
+    'And the excitement doubles in Free Games! Land three Choy Ace Joker Scatters or hit Buy Bonus to unlock ten Free Spins with multipliers soaring up to ten times! Enjoy 2-Flash Turbo speed, Auto Spin up to one thousand rounds, and instant payouts to your PHP Wallet and ChoyCoins. Use the referral code, join free, and play CHOY SLOT today! Eighteen plus only, play responsibly.',
+  ],
+};
 
 const CHOY_SLOT_VOICEOVER: Record<PromoLanguage, string> = {
-  bisaya:
-    'Ready na ba ka mo-daog? Sulayi ang bag-ong CHOY SLOT ug CHOY ACE sa Choy Chat! Sugod lang sa singkwenta sentabos hangtod dos syentos pesos, pwedeng mo-combo hangtod times ten! I-flip ang Golden Card ngadto sa Big Joker Wild, ug kuha ug napulo ka Free Spins sa tulo ka Choy Ace Joker Scatter! Apil ug dula na karon sa Choy Chat!',
-  english:
-    'Ready to spin and win? Play the all-new CHOY SLOT and CHOY ACE inside Choy Chat! Bet from fifty centavos up to two hundred pesos and chain cascading combos up to ten times multiplier! Flip Golden Cards into Big Joker Wilds and land three Choy Ace Joker Scatters for ten Free Spins. Join and play now on Choy Chat!',
+  bisaya: `${CHOY_SLOT_VOICEOVER_PARTS.bisaya[0]} ${CHOY_SLOT_VOICEOVER_PARTS.bisaya[1]}`,
+  english: `${CHOY_SLOT_VOICEOVER_PARTS.english[0]} ${CHOY_SLOT_VOICEOVER_PARTS.english[1]}`,
 };
 
 const CHOY_SLOT_CAPTION: Record<PromoLanguage, (code: string, url: string) => string> = {
@@ -52,10 +63,11 @@ const CHOY_SLOT_CAPTION: Record<PromoLanguage, (code: string, url: string) => st
       '🎰🔥 BAG-ONG CHOY SLOT & CHOY ACE — SUPER ACE EDITION! 🔥🎰',
       '',
       '✅ Bet sugod ₱0.50 hangtod ₱200 (PHP Wallet & ChoyCoins)',
+      '✅ Authentic Super Ace Poker Card Reels (5×4 & 5×6 Grid)',
       '✅ Golden Card → Big & Small Joker WILD Flip!',
       '✅ Cascade Combo Multiplier ×1 → ×2 → ×3 → ×5 (hangtod ×10 sa Free Spins!)',
-      '✅ 3+ CHOY ACE Joker Scatter = 10 FREE SPINS + Buy Bonus!',
-      '✅ Turbo Flash Speed & Auto Spin (10 / 50 / 100 / 1,000)',
+      '✅ 3+ CHOY ACE Joker Scatter = 10 FREE SPINS + Direct BUY BONUS!',
+      '✅ 2-Flash Turbo Speed & Auto Spin (10 / 50 / 100 / 1,000)',
       '',
       `🎁 Referral Code: ${code}`,
       `👉 Dula na karon: ${url}`,
@@ -67,10 +79,11 @@ const CHOY_SLOT_CAPTION: Record<PromoLanguage, (code: string, url: string) => st
       '🎰🔥 ALL-NEW CHOY SLOT & CHOY ACE — SUPER ACE EDITION! 🔥🎰',
       '',
       '✅ Flexible bets from ₱0.50 to ₱200 (PHP Wallet & ChoyCoins)',
+      '✅ Authentic Super Ace Poker Card Reels (5×4 & 5×6 Grid)',
       '✅ Golden Cards flip into Big & Small Joker WILDs',
       '✅ Cascading Combo Multipliers ×1 → ×2 → ×3 → ×5 (up to ×10 in Free Games!)',
-      '✅ 3+ CHOY ACE Joker Scatters unlock 10 FREE SPINS + Buy Bonus',
-      '✅ Turbo Flash Speed & Auto Spin (10 / 50 / 100 / 1,000)',
+      '✅ 3+ CHOY ACE Joker Scatters unlock 10 FREE SPINS + Instant BUY BONUS',
+      '✅ 2-Flash Turbo Speed & Auto Spin (10 / 50 / 100 / 1,000)',
       '',
       `🎁 Referral Code: ${code}`,
       `👉 Play now: ${url}`,
@@ -84,6 +97,7 @@ interface SceneCopy {
   headline: string;
   subline: string;
   chips: string[];
+  badgeLabel: string;
 }
 
 function getScenes(lang: PromoLanguage): SceneCopy[] {
@@ -94,24 +108,42 @@ function getScenes(lang: PromoLanguage): SceneCopy[] {
         headline: 'SPIN & WIN SA CHOY SLOT!',
         subline: 'Super Ace Poker Cards · Bet ₱0.50 – ₱200',
         chips: ['₱0.50 MIN BET', 'SUPER ACE CARDS', 'INSTANT PAYOUT'],
+        badgeLabel: '01 Hero',
+      },
+      {
+        tag: 'LIVE POKER CARD REELS',
+        headline: '5×4 & 5×6 CASCADE COMBO!',
+        subline: 'Authentic Ace, King, Queen, Jack + Automatic Chain Wins',
+        chips: ['×1 → ×2 → ×3 → ×5', '5×4 & 5×6 GRID', '1,024 WAYS'],
+        badgeLabel: '02 Reels',
       },
       {
         tag: 'GOLDEN CARD POWER',
         headline: 'GOLDEN CARD → JOKER WILD!',
-        subline: '3+ Consecutive Reels Break & Cascade Automatic',
-        chips: ['BIG JOKER WILD', 'SMALL JOKER WILD', '5×4 & 5×6 GRID'],
+        subline: '3+ Consecutive Reels Break & Flip Into Wild Cards',
+        chips: ['BIG JOKER WILD', 'SMALL JOKER WILD', 'EXTRA CLONES'],
+        badgeLabel: '03 Wilds',
       },
       {
         tag: 'FREE GAME JACKPOT',
         headline: '10 FREE SPINS · UP TO ×10!',
         subline: '3+ CHOY ACE Joker Scatters o Direct BUY BONUS',
-        chips: ['×2 → ×4 → ×6 → ×10', 'AUTO SPIN 1000×', '2-FLASH TURBO'],
+        chips: ['×2 → ×4 → ×6 → ×10', 'BUY BONUS RUBY', 'RETRIGGER +5'],
+        badgeLabel: '04 Free 10',
+      },
+      {
+        tag: 'TURBO & INSTANT WALLET',
+        headline: '2-FLASH TURBO · SUPER WIN!',
+        subline: 'Auto Spin 1,000× · Instant PHP Wallet & ChoyCoins Payout',
+        chips: ['2-FLASH TURBO', 'AUTO SPIN 1000×', 'PHP & COINS'],
+        badgeLabel: '05 Turbo',
       },
       {
         tag: 'APIL & DULA NA KARON',
         headline: 'PLAY CHOY SLOT TODAY!',
-        subline: 'PHP Wallet & ChoyCoins Ready sa Choy Chat App',
+        subline: 'Free Registration sa Choy Chat App · Fair RNG 96.5%',
         chips: ['FREE SIGN UP', 'FAIR RNG 96.5%', 'PLAY RESPONSIBLY'],
+        badgeLabel: '06 CTA',
       },
     ];
   }
@@ -121,24 +153,42 @@ function getScenes(lang: PromoLanguage): SceneCopy[] {
       headline: 'SPIN & WIN ON CHOY SLOT!',
       subline: 'Super Ace Poker Cards · Bet ₱0.50 – ₱200',
       chips: ['₱0.50 MIN BET', 'SUPER ACE CARDS', 'INSTANT PAYOUT'],
+      badgeLabel: '01 Hero',
+    },
+    {
+      tag: 'LIVE POKER CARD REELS',
+      headline: '5×4 & 5×6 CASCADE COMBO!',
+      subline: 'Authentic Ace, King, Queen, Jack + Automatic Chain Wins',
+      chips: ['×1 → ×2 → ×3 → ×5', '5×4 & 5×6 GRID', '1,024 WAYS'],
+      badgeLabel: '02 Reels',
     },
     {
       tag: 'GOLDEN CARD POWER',
       headline: 'GOLDEN CARD → JOKER WILD!',
-      subline: '3+ Consecutive Reels Break & Cascade Automatically',
-      chips: ['BIG JOKER WILD', 'SMALL JOKER WILD', '5×4 & 5×6 GRID'],
+      subline: '3+ Consecutive Reels Break & Flip Into Wild Cards',
+      chips: ['BIG JOKER WILD', 'SMALL JOKER WILD', 'EXTRA CLONES'],
+      badgeLabel: '03 Wilds',
     },
     {
       tag: 'FREE GAME JACKPOT',
       headline: '10 FREE SPINS · UP TO ×10!',
-      subline: '3+ CHOY ACE Joker Scatters or Instant BUY BONUS',
-      chips: ['×2 → ×4 → ×6 → ×10', 'AUTO SPIN 1000×', '2-FLASH TURBO'],
+      subline: '3+ CHOY ACE Joker Scatters or Direct BUY BONUS',
+      chips: ['×2 → ×4 → ×6 → ×10', 'BUY BONUS RUBY', 'RETRIGGER +5'],
+      badgeLabel: '04 Free 10',
+    },
+    {
+      tag: 'TURBO & INSTANT WALLET',
+      headline: '2-FLASH TURBO · SUPER WIN!',
+      subline: 'Auto Spin 1,000× · Instant PHP Wallet & ChoyCoins Payout',
+      chips: ['2-FLASH TURBO', 'AUTO SPIN 1000×', 'PHP & COINS'],
+      badgeLabel: '05 Turbo',
     },
     {
       tag: 'JOIN & PLAY NOW',
       headline: 'PLAY CHOY SLOT TODAY!',
-      subline: 'PHP Wallet & ChoyCoins Live Inside Choy Chat',
+      subline: 'Free Registration Inside Choy Chat · Fair RNG 96.5%',
       chips: ['FREE SIGN UP', 'FAIR RNG 96.5%', 'PLAY RESPONSIBLY'],
+      badgeLabel: '06 CTA',
     },
   ];
 }
@@ -161,6 +211,227 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
+function drawMiniPokerCard(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  rank: string,
+  suit: string,
+  color: string,
+  isGold: boolean,
+  isWild: boolean,
+  pulse: number
+) {
+  ctx.save();
+  if (isWild) {
+    const g = ctx.createLinearGradient(x, y, x, y + h);
+    g.addColorStop(0, '#fef08a');
+    g.addColorStop(0.5, '#f59e0b');
+    g.addColorStop(1, '#dc2626');
+    ctx.fillStyle = g;
+  } else if (isGold) {
+    const g = ctx.createLinearGradient(x, y, x + w, y + h);
+    g.addColorStop(0, '#fffbeb');
+    g.addColorStop(0.5, '#fde047');
+    g.addColorStop(1, '#d97706');
+    ctx.fillStyle = g;
+  } else {
+    ctx.fillStyle = '#f8fafc';
+  }
+
+  drawRoundedRect(ctx, x, y, w, h, 10);
+  ctx.fill();
+
+  ctx.lineWidth = isGold || isWild ? 2.5 + pulse : 1.5;
+  ctx.strokeStyle = isWild ? '#fef08a' : isGold ? '#f59e0b' : '#cbd5e1';
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  if (isWild) {
+    ctx.font = `900 ${Math.round(w * 0.25)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#450a0a';
+    ctx.fillText('JOKER', x + w / 2, y + h * 0.34);
+    ctx.font = `900 ${Math.round(w * 0.27)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#fffbeb';
+    ctx.fillText('WILD', x + w / 2, y + h * 0.68);
+  } else {
+    ctx.textAlign = 'left';
+    ctx.font = `900 ${Math.round(w * 0.26)}px Georgia, serif`;
+    ctx.fillStyle = color;
+    ctx.fillText(rank, x + w * 0.14, y + h * 0.22);
+
+    ctx.textAlign = 'center';
+    ctx.font = `900 ${Math.round(w * 0.44)}px Georgia, serif`;
+    ctx.fillStyle = color;
+    ctx.fillText(suit, x + w / 2, y + h * 0.58);
+  }
+  ctx.restore();
+}
+
+function drawSceneCenterpiece(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  sceneIdx: number,
+  sceneLocal: number,
+  t: number
+) {
+  const centerX = width / 2;
+  const midY = height * 0.455;
+
+  // Scene 1 (02 Reels): Live animated 5-card Super Ace poker strip
+  if (sceneIdx === 1) {
+    const stripW = width * 0.84;
+    const cardGap = 10;
+    const cardW = (stripW - cardGap * 4) / 5;
+    const cardH = cardW * 1.32;
+    const startX = centerX - stripW / 2;
+    const cards = [
+      { rank: 'A', suit: '♠', color: '#0f172a', gold: false, wild: false },
+      { rank: 'K', suit: '♦', color: '#b91c1c', gold: true, wild: false },
+      { rank: 'Q', suit: '♥', color: '#dc2626', gold: false, wild: false },
+      { rank: 'J', suit: '♣', color: '#0f172a', gold: true, wild: false },
+      { rank: 'A', suit: '♠', color: '#0f172a', gold: false, wild: false },
+    ];
+    ctx.save();
+    ctx.fillStyle = 'rgba(7, 36, 40, 0.86)';
+    drawRoundedRect(ctx, startX - 14, midY - cardH / 2 - 14, stripW + 28, cardH + 28, 18);
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.8)';
+    ctx.stroke();
+
+    cards.forEach((c, idx) => {
+      const dropBounce = Math.sin(Math.min(1, sceneLocal * 3.2 - idx * 0.12) * Math.PI * 0.5);
+      const yOffset = (1 - Math.max(0, dropBounce)) * -44 + Math.sin(t * 4 + idx) * 2.5;
+      const pulse = Math.abs(Math.sin(t * 5 + idx));
+      drawMiniPokerCard(
+        ctx,
+        startX + idx * (cardW + cardGap),
+        midY - cardH / 2 + yOffset,
+        cardW,
+        cardH,
+        c.rank,
+        c.suit,
+        c.color,
+        c.gold,
+        c.wild,
+        pulse
+      );
+    });
+    ctx.restore();
+    return;
+  }
+
+  // Scene 2 (03 Wilds): Golden Card flipping into Big Joker WILD spotlight
+  if (sceneIdx === 2) {
+    const cardW = width * 0.24;
+    const cardH = cardW * 1.35;
+    const flipPhase = Math.sin(sceneLocal * Math.PI * 3);
+    const scaleX = Math.max(0.08, Math.abs(flipPhase));
+    const showWild = sceneLocal > 0.32;
+
+    ctx.save();
+    // Radiant glow behind card
+    const glow = ctx.createRadialGradient(centerX, midY, 10, centerX, midY, width * 0.28);
+    glow.addColorStop(0, 'rgba(253, 224, 71, 0.62)');
+    glow.addColorStop(0.6, 'rgba(234, 88, 12, 0.24)');
+    glow.addColorStop(1, 'rgba(234, 88, 12, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(centerX, midY, width * 0.28, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Left & Right companion cards
+    drawMiniPokerCard(ctx, centerX - cardW * 1.48, midY - cardH * 0.44, cardW * 0.82, cardH * 0.82, 'A', '♠', '#0f172a', true, false, 0.5);
+    drawMiniPokerCard(ctx, centerX + cardW * 0.66, midY - cardH * 0.44, cardW * 0.82, cardH * 0.82, 'K', '♥', '#dc2626', true, false, 0.5);
+
+    // Center flipping card
+    ctx.translate(centerX, midY);
+    ctx.scale(scaleX, 1);
+    drawMiniPokerCard(
+      ctx,
+      -cardW / 2,
+      -cardH / 2,
+      cardW,
+      cardH,
+      'A',
+      '♠',
+      '#0f172a',
+      !showWild,
+      showWild,
+      1.2
+    );
+    ctx.restore();
+    return;
+  }
+
+  // Scene 3 (04 Free 10 Spins): Ruby BUY BONUS + 10 FREE GAMES starburst
+  if (sceneIdx === 3) {
+    const pulse = 1 + 0.05 * Math.sin(t * 7);
+    ctx.save();
+    ctx.translate(centerX, midY);
+    ctx.scale(pulse, pulse);
+
+    const badgeW = width * 0.68;
+    const badgeH = height * 0.145;
+    const g = ctx.createLinearGradient(-badgeW / 2, -badgeH / 2, badgeW / 2, badgeH / 2);
+    g.addColorStop(0, '#991b1b');
+    g.addColorStop(0.5, '#dc2626');
+    g.addColorStop(1, '#7f1d1d');
+    ctx.fillStyle = g;
+    drawRoundedRect(ctx, -badgeW / 2, -badgeH / 2, badgeW, badgeH, 22);
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = '#fde047';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${Math.round(width * 0.068)}px Impact, system-ui, sans-serif`;
+    ctx.fillStyle = '#fef08a';
+    ctx.fillText('10 FREE SPINS!', 0, -badgeH * 0.16);
+
+    ctx.font = `800 ${Math.round(width * 0.030)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText('×2 · ×4 · ×6 · ×10 + BUY BONUS', 0, badgeH * 0.24);
+    ctx.restore();
+    return;
+  }
+
+  // Scene 4 (05 Turbo & Super Win): Live animated PHP Payout Roll-up Counter
+  if (sceneIdx === 4) {
+    const winAmount = Math.round(125 + Math.min(1, sceneLocal * 1.25) * 4875);
+    const boxW = width * 0.74;
+    const boxH = height * 0.15;
+    ctx.save();
+    const g = ctx.createLinearGradient(centerX - boxW / 2, midY - boxH / 2, centerX - boxW / 2, midY + boxH / 2);
+    g.addColorStop(0, 'rgba(6, 78, 59, 0.94)');
+    g.addColorStop(1, 'rgba(15, 23, 42, 0.94)');
+    ctx.fillStyle = g;
+    drawRoundedRect(ctx, centerX - boxW / 2, midY - boxH / 2, boxW, boxH, 22);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#facc15';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${Math.round(width * 0.032)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#6ee7b7';
+    ctx.fillText('⚡ 2-FLASH TURBO · SUPER WIN ⚡', centerX, midY - boxH * 0.25);
+
+    ctx.font = `900 ${Math.round(width * 0.088)}px Impact, system-ui, sans-serif`;
+    ctx.fillStyle = '#fde047';
+    ctx.fillText(`+₱${winAmount.toLocaleString()}.00`, centerX, midY + boxH * 0.18);
+    ctx.restore();
+  }
+}
+
 function drawChoySlotFrame(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -172,8 +443,8 @@ function drawChoySlotFrame(
   inviteUrl: string
 ) {
   const t = ((elapsedSec % DURATION_SEC) + DURATION_SEC) % DURATION_SEC;
-  const sceneIdx = Math.min(3, Math.floor(t / 4));
-  const sceneLocal = (t % 4) / 4; // 0..1 within current 4s scene
+  const sceneIdx = Math.min(SCENE_COUNT - 1, Math.floor(t / SCENE_DURATION_SEC));
+  const sceneLocal = (t % SCENE_DURATION_SEC) / SCENE_DURATION_SEC; // 0..1 within current 6s scene
   const scenes = getScenes(lang);
   const activeScene = scenes[sceneIdx];
 
@@ -197,7 +468,7 @@ function drawChoySlotFrame(
       drawW = width * zoom;
       drawH = drawW / imgRatio;
     }
-    const offsetX = (width - drawW) / 2 + Math.sin(t * 0.6) * 8;
+    const offsetX = (width - drawW) / 2 + Math.sin(t * 0.55) * 10;
     const offsetY = (height - drawH) / 2 - 12;
     ctx.drawImage(bgImg, offsetX, offsetY, drawW, drawH);
   }
@@ -218,7 +489,7 @@ function drawChoySlotFrame(
   ctx.fillRect(0, height * 0.52, width, height * 0.48);
 
   // 3. Animated floating gold ember sparks
-  for (let i = 0; i < 18; i += 1) {
+  for (let i = 0; i < 20; i += 1) {
     const seed = i * 47.3;
     const px = ((seed * 19 + t * (16 + (i % 5) * 6)) % width);
     const py = height - (((seed * 31 + t * (42 + (i % 4) * 14)) % (height * 0.92)));
@@ -264,16 +535,23 @@ function drawChoySlotFrame(
   ctx.fillStyle = logoGrad;
   ctx.fillText('CHOY SLOT', centerX, topY + titleSize * 0.45);
 
-  // Animated Multiplier Pill Track directly beneath title (×1 ×2 ×3 ×5 / ×10)
+  // Animated Multiplier Pill Track directly beneath title (×1 ×2 ×3 ×5 / ×2 ×4 ×6 ×10)
   const pillW = width * 0.68;
   const pillH = height * 0.044;
   const pillX = centerX - pillW / 2;
   const pillY = topY + titleSize * 0.96;
 
+  const isFreeGameScene = sceneIdx === 3 || sceneIdx === 4;
   const pillGrad = ctx.createLinearGradient(pillX, pillY, pillX, pillY + pillH);
-  pillGrad.addColorStop(0, '#fde68a');
-  pillGrad.addColorStop(0.55, '#d97706');
-  pillGrad.addColorStop(1, '#92400e');
+  if (isFreeGameScene) {
+    pillGrad.addColorStop(0, '#fca5a5');
+    pillGrad.addColorStop(0.5, '#dc2626');
+    pillGrad.addColorStop(1, '#7f1d1d');
+  } else {
+    pillGrad.addColorStop(0, '#fde68a');
+    pillGrad.addColorStop(0.55, '#d97706');
+    pillGrad.addColorStop(1, '#92400e');
+  }
   ctx.fillStyle = pillGrad;
   drawRoundedRect(ctx, pillX, pillY, pillW, pillH, pillH / 2);
   ctx.fill();
@@ -281,7 +559,7 @@ function drawChoySlotFrame(
   ctx.strokeStyle = '#fef08a';
   ctx.stroke();
 
-  const multLabels = sceneIdx === 2 ? ['×2', '×4', '×6', '×10'] : ['×1', '×2', '×3', '×5'];
+  const multLabels = isFreeGameScene ? ['×2', '×4', '×6', '×10'] : ['×1', '×2', '×3', '×5'];
   const activeMultIdx = Math.floor(t * 2) % 4;
   multLabels.forEach((m, idx) => {
     const mx = pillX + (pillW / 4) * idx + pillW / 8;
@@ -294,13 +572,16 @@ function drawChoySlotFrame(
       ctx.strokeText(m, mx, my);
       ctx.fillStyle = '#fffbeb';
     } else {
-      ctx.fillStyle = 'rgba(41, 18, 5, 0.78)';
+      ctx.fillStyle = isFreeGameScene ? 'rgba(255, 241, 242, 0.85)' : 'rgba(41, 18, 5, 0.78)';
     }
     ctx.fillText(m, mx, my);
   });
 
+  // 5.5 Dynamic Scene Centerpiece Overlay (Reels / Wild Flip / Free Spins / Super Win)
+  drawSceneCenterpiece(ctx, width, height, sceneIdx, sceneLocal, t);
+
   // 6. Animated Scene Headline & Subheadline Card (Lower Third)
-  const slideEase = Math.min(1, sceneLocal * 4.5);
+  const slideEase = Math.min(1, sceneLocal * 5.0);
   const slideYOffset = (1 - slideEase) * 26;
   const cardW = width * 0.88;
   const cardH = height * 0.27;
@@ -312,8 +593,8 @@ function drawChoySlotFrame(
 
   // Translucent dark mahogany glass panel
   const panelGrad = ctx.createLinearGradient(cardX, cardY, cardX, cardY + cardH);
-  panelGrad.addColorStop(0, 'rgba(30, 14, 9, 0.88)');
-  panelGrad.addColorStop(1, 'rgba(10, 16, 28, 0.94)');
+  panelGrad.addColorStop(0, 'rgba(30, 14, 9, 0.90)');
+  panelGrad.addColorStop(1, 'rgba(10, 16, 28, 0.95)');
   ctx.fillStyle = panelGrad;
   drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 22);
   ctx.fill();
@@ -322,13 +603,13 @@ function drawChoySlotFrame(
   ctx.stroke();
 
   // Headline
-  const headSize = Math.round(width * 0.056);
+  const headSize = Math.round(width * 0.055);
   ctx.font = `900 ${headSize}px system-ui, sans-serif`;
   ctx.fillStyle = '#fef08a';
   ctx.fillText(activeScene.headline, centerX, cardY + cardH * 0.22);
 
   // Subline
-  ctx.font = `600 ${Math.round(width * 0.030)}px system-ui, sans-serif`;
+  ctx.font = `600 ${Math.round(width * 0.029)}px system-ui, sans-serif`;
   ctx.fillStyle = '#e2e8f0';
   ctx.fillText(activeScene.subline, centerX, cardY + cardH * 0.39);
 
@@ -421,12 +702,13 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
   const canvasWidth = 720;
   const canvasHeight = aspect === 'reels_9_16' ? 1280 : 960;
 
+  const scenes = useMemo(() => getScenes(lang), [lang]);
   const captionText = useMemo(
     () => CHOY_SLOT_CAPTION[lang](referralCode || 'CHOY2026', inviteUrl),
     [lang, referralCode, inviteUrl]
   );
 
-  // Load generated CHOY SLOT artwork once
+  // Load generated CHOY SLOT artwork once on mount
   useEffect(() => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -436,12 +718,13 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
       if (canvas) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          drawChoySlotFrame(ctx, canvas.width, canvas.height, img, currentTime, lang, referralCode, inviteUrl);
+          drawChoySlotFrame(ctx, canvas.width, canvas.height, img, 0, lang, referralCode, inviteUrl);
         }
       }
     };
     img.src = choySlotPosterBg;
-  }, [currentTime, inviteUrl, lang, referralCode]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Repaint whenever props or scrubbed time change while paused
   useEffect(() => {
@@ -498,32 +781,40 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
       if (destination) masterGain.connect(destination);
 
       if (musicStyle !== 'none') {
-        schedulePromoMusicTrack(ctx, masterGain, ctx.currentTime + 0.05, DURATION_SEC, musicStyle, 0.26);
+        schedulePromoMusicTrack(ctx, masterGain, ctx.currentTime + 0.05, DURATION_SEC, musicStyle, 0.25);
       }
 
-      // Fetch AI voiceover WAV (or fallback to browser speech during live preview)
-      const voiceRes = await fetchPromoVoiceoverWav({
-        text: CHOY_SLOT_VOICEOVER[lang],
+      // Fetch 2-part AI voiceover WAVs so narration flows seamlessly across all 36 seconds
+      const voiceRes = await fetchMultiPartPromoVoiceoverWavs({
+        segments: [...CHOY_SLOT_VOICEOVER_PARTS[lang]],
         voiceName: voiceId,
         style: 'Energetic, exciting commercial announcer for a mobile poker slot game',
         authToken,
       });
 
-      if (voiceRes.wavBuffer) {
+      if (voiceRes.wavBuffers.length > 0) {
         try {
-          const decoded = await ctx.decodeAudioData(voiceRes.wavBuffer.slice(0));
-          const src = ctx.createBufferSource();
-          src.buffer = decoded;
-          const vGain = ctx.createGain();
-          vGain.gain.value = 1.0;
-          src.connect(vGain);
-          vGain.connect(masterGain);
-          src.start(ctx.currentTime + 0.15);
+          const sources: AudioBufferSourceNode[] = [];
+          let nextStart = ctx.currentTime + 0.2;
+          for (const wavBuf of voiceRes.wavBuffers) {
+            const decoded = await ctx.decodeAudioData(wavBuf.slice(0));
+            const src = ctx.createBufferSource();
+            src.buffer = decoded;
+            const vGain = ctx.createGain();
+            vGain.gain.value = 1.0;
+            src.connect(vGain);
+            vGain.connect(masterGain);
+            src.start(nextStart);
+            sources.push(src);
+            nextStart += decoded.duration + 0.45;
+          }
           activeAudioStopRef.current = () => {
-            try {
-              src.stop();
-            } catch {
-              // already stopped
+            for (const s of sources) {
+              try {
+                s.stop();
+              } catch {
+                // already stopped
+              }
             }
           };
           return;
@@ -593,7 +884,7 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
     }
 
     setIsRecording(true);
-    setFeedback('Rendering 16-second CHOY SLOT Video Poster with audio...');
+    setFeedback(`Rendering ${DURATION_SEC}-second CHOY SLOT Video Poster with audio...`);
 
     try {
       const AudioCtx =
@@ -663,12 +954,12 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `choy-slot-video-poster-${aspect}.${ext}`;
+      a.download = `choy-slot-video-poster-${DURATION_SEC}s-${aspect}.${ext}`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
       window.setTimeout(() => URL.revokeObjectURL(url), 2000);
-      setFeedback(`Downloaded 16s CHOY SLOT Video Poster (.${ext.toUpperCase()}) with audio!`);
+      setFeedback(`Downloaded ${DURATION_SEC}s CHOY SLOT Video Poster (.${ext.toUpperCase()}) with audio!`);
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Failed to export video poster.');
     } finally {
@@ -720,7 +1011,8 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
     }
   };
 
-  const activeSceneIdx = Math.min(3, Math.floor(currentTime / 4));
+  const activeSceneIdx = Math.min(SCENE_COUNT - 1, Math.floor(currentTime / SCENE_DURATION_SEC));
+  const formattedTime = `00:${String(Math.floor(currentTime)).padStart(2, '0')} / 00:${DURATION_SEC}`;
 
   return (
     <section className="rounded-2xl border-2 border-amber-500/50 bg-gradient-to-br from-[#120d0a] via-[#0c1522] to-[#082428] text-white p-5 sm:p-6 shadow-xl space-y-5">
@@ -729,13 +1021,13 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
         <div className="space-y-1">
           <div className="text-xs font-bold text-amber-300 flex items-center gap-2">
             <Sparkles className="w-4 h-4 shrink-0" />
-            <span>ACTIVE FEATURED AD · CHOY SLOT VIDEO POSTER STUDIO</span>
+            <span>ACTIVE FEATURED AD · CHOY SLOT VIDEO POSTER STUDIO · {DURATION_SEC}S EXTENDED CUT</span>
           </div>
           <h3 className="text-xl sm:text-2xl font-black tracking-tight text-white">
-            CHOY SLOT — Animated Video Poster Ad
+            CHOY SLOT — Animated Video Poster Ad ({DURATION_SEC}s)
           </h3>
           <p className="text-xs sm:text-sm text-amber-100/80 max-w-2xl">
-            16-second animated poker-slot commercial poster with synchronized AI voiceover, background hype beat, and your stamped referral code — ready for Facebook, Reels, TikTok, and Messenger.
+            {DURATION_SEC}-second 6-scene animated poker-slot commercial poster with live poker card reels, Golden Card Wild flip, Free Spins ×10 showcase, synchronized 2-part AI voiceover, and hype beat.
           </p>
         </div>
 
@@ -779,6 +1071,9 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
               height={canvasHeight}
               className="w-full h-auto block"
             />
+            <div className="absolute top-3 right-3 px-2 py-0.5 rounded-md bg-black/75 border border-amber-400/40 text-[10px] font-mono font-bold text-amber-200 tabular-nums">
+              {formattedTime}
+            </div>
             {isRecording && (
               <div className="absolute top-3 left-3 px-2.5 py-1 rounded-lg bg-rose-600/95 text-[11px] font-black text-white flex items-center gap-1.5 shadow">
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -799,12 +1094,12 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
                 {isPlaying ? (
                   <>
                     <Square className="w-4 h-4 fill-current" />
-                    <span>Stop Preview</span>
+                    <span>Stop Preview ({formattedTime})</span>
                   </>
                 ) : (
                   <>
                     <Play className="w-4 h-4 fill-current" />
-                    <span>Play Video Poster (16s)</span>
+                    <span>Play Video Poster ({DURATION_SEC}s)</span>
                   </>
                 )}
               </button>
@@ -832,24 +1127,24 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
               </button>
             </div>
 
-            {/* 4 Scene Quick Jump Buttons */}
-            <div className="grid grid-cols-4 gap-1.5">
-              {['01 Hero', '02 Wilds', '03 Free 10', '04 CTA'].map((label, idx) => (
+            {/* 6 Scene Quick Jump Buttons */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {scenes.map((scene, idx) => (
                 <button
-                  key={label}
+                  key={scene.badgeLabel}
                   type="button"
                   disabled={isRecording}
                   onClick={() => {
                     stopPlayback();
-                    setCurrentTime(idx * 4 + 0.5);
+                    setCurrentTime(idx * SCENE_DURATION_SEC + 1.2);
                   }}
-                  className={`py-1.5 rounded-lg text-[10px] font-bold border transition ${
+                  className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border whitespace-nowrap transition ${
                     activeSceneIdx === idx
                       ? 'bg-amber-400/20 border-amber-400 text-amber-200'
                       : 'bg-black/40 border-slate-700 text-slate-300 hover:border-amber-500/50'
                   }`}
                 >
-                  {label}
+                  {scene.badgeLabel} ({idx * SCENE_DURATION_SEC}s)
                 </button>
               ))}
             </div>
@@ -916,12 +1211,12 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
               {isRecording ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Recording Video Poster...</span>
+                  <span>Recording {DURATION_SEC}s Video...</span>
                 </>
               ) : (
                 <>
                   <Film className="w-4 h-4" />
-                  <span>Download Video Poster (w/ Audio)</span>
+                  <span>Download {DURATION_SEC}s Video (w/ Audio)</span>
                 </>
               )}
             </button>
@@ -951,7 +1246,7 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
           {/* Voiceover Script Preview */}
           <div className="rounded-xl bg-black/40 border border-amber-500/25 p-3.5 space-y-1.5">
             <div className="text-[11px] font-bold text-amber-300">
-              Voiceover Script ({lang === 'bisaya' ? 'Bisaya / Taglish' : 'English'})
+              Full {DURATION_SEC}s Voiceover Script ({lang === 'bisaya' ? 'Bisaya / Taglish' : 'English'})
             </div>
             <p className="text-xs text-slate-200 leading-relaxed">
               &ldquo;{CHOY_SLOT_VOICEOVER[lang]}&rdquo;
