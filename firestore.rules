@@ -223,7 +223,7 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get, list: if isAuthenticated() && resource.data.visibility == 'public';
+      allow get, list: if isAuthenticated() && (resource.data.visibility == 'public' || isAdmin());
       allow create: if isValidId(userId)
         && isValidPublicUser(incoming(), userId)
         && incoming().createdAt == request.time
@@ -262,7 +262,7 @@ service cloud.firestore {
     }
 
     match /posts/{postId} {
-      allow get, list: if isAuthenticated() && resource.data.visibility == 'public';
+      allow get, list: if isAuthenticated() && (resource.data.visibility == 'public' || isAdmin());
       allow create: if isValidId(postId)
         && isAuthenticated()
         && incoming().authorId == request.auth.uid
@@ -278,7 +278,7 @@ service cloud.firestore {
     }
 
     match /messages/{messageId} {
-      allow get, list: if isAuthenticated() && resource.data.visibility == 'members';
+      allow get, list: if isAuthenticated() && (resource.data.visibility == 'members' || isAdmin());
       allow create: if isValidId(messageId)
         && isAuthenticated()
         && incoming().senderId == request.auth.uid
@@ -317,7 +317,7 @@ service cloud.firestore {
     }
 
     match /knowledge/{qaId} {
-      allow get, list: if isAuthenticated() && resource.data.visibility == 'public';
+      allow get, list: if isAuthenticated() && (resource.data.visibility == 'public' || isAdmin());
       allow create: if isValidId(qaId)
         && isAdmin()
         && isValidKnowledgeQA(incoming())
@@ -346,7 +346,7 @@ service cloud.firestore {
     }
 
     match /leaderboard/{entryId} {
-      allow get, list: if isAuthenticated() && resource.data.visibility == 'public';
+      allow get, list: if isAuthenticated() && (resource.data.visibility == 'public' || isAdmin());
       allow create: if isValidId(entryId)
         && isAdmin()
         && isValidLeaderboardEntry(incoming())

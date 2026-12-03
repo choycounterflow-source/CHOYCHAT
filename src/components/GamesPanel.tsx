@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Gamepad2, Trophy, RotateCcw, Sparkles, Star, Award, Zap, Heart, Coins, Ticket, Flame, RefreshCw, CheckCircle2, History, Activity, BarChart3, ShieldAlert, TrendingUp, Clock, Megaphone, Delete, Layers, Gift } from 'lucide-react';
+import { Gamepad2, Trophy, RotateCcw, Sparkles, Star, Award, Zap, Heart, Coins, Ticket, Flame, RefreshCw, CheckCircle2, History, Activity, BarChart3, ShieldAlert, TrendingUp, Clock, Megaphone, Delete, Layers, Gift, Wallet, Play, Maximize2 } from 'lucide-react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { TongitsGamePanel } from './TongitsGamePanel';
 import { SwertresBallRow, getSwertresDrawWindow, type SwertresDrawWindowInfo } from './SwertresBallRow';
@@ -231,7 +231,8 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   onNavigatePaymentTerminal,
   onPostSwertresBanner,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'arcade' | 'swertres' | 'nba' | 'tongits' | 'roleta' | 'choy_slot' | 'choy_ace'>('arcade');
+  const [activeSubTab, setActiveSubTab] = useState<'arcade' | 'swertres' | 'nba' | 'tongits' | 'roleta' | 'choy_slot_table'>('swertres');
+  const [activeSlotGame, setActiveSlotGame] = useState<'choy_ace' | 'choy_slot' | null>(null);
   const [age18Confirmed, setAge18Confirmed] = useState(() => readLocalAge18Confirmed(currentUser.id));
 
   // Tic Tac Toe State
@@ -923,33 +924,20 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
         fullDetails="If you are below 18 years of age, you are reminded not to play or participate in these games."
       />
 
-      {/* Sub-Tab Navigation Bar */}
+      {/* Primary GAMES Menu: Swertres PCSO Live Result | NBA Live On Air Score | Tong-its | Spin Wheel | CHOY SLOT */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('arcade')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
-            activeSubTab === 'arcade'
-              ? 'bg-purple-600 text-white shadow-sm'
-              : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
-          }`}
-        >
-          <Gamepad2 className="w-4 h-4" />
-          Arcade & Minigames
-        </button>
-
         {isSwertresEnabled && (
           <button
             type="button"
             onClick={() => setActiveSubTab('swertres')}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
               activeSubTab === 'swertres'
                 ? 'bg-emerald-600 text-white shadow-sm'
                 : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
             }`}
           >
             <Ticket className="w-4 h-4" />
-            Swertres Live (1₱ = 400₱ Win)
+            Swertres PCSO Live Result
           </button>
         )}
 
@@ -957,126 +945,258 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
           <button
             type="button"
             onClick={() => setActiveSubTab('nba')}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
               activeSubTab === 'nba'
                 ? 'bg-orange-600 text-white shadow-sm'
                 : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
             }`}
           >
             <Trophy className="w-4 h-4" />
-            NBA Live &amp; Betting Board
+            NBA Live On Air Score
           </button>
         )}
 
         <button
           type="button"
           onClick={() => setActiveSubTab('tongits')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
             activeSubTab === 'tongits'
               ? 'bg-amber-500 text-slate-950 shadow-sm'
               : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
           }`}
         >
           <Layers className="w-4 h-4" />
-          Tong-its (Coming Soon)
+          Tong-its
         </button>
 
         <button
           type="button"
           onClick={() => setActiveSubTab('roleta')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
             activeSubTab === 'roleta'
               ? 'bg-pink-600 text-white shadow-sm'
               : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
           }`}
         >
           <Sparkles className="w-4 h-4 text-amber-300" />
-          Choy Roleta Jackpot Spin
+          Spin Wheel
         </button>
 
         <button
           type="button"
-          onClick={() => setActiveSubTab('choy_slot')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
-            activeSubTab === 'choy_slot'
-              ? 'bg-amber-500 text-slate-950 shadow-sm'
+          onClick={() => setActiveSubTab('choy_slot_table')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
+            activeSubTab === 'choy_slot_table'
+              ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 shadow-sm'
               : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
           }`}
         >
-          <Coins className="w-4 h-4 text-amber-500" />
+          <Coins className="w-4 h-4" />
           CHOY SLOT
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('choy_ace')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
-            activeSubTab === 'choy_ace'
-              ? 'bg-indigo-600 text-white shadow-sm'
-              : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
-          }`}
-        >
-          <Flame className="w-4 h-4 text-orange-400" />
-          CHOY ACE
         </button>
       </div>
 
-      {activeSubTab === 'choy_ace' && (
-        age18Confirmed ? (
-          <ChoyAceSlotModal
-            currentUser={currentUser}
-            authToken={authToken}
-            walletBalance={walletBalance ?? 1000}
-            choyWalletBalance={choyWalletBalance ?? 1000}
-            onBalanceUpdated={() => {}}
-            onDashboardUpdated={onOwnDashboardUpdated}
-          />
-        ) : (
-          <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
-            <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
-            <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
-            <div className="max-w-md mx-auto text-left">
-              <Age18ConsentBanner
-                userId={currentUser.id}
-                authToken={authToken || undefined}
-                confirmed={age18Confirmed}
-                onConfirmed={() => setAge18Confirmed(true)}
-                firstSentence="I confirm that I am at least 18 years old."
-                fullDetails="If you are below 18 years of age, you are reminded not to play CHOY ACE. Check this box to confirm and unlock."
-              />
+      {/* Dedicated CHOY SLOT TABLE Lobby */}
+      {activeSubTab === 'choy_slot_table' && (
+        <div className="space-y-5">
+          {/* CHOY SLOT TABLE Header + Live Choy Wallet Readout */}
+          <div className={`rounded-2xl border p-5 ${theme.cardBg} ${theme.cardBorder} flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4`}>
+            <div className="space-y-1">
+              <div className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                CHOY SLOT TABLE · List of Slot Games
+              </div>
+              <h2 className={`text-xl font-black tracking-tight ${theme.textMain}`}>
+                Choose Your Full-Screen Slot Table
+              </h2>
+              <p className={`text-xs ${theme.textMuted}`}>
+                All slot bets use your <strong className={theme.textMain}>Choy Wallet (₱)</strong> only. Need ₱ balance? Open the in-game sidebar <strong className={theme.textMain}>Coins Converter</strong> anytime.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <div className="px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-700/60">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  <Wallet className="w-3.5 h-3.5" />
+                  <span>Choy Wallet</span>
+                </div>
+                <div className="font-mono font-black text-lg text-emerald-900 dark:text-white tabular-nums">
+                  ₱{(walletBalance ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+              </div>
+
+              <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-700/50">
+                <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">Choy Coins</div>
+                <div className="font-mono font-bold text-sm text-amber-900 dark:text-amber-200 tabular-nums">
+                  {(choyWalletBalance ?? 0).toLocaleString()} CHOY
+                </div>
+              </div>
+
+              {onNavigatePaymentTerminal && (
+                <button
+                  type="button"
+                  onClick={onNavigatePaymentTerminal}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs whitespace-nowrap transition"
+                >
+                  Top Up Wallet
+                </button>
+              )}
             </div>
           </div>
-        )
+
+          {!age18Confirmed ? (
+            <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
+              <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+              <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
+              <div className="max-w-md mx-auto text-left">
+                <Age18ConsentBanner
+                  userId={currentUser.id}
+                  authToken={authToken || undefined}
+                  confirmed={age18Confirmed}
+                  onConfirmed={() => setAge18Confirmed(true)}
+                  firstSentence="I confirm that I am at least 18 years old."
+                  fullDetails="If you are below 18 years of age, you are reminded not to play CHOY SLOT or CHOY ACE. Check this box to confirm and unlock the slot tables."
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Win Tier Payout Guide Strip */}
+              <div className={`rounded-2xl border p-4 ${theme.cardBg} ${theme.cardBorder}`}>
+                <div className={`text-xs font-bold mb-2.5 ${theme.textMain}`}>
+                  Center Dashboard Win Tiers &amp; Voice Announcements (Example on ₱1 Bet)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-700/50">
+                    <div className="text-xs font-black text-amber-700 dark:text-amber-300">BIG WIN</div>
+                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱6+ (6× Bet)</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-700/50">
+                    <div className="text-xs font-black text-emerald-700 dark:text-emerald-300">SUPER WIN</div>
+                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱12+ (12× Bet)</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-700/50">
+                    <div className="text-xs font-black text-rose-700 dark:text-rose-300">MEGA WIN</div>
+                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱24+ (24× Bet)</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/50 border border-purple-200 dark:border-purple-700/50">
+                    <div className="text-xs font-black text-purple-700 dark:text-purple-300">ULTRA WIN</div>
+                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱48+ (48× Bet)</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* List of Slot Games (2-Column Full-Screen Launch Cards) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {/* SLOT GAME 1: CHOY ACE */}
+                <div className="relative rounded-2xl overflow-hidden border-2 border-amber-500/60 bg-gradient-to-br from-[#0e3238] via-[#091d24] to-[#050b14] text-white shadow-xl flex flex-col justify-between p-6">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">01. Poker Card Cascade Slot</span>
+                      <span className="text-xs font-mono font-bold text-emerald-300">Bet ₱1 – ₱200</span>
+                    </div>
+
+                    <div className="flex items-center gap-4">
+                      <div className="w-16 h-20 rounded-xl bg-gradient-to-b from-amber-200 via-yellow-400 to-amber-600 border-2 border-yellow-100 flex flex-col items-center justify-center text-stone-950 shadow-lg shrink-0">
+                        <span className="text-2xl font-black leading-none">A</span>
+                        <span className="text-xl leading-none">♠</span>
+                      </div>
+                      <div>
+                        <h3 className="text-2xl font-black tracking-tight text-amber-300">CHOY ACE</h3>
+                        <p className="text-xs text-slate-200 leading-relaxed mt-1">
+                          Super Ace 5×4 &amp; 5×6 card cascade reels with Golden Card Wild flips, ×1–×10 combo ladder, and 10 Free Spins.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-slate-300 flex flex-wrap gap-x-3 gap-y-1 pt-1">
+                      <span>Choy Wallet Only</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Full-Screen Table</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Sidebar Coins Converter</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSlotGame('choy_ace')}
+                    className="mt-5 w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-500 hover:brightness-105 text-stone-950 font-black text-sm tracking-wide shadow-lg transition flex items-center justify-center gap-2"
+                  >
+                    <Play className="w-4 h-4 fill-stone-950" />
+                    <span>Play CHOY ACE Full Screen</span>
+                    <Maximize2 className="w-3.5 h-3.5 ml-1" />
+                  </button>
+                </div>
+
+                {/* SLOT GAME 2: CHOY SLOT (Realistic 5x3 Vegas Machine) */}
+                <div className="relative rounded-2xl overflow-hidden border-2 border-rose-500/65 bg-gradient-to-br from-[#450a0a] via-[#1f060a] to-[#0a0206] text-white shadow-xl flex flex-col justify-between p-6">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">02. Realistic 5×3 Vegas Slot</span>
+                      <span className="text-xs font-mono font-bold text-emerald-300">Bet ₱1 – ₱200</span>
+                    </div>
+
+                    <div className="flex items-center gap-4">
+                      <div className="w-16 h-20 rounded-xl bg-gradient-to-b from-rose-500 via-red-600 to-red-900 border-2 border-yellow-300 flex flex-col items-center justify-center text-yellow-200 shadow-lg shrink-0">
+                        <span className="text-2xl font-black leading-none tracking-tighter">777</span>
+                        <span className="text-[10px] font-black uppercase tracking-wider mt-1">VEGAS</span>
+                      </div>
+                      <div>
+                        <h3 className="text-2xl font-black tracking-tight text-yellow-300">CHOY SLOT</h3>
+                        <p className="text-xs text-rose-100/90 leading-relaxed mt-1">
+                          Realistic 5-reel mechanical casino slot cabinet with 20 paylines, Triple 777, Royal Diamonds, Wild 1.5×, and Free Cards.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-rose-200/85 flex flex-wrap gap-x-3 gap-y-1 pt-1">
+                      <span>Choy Wallet Only</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Full-Screen Table</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Big / Super / Mega / Ultra Win Voice</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSlotGame('choy_slot')}
+                    className="mt-5 w-full py-3 px-4 rounded-xl bg-gradient-to-r from-yellow-300 via-amber-400 to-rose-500 hover:brightness-105 text-stone-950 font-black text-sm tracking-wide shadow-lg transition flex items-center justify-center gap-2"
+                  >
+                    <Play className="w-4 h-4 fill-stone-950" />
+                    <span>Play CHOY SLOT Full Screen</span>
+                    <Maximize2 className="w-3.5 h-3.5 ml-1" />
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
       )}
 
-      {activeSubTab === 'choy_slot' && (
-        age18Confirmed ? (
-          <ChoySlotModal
-            currentUser={currentUser}
-            authToken={authToken}
-            walletBalance={walletBalance ?? 1000}
-            choyWalletBalance={choyWalletBalance ?? 1000}
-            onBalanceUpdated={() => {
-              if (onOwnDashboardUpdated) {
-                // Trigger refresh by requesting dashboard update
-              }
-            }}
-          />
-        ) : (
-          <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
-            <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
-            <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
-            <div className="max-w-md mx-auto text-left">
-              <Age18ConsentBanner
-                userId={currentUser.id}
-                authToken={authToken || undefined}
-                confirmed={age18Confirmed}
-                onConfirmed={() => setAge18Confirmed(true)}
-                firstSentence="I confirm that I am at least 18 years old."
-                fullDetails="If you are below 18 years of age, you are reminded not to play CHOY SLOT. Check this box to confirm and unlock."
-              />
-            </div>
-          </div>
-        )
+      {/* Full-Screen Active Slot Game Overlay (CHOY ACE or CHOY SLOT) */}
+      {activeSlotGame === 'choy_ace' && age18Confirmed && (
+        <ChoyAceSlotModal
+          currentUser={currentUser}
+          authToken={authToken}
+          walletBalance={walletBalance ?? 0}
+          choyWalletBalance={choyWalletBalance ?? 0}
+          onBalanceUpdated={() => {}}
+          onDashboardUpdated={onOwnDashboardUpdated}
+          onExit={() => setActiveSlotGame(null)}
+        />
+      )}
+
+      {activeSlotGame === 'choy_slot' && age18Confirmed && (
+        <ChoySlotModal
+          currentUser={currentUser}
+          authToken={authToken}
+          walletBalance={walletBalance ?? 0}
+          choyWalletBalance={choyWalletBalance ?? 0}
+          onBalanceUpdated={() => {}}
+          onDashboardUpdated={onOwnDashboardUpdated}
+          onExit={() => setActiveSlotGame(null)}
+        />
       )}
 
       {activeSubTab === 'roleta' && (

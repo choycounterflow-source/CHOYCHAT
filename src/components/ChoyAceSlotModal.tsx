@@ -6,14 +6,16 @@ import {
   ChevronRight,
   Coins,
   Headphones,
-  History,
-  Layers,
+  Maximize2,
+  Menu,
+  Minimize2,
   RotateCw,
   Settings,
   Square,
   Trophy,
   Volume2,
   VolumeX,
+  Wallet,
   Wifi,
   X,
   Zap,
@@ -25,14 +27,23 @@ import {
   type SuperAceCardData,
   type SuperAceSymbolId,
 } from './SuperAceCardArtwork';
+import {
+  SlotWinCelebrationOverlay,
+  announceSlotWinTier,
+  classifySlotWinTier,
+  type SlotWinTier,
+} from './SlotWinCelebrationOverlay';
+import { SlotTableSidebar, type SlotPlayerUser } from './SlotTableSidebar';
+import type { UserDashboardData } from './UserDashboardPanels';
 
 interface ChoyAceSlotModalProps {
-  currentUser: { id: string; name: string };
+  currentUser: SlotPlayerUser;
   authToken?: string | null;
   walletBalance: number;
   choyWalletBalance: number;
   onBalanceUpdated: () => void;
-  onDashboardUpdated?: (next: any) => void;
+  onDashboardUpdated?: (next: UserDashboardData) => void;
+  onExit?: () => void;
 }
 
 interface SpinHistoryRecord {
@@ -229,11 +240,13 @@ const INTRO_SLIDES = [
 ];
 
 export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
+  currentUser,
   authToken,
   walletBalance,
   choyWalletBalance,
   onBalanceUpdated,
   onDashboardUpdated,
+  onExit,
 }) => {
   // Screen flow: 'intro' (Screenshot 4) -> 'ready' (Screenshot 1 PLAY) -> 'playing' (Screenshots 2 & 3)
   const [screen, setScreen] = useState<'intro' | 'ready' | 'playing'>(() => {
@@ -246,10 +259,12 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
   const [dontShowIntro, setDontShowIntro] = useState<boolean>(false);
   const [introSlideIdx, setIntroSlideIdx] = useState<number>(0);
 
-  const [currency, setCurrency] = useState<'wallet' | 'choy_wallet'>('wallet');
+  // Strictly Choy Wallet (₱ PHP) only for slot betting
   const [betAmount, setBetAmount] = useState<number>(1);
   const [boardRows, setBoardRows] = useState<4 | 6>(4); // 5x4 Super Ace Classic default; 5x6 Extended selectable
   const [localBalanceDelta, setLocalBalanceDelta] = useState<number>(0);
+  const [isNativeFullscreen, setIsNativeFullscreen] = useState<boolean>(false);
+  const [canClaimFreeCard, setCanClaimFreeCard] = useState<boolean>(true);
 
   // Core poker card board
   const [grid, setGrid] = useState<SuperAceCardData[][]>(() => buildSignatureOpeningGrid(4));
@@ -268,7 +283,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
   const [floatingCascadeWin, setFloatingCascadeWin] = useState<{ id: number; mult: number; amount: number } | null>(null);
   const [lastWin, setLastWin] = useState<number>(0);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
-  const [bigWinOverlay, setBigWinOverlay] = useState<{ title: string; amount: number } | null>(null);
+  const [winCelebration, setWinCelebration] = useState<{ tier: SlotWinTier; amount: number; bet: number } | null>(null);
 
   // Player level, side drawer & spin history
   const [totalSpins, setTotalSpins] = useState<number>(0);
@@ -290,6 +305,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
   const [stopOnBigWin, setStopOnBigWin] = useState<boolean>(true);
   const [autoHintFlip, setAutoHintFlip] = useState<boolean>(false);
 
+  const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const spinLockRef = useRef<boolean>(false);
@@ -304,18 +320,45 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
 
   useEffect(() => {
     isMountedRef.current = true;
+    const onFsChange = () => setIsNativeFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
     return () => {
       isMountedRef.current = false;
+      document.removeEventListener('fullscreenchange', onFsChange);
     };
   }, []);
+
+  const handleToggleNativeFullscreen = useCallback(() => {
+    try {
+      if (!document.fullscreenElement) {
+        const el = rootContainerRef.current || document.documentElement;
+        el.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    } catch {
+      // Fullscreen API unavailable in iframe sandbox; CSS fixed inset-0 still fills viewport
+    }
+  }, []);
+
+  const handleExitTable = useCallback(() => {
+    setAutoSpinsRemaining(0);
+    try {
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+    onExit?.();
+  }, [onExit]);
 
   // Reset local delta whenever parent pushes fresh balances
   useEffect(() => {
     setLocalBalanceDelta(0);
-  }, [walletBalance, choyWalletBalance, currency]);
+  }, [walletBalance]);
 
-  const rawAvailable = currency === 'wallet' ? walletBalance : choyWalletBalance;
-  const displayBalance = Math.max(0, rawAvailable + localBalanceDelta);
+  const displayBalance = Math.max(0, walletBalance + localBalanceDelta);
   const playerLevel = Math.min(99, Math.floor(totalSpins / 10));
   const multipliers = freeSpinsLeft > 0 ? [2, 4, 6, 10] : [1, 2, 3, 5];
 
@@ -418,7 +461,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
       const effectiveBet = isFreeSpin ? 0 : betAmount;
 
       if (effectiveBet > 0 && displayBalance < effectiveBet) {
-        setBannerMessage(`Insufficient ${currency === 'wallet' ? 'PHP Wallet' : 'ChoyCoins'} balance!`);
+        setBannerMessage('Insufficient Choy Wallet (₱) balance! Open sidebar Coins Converter or Top Up.');
         setAutoSpinsRemaining(0);
         return;
       }
@@ -426,7 +469,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
       spinLockRef.current = true;
       setIsSpinning(true);
       setBannerMessage(null);
-      setBigWinOverlay(null);
+      setWinCelebration(null);
       setFreeGameBanner(null);
       setFloatingCascadeWin(null);
       setWinningKeys(new Set());
@@ -444,25 +487,25 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
       try {
         const token = authToken || localStorage.getItem('choy_session_token');
         if (effectiveBet > 0) {
-          const deductRes = await fetch('/api/choy/payment-terminal/charge', {
+          const deductRes = await fetch('/api/choy/games/wager', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               ...(token ? { Authorization: `Bearer ${token}` } : {}),
             },
             body: JSON.stringify({
-              amount: effectiveBet,
-              currency,
-              purpose: 'games',
-              note: `CHOY ACE Wager (${effectiveBet})`,
+              amountPhp: effectiveBet,
+              gameLabel: 'CHOY ACE',
+              note: `CHOY ACE Bet (₱${effectiveBet.toFixed(2)})`,
             }),
           });
           const dJson = await deductRes.json().catch(() => ({}));
           if (!deductRes.ok) {
-            throw new Error(dJson.error || 'Failed to process spin wager.');
+            throw new Error(dJson.error || 'Failed to process Choy Wallet spin wager.');
           }
-          if (dJson?.userDashboard && onDashboardUpdated) {
-            onDashboardUpdated(dJson.userDashboard);
+          const updatedDash = dJson?.userDashboard || dJson?.ownDashboard;
+          if (updatedDash && onDashboardUpdated) {
+            onDashboardUpdated(updatedDash);
           } else {
             setLocalBalanceDelta((d) => d - effectiveBet);
           }
@@ -638,14 +681,16 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
           playSound('jackpot');
         }
 
-        // Big Win Celebration Banner for >= 8x bet
-        if (spinTotalWin >= betAmount * 8) {
-          setBigWinOverlay({
-            title: spinTotalWin >= betAmount * 20 ? 'SUPER ACE MEGA WIN' : 'BIG WIN',
+        // Full-Screen Win Celebrations: YOU WIN! (<6x), 6x BIG WIN, 12x SUPER WIN, 24x MEGA WIN, 48x ULTRA WIN
+        const winTier = classifySlotWinTier(spinTotalWin, betAmount);
+        if (winTier) {
+          setWinCelebration({
+            tier: winTier,
             amount: spinTotalWin,
+            bet: betAmount,
           });
-          playSound('jackpot');
-          if (stopOnBigWin) setAutoSpinsRemaining(0);
+          announceSlotWinTier(winTier, soundEnabled, token, spinTotalWin);
+          if (stopOnBigWin && winTier !== 'win') setAutoSpinsRemaining(0);
         }
 
         setTotalWonSession((prev) => Number((prev + spinTotalWin).toFixed(3)));
@@ -661,28 +706,25 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
           ...prev.slice(0, 14),
         ]);
 
-        // Credit payout to real wallet backend
+        // Credit payout strictly to Choy Wallet PHP backend
         if (spinTotalWin > 0) {
           const roundedCredit = Math.max(0.01, Number(spinTotalWin.toFixed(2)));
-          if (currency === 'wallet') {
-            const creditRes = await fetch('/api/choy/games/credit-win', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(token ? { Authorization: `Bearer ${token}` } : {}),
-              },
-              body: JSON.stringify({
-                amountPhp: roundedCredit,
-                gameLabel: 'CHOY ACE Win',
-                note: `CHOY ACE Payout (₱${roundedCredit})`,
-              }),
-            }).catch(() => null);
-            const cJson = creditRes ? await creditRes.json().catch(() => ({})) : {};
-            if (cJson?.userDashboard && onDashboardUpdated) {
-              onDashboardUpdated(cJson.userDashboard);
-            } else {
-              setLocalBalanceDelta((d) => d + spinTotalWin);
-            }
+          const creditRes = await fetch('/api/choy/games/credit-win', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            },
+            body: JSON.stringify({
+              amountPhp: roundedCredit,
+              gameLabel: 'CHOY ACE Win',
+              note: `CHOY ACE Payout (₱${roundedCredit.toFixed(2)})`,
+            }),
+          }).catch(() => null);
+          const cJson = creditRes ? await creditRes.json().catch(() => ({})) : {};
+          const updatedDash = cJson?.userDashboard || cJson?.ownDashboard;
+          if (updatedDash && onDashboardUpdated) {
+            onDashboardUpdated(updatedDash);
           } else {
             setLocalBalanceDelta((d) => d + spinTotalWin);
           }
@@ -703,13 +745,13 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
       authToken,
       betAmount,
       boardRows,
-      currency,
       displayBalance,
       freeGameTotalWin,
       freeSpinsLeft,
       onBalanceUpdated,
       onDashboardUpdated,
       playSound,
+      soundEnabled,
       stopOnBigWin,
       stopOnFreeSpins,
       turboMode,
@@ -719,31 +761,35 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
   const handleBuyBonus = async () => {
     const cost = Number((betAmount * 50).toFixed(2));
     if (displayBalance < cost) {
-      setBannerMessage(`Insufficient balance for Buy Bonus (Cost: ₱${cost.toLocaleString()})`);
+      setBannerMessage(`Insufficient Choy Wallet balance for Buy Bonus (Cost: ₱${cost.toLocaleString()})`);
       setShowBuyBonusConfirm(false);
       return;
     }
     setShowBuyBonusConfirm(false);
     try {
       const token = authToken || localStorage.getItem('choy_session_token');
-      const deductRes = await fetch('/api/choy/payment-terminal/charge', {
+      const deductRes = await fetch('/api/choy/games/wager', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
-          amount: cost,
-          currency,
-          purpose: 'games',
-          note: `CHOY ACE Buy Bonus (₱${cost})`,
+          amountPhp: cost,
+          gameLabel: 'CHOY ACE Buy Bonus',
+          note: `CHOY ACE Buy Bonus (₱${cost.toFixed(2)})`,
         }),
       });
+      const dJson = await deductRes.json().catch(() => ({}));
       if (!deductRes.ok) {
-        const dErr = await deductRes.json().catch(() => ({}));
-        throw new Error(dErr.error || 'Failed to purchase Buy Bonus.');
+        throw new Error(dJson.error || 'Failed to purchase Buy Bonus.');
       }
-      setLocalBalanceDelta((d) => d - cost);
+      const updatedDash = dJson?.userDashboard || dJson?.ownDashboard;
+      if (updatedDash && onDashboardUpdated) {
+        onDashboardUpdated(updatedDash);
+      } else {
+        setLocalBalanceDelta((d) => d - cost);
+      }
       onBalanceUpdated();
       await executeSpin({ forceBonus: true, skipWager: true });
     } catch (err) {
@@ -810,16 +856,21 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
     }
   };
 
-  // ==================== SCREEN A: FEATURE PREVIEW INTRO (SCREENSHOT 4) ====================
+  // ==================== SCREEN A: FEATURE PREVIEW INTRO (FULL SCREEN) ====================
   if (screen === 'intro') {
     const activeSlide = INTRO_SLIDES[introSlideIdx];
     return (
-      <div className="relative w-full max-w-[430px] mx-auto aspect-[9/16] min-h-[680px] rounded-[28px] overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.85)] border border-emerald-400/40 select-none flex flex-col justify-between text-white"
-        style={{
-          background:
-            'radial-gradient(circle at 50% 44%, #facc15 0%, #84cc16 32%, #15803d 68%, #052e16 100%)',
-        }}
+      <div
+        ref={rootContainerRef}
+        className="fixed inset-0 z-[100] w-screen h-[100dvh] bg-black flex items-center justify-center overflow-hidden select-none"
       >
+        <div
+          className="relative w-full max-w-[520px] h-full overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.85)] border-x border-emerald-400/30 flex flex-col justify-between text-white"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 44%, #facc15 0%, #84cc16 32%, #15803d 68%, #052e16 100%)',
+          }}
+        >
         {/* Sunburst rays overlay */}
         <div
           className="pointer-events-none absolute inset-0 opacity-30"
@@ -1065,39 +1116,57 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
             <span className="opacity-75">CHOY ACE SUPER EDITION • ALL RIGHTS RESERVED</span>
           </div>
         </div>
+        </div>
       </div>
     );
   }
 
-  // ==================== SCREEN B & C: POKER TABLE (SCREENSHOTS 1, 2 & 3) ====================
+  // ==================== SCREEN B & C: FULL-SCREEN POKER TABLE ====================
   return (
     <div
-      className="relative w-full max-w-[430px] mx-auto rounded-[28px] overflow-hidden shadow-[0_24px_70px_rgba(0,0,0,0.88)] border border-amber-500/35 select-none text-white"
-      style={{
-        background:
-          'radial-gradient(circle at 50% 0%, #16183a 0%, #0a0b1c 38%, #04050c 100%)',
-      }}
+      ref={rootContainerRef}
+      className="fixed inset-0 z-[100] w-screen h-[100dvh] bg-[#04050c] flex items-center justify-center overflow-hidden select-none text-white"
     >
-      {/* ==================== TOP BAR (ROYAL DAMASK BACKDROP) ==================== */}
-      <div className="relative px-3.5 pt-3 pb-5 flex items-center justify-between bg-[radial-gradient(circle_at_50%_100%,rgba(49,46,129,0.45),transparent_70%)]">
-        {/* Top-left Exit / Wallet Switch */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setScreen('intro')}
-            title="Feature Guide"
-            className="w-9 h-9 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-600/70 flex items-center justify-center text-slate-200 transition"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setCurrency((c) => (c === 'wallet' ? 'choy_wallet' : 'wallet'))}
-            className="px-2.5 h-8 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-amber-500/40 text-[11px] font-bold text-amber-300 whitespace-nowrap transition"
-          >
-            {currency === 'wallet' ? '₱ PHP' : '🪙 CHOY'}
-          </button>
-        </div>
+      <div
+        className="relative w-full max-w-[520px] h-full flex flex-col justify-between overflow-y-auto overflow-x-hidden shadow-[0_24px_70px_rgba(0,0,0,0.88)] border-x border-amber-500/30"
+        style={{
+          background:
+            'radial-gradient(circle at 50% 0%, #16183a 0%, #0a0b1c 38%, #04050c 100%)',
+        }}
+      >
+        {/* ==================== TOP BAR (ROYAL DAMASK BACKDROP) ==================== */}
+        <div className="relative px-3.5 pt-2.5 pb-3 flex items-center justify-between shrink-0 bg-[radial-gradient(circle_at_50%_100%,rgba(49,46,129,0.45),transparent_70%)]">
+          {/* Top-left Sidebar Menu, Exit & Choy Wallet Tag */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowSideDrawer(true)}
+              title="Open Table Sidebar"
+              className="w-9 h-9 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 border border-amber-400/60 flex items-center justify-center text-amber-200 transition"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={handleExitTable}
+              title="Exit to CHOY SLOT Table"
+              className="w-9 h-9 rounded-xl bg-slate-900/80 hover:bg-slate-800 border border-slate-600/70 flex items-center justify-center text-slate-200 transition"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <div className="px-2.5 h-8 rounded-lg bg-emerald-950/85 border border-emerald-400/45 flex items-center gap-1.5 text-[11px] font-bold text-emerald-200 whitespace-nowrap">
+              <Wallet className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Choy Wallet ₱</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleToggleNativeFullscreen}
+              title={isNativeFullscreen ? 'Exit Full Screen' : 'Full Screen'}
+              className="w-8 h-8 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-600/70 flex items-center justify-center text-slate-200 transition"
+            >
+              {isNativeFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            </button>
+          </div>
 
         {/* Top-right Ruby BUY BONUS Gem Button (exact match to Screenshots 2 & 3!) */}
         <button
@@ -1311,7 +1380,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                     COMBO ×{floatingCascadeWin.mult}
                   </div>
                   <div className="text-xl font-black font-mono tabular-nums text-yellow-200 leading-tight">
-                    +{currency === 'wallet' ? '₱' : '🪙'} {formatMoney(floatingCascadeWin.amount)}
+                    +₱ {formatMoney(floatingCascadeWin.amount)}
                   </div>
                 </div>
               </motion.div>
@@ -1354,41 +1423,12 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                       FREE GAME COMPLETE
                     </div>
                     <div className="mt-1 text-3xl font-black font-mono tabular-nums text-yellow-300 drop-shadow-[0_3px_10px_rgba(250,204,21,0.9)]">
-                      {currency === 'wallet' ? '₱' : '🪙'} {formatMoney(freeGameBanner.amount ?? 0)}
+                      ₱ {formatMoney(freeGameBanner.amount ?? 0)}
                     </div>
                     <div className="mt-1 text-xs text-amber-100/90">Total Bonus Won</div>
                   </>
                 )}
                 <span className="mt-3 text-[11px] text-amber-200/80">Tap to continue</span>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Big Win Celebration Overlay */}
-          <AnimatePresence>
-            {bigWinOverlay && (
-              <motion.div
-                initial={{ opacity: 0, scale: 0.7 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.85 }}
-                onClick={() => setBigWinOverlay(null)}
-                className="absolute inset-0 z-30 flex flex-col items-center justify-center bg-black/65 backdrop-blur-[2px] rounded-xl cursor-pointer p-4 text-center"
-              >
-                <div
-                  className="text-2xl font-black tracking-wide"
-                  style={{
-                    background: 'linear-gradient(180deg, #fffbeb 0%, #fde047 50%, #ea580c 100%)',
-                    WebkitBackgroundClip: 'text',
-                    WebkitTextFillColor: 'transparent',
-                    filter: 'drop-shadow(0 3px 0 #450a0a)',
-                  }}
-                >
-                  {bigWinOverlay.title}
-                </div>
-                <div className="mt-1 text-3xl font-black font-mono tabular-nums text-yellow-300 drop-shadow-[0_3px_10px_rgba(250,204,21,0.9)]">
-                  {currency === 'wallet' ? '₱' : '🪙'} {formatMoney(bigWinOverlay.amount)}
-                </div>
-                <span className="mt-2 text-[11px] text-amber-100/80">Tap to continue</span>
               </motion.div>
             )}
           </AnimatePresence>
@@ -1410,7 +1450,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
               WIN
             </span>
             <span className="text-lg font-extrabold font-mono tabular-nums text-white drop-shadow">
-              {currency === 'wallet' ? '₱' : '🪙'} {formatMoney(lastWin)}
+              ₱ {formatMoney(lastWin)}
             </span>
           </div>
 
@@ -1455,7 +1495,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
               <Coins className="w-5 h-5" />
             </button>
             <span className="text-[11px] font-bold text-amber-100 tabular-nums whitespace-nowrap">
-              Bet {currency === 'wallet' ? '₱' : '🪙'}{betAmount}
+              Bet ₱{betAmount}
             </span>
           </div>
 
@@ -1570,13 +1610,13 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => setCurrency((c) => (c === 'wallet' ? 'choy_wallet' : 'wallet'))}
+              onClick={() => setShowSideDrawer(true)}
               className="flex items-baseline gap-1.5 min-w-0"
-              title="Tap to switch PHP Wallet / ChoyCoins"
+              title="Open sidebar to view wallet or convert Choy Coins"
             >
-              <span className="text-amber-400 font-bold">Balance</span>
+              <span className="text-amber-400 font-bold">Choy Wallet</span>
               <span className="font-mono font-extrabold text-white tabular-nums truncate">
-                {currency === 'wallet' ? '₱' : '🪙'} {formatMoney(displayBalance)}
+                ₱ {formatMoney(displayBalance)}
               </span>
             </button>
           </div>
@@ -1668,7 +1708,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                         : 'bg-stone-900/90 text-amber-100 border-amber-700/50 hover:border-amber-400'
                     }`}
                   >
-                    {currency === 'wallet' ? '₱' : '🪙'}{amt}
+                    ₱{amt}
                   </button>
                 ))}
               </div>
@@ -1741,126 +1781,46 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
         )}
       </AnimatePresence>
 
-      {/* ==================== INTERACTIVE LEFT CHOY SIDE DRAWER (SCREENSHOT 3) ==================== */}
-      <AnimatePresence>
-        {showSideDrawer && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="absolute inset-0 z-40 bg-black/55 flex"
-            onClick={() => setShowSideDrawer(false)}
-          >
-            <motion.div
-              initial={{ x: '-100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '-100%' }}
-              transition={{ type: 'spring', stiffness: 360, damping: 32 }}
-              onClick={(e) => e.stopPropagation()}
-              className="relative w-[78%] max-w-[290px] h-full bg-[#090d1a]/95 border-r border-amber-500/45 p-4 flex flex-col gap-3.5 overflow-y-auto shadow-2xl"
-            >
-              <div className="flex items-center justify-between border-b border-amber-500/25 pb-2.5">
-                <div>
-                  <div className="text-sm font-black text-amber-300 tracking-wide">CHOY ACE HUB</div>
-                  <div className="text-[10px] text-amber-100/70">LV {playerLevel} • {(totalSpins % 10)}/10 spins to next LV</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowSideDrawer(false)}
-                  aria-label="Close drawer"
-                  className="w-7 h-7 rounded-lg bg-amber-900/50 border border-amber-400/40 flex items-center justify-center text-amber-200"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-              </div>
+      {/* ==================== PLAYING TABLE SIDEBAR (PLAYER NAME, FREE CARDS, SPIN, COINS CONVERTER, EXIT) ==================== */}
+      <SlotTableSidebar
+        open={showSideDrawer}
+        onClose={() => setShowSideDrawer(false)}
+        gameTitle="CHOY ACE"
+        currentUser={currentUser}
+        authToken={authToken}
+        walletBalance={displayBalance}
+        choyCoinsBalance={choyWalletBalance}
+        playerLevel={playerLevel}
+        totalSpins={totalSpins}
+        totalWonSession={totalWonSession}
+        freeSpinsLeft={freeSpinsLeft}
+        canClaimFreeCard={canClaimFreeCard}
+        onClaimFreeCard={() => {
+          if (!canClaimFreeCard) return;
+          setCanClaimFreeCard(false);
+          setFreeSpinsLeft((prev) => prev + 1);
+          setBannerMessage('FREE CARD CLAIMED! +1 Free Spin ready!');
+          playSound('jackpot');
+        }}
+        onQuickSpin={() => {
+          if (screen !== 'playing') setScreen('playing');
+          void executeSpin();
+        }}
+        isSpinning={isSpinning}
+        spinHistory={spinHistory}
+        onDashboardUpdated={onDashboardUpdated}
+        onExit={handleExitTable}
+        boardRows={boardRows}
+        onSwitchBoardRows={handleSwitchBoardRows}
+      />
 
-              {/* Level XP Progress Bar */}
-              <div className="space-y-1">
-                <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-amber-500 to-yellow-300 transition-all"
-                    style={{ width: `${((totalSpins % 10) / 10) * 100}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-[10px] font-mono text-amber-200/80 tabular-nums">
-                  <span>Spins: {totalSpins}</span>
-                  <span>Won: ₱{formatMoney(totalWonSession)}</span>
-                </div>
-              </div>
-
-              {/* Board Size Switcher: 5x4 Classic vs 5x6 Extended */}
-              <div className="space-y-1.5">
-                <div className="text-[11px] font-bold text-amber-200 flex items-center gap-1.5">
-                  <Layers className="w-3.5 h-3.5" />
-                  <span>Card Grid Layout</span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    disabled={isSpinning}
-                    onClick={() => handleSwitchBoardRows(4)}
-                    className={`py-2 rounded-lg text-[11px] font-bold border transition ${
-                      boardRows === 4
-                        ? 'bg-amber-400 text-stone-950 border-yellow-100'
-                        : 'bg-slate-900 text-amber-100 border-amber-500/30 hover:border-amber-400'
-                    }`}
-                  >
-                    5×4 Classic
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isSpinning}
-                    onClick={() => handleSwitchBoardRows(6)}
-                    className={`py-2 rounded-lg text-[11px] font-bold border transition ${
-                      boardRows === 6
-                        ? 'bg-amber-400 text-stone-950 border-yellow-100'
-                        : 'bg-slate-900 text-amber-100 border-amber-500/30 hover:border-amber-400'
-                    }`}
-                  >
-                    5×6 Extended
-                  </button>
-                </div>
-              </div>
-
-              {/* Recent Spin History */}
-              <div className="space-y-1.5 flex-1 min-h-0">
-                <div className="text-[11px] font-bold text-amber-200 flex items-center gap-1.5">
-                  <History className="w-3.5 h-3.5" />
-                  <span>Recent Spins</span>
-                </div>
-                {spinHistory.length === 0 ? (
-                  <div className="p-3 rounded-xl border border-dashed border-amber-500/25 text-[11px] text-amber-100/60 text-center">
-                    Spin the reels to track your combo multipliers and payouts.
-                  </div>
-                ) : (
-                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-                    {spinHistory.map((item) => (
-                      <div
-                        key={item.id}
-                        className="px-2.5 py-2 rounded-lg bg-slate-900/90 border border-slate-700/70 flex items-center justify-between text-[11px]"
-                      >
-                        <div>
-                          <div className="font-mono text-slate-200 tabular-nums">
-                            {item.wasFree ? 'FREE' : `₱${item.bet}`} · ×{item.maxCombo}
-                          </div>
-                          <div className="text-[9px] text-slate-400">{item.time}</div>
-                        </div>
-                        <div
-                          className={`font-mono font-bold tabular-nums ${
-                            item.win > 0 ? 'text-amber-300' : 'text-slate-500'
-                          }`}
-                        >
-                          {item.win > 0 ? `+₱${formatMoney(item.win)}` : '₱0.000'}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* ==================== CENTER DASHBOARD WIN CELEBRATION (BIG / SUPER / MEGA / ULTRA WIN) ==================== */}
+      <SlotWinCelebrationOverlay
+        tier={winCelebration?.tier ?? null}
+        amount={winCelebration?.amount ?? 0}
+        betAmount={winCelebration?.bet ?? betAmount}
+        onDismiss={() => setWinCelebration(null)}
+      />
 
       {/* ==================== BUY BONUS CONFIRMATION MODAL ==================== */}
       <AnimatePresence>
@@ -1877,7 +1837,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
                 Guarantee 3+ <strong>CHOY ACE</strong> Joker Scatters and unlock <strong>10 Free Spins</strong> with boosted <strong>×2, ×4, ×6, ×10</strong> combo multipliers!
               </p>
               <div className="py-2 rounded-xl bg-black/45 border border-amber-500/40 font-mono text-lg font-black text-yellow-300 tabular-nums">
-                {currency === 'wallet' ? '₱' : '🪙'} {(betAmount * 50).toLocaleString()}
+                ₱ {(betAmount * 50).toLocaleString()}
               </div>
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
@@ -2018,6 +1978,7 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
+      </div>
     </div>
   );
 };

@@ -38,61 +38,73 @@ interface ChoySlotVideoPosterAdProps {
 type PosterAspect = 'portrait_3_4' | 'reels_9_16';
 
 const SCENE_DURATION_SEC = 6;
-const SCENE_COUNT = 6;
-const DURATION_SEC = SCENE_DURATION_SEC * SCENE_COUNT; // 36 seconds (+20s extended cut)
+const SCENE_COUNT = 8;
+const DURATION_SEC = SCENE_DURATION_SEC * SCENE_COUNT; // 48 seconds (includes How to Log In & Install WebApp PWA ending)
 
-const CHOY_SLOT_VOICEOVER_PARTS: Record<PromoLanguage, [string, string]> = {
+const CHOY_SLOT_VOICEOVER_PARTS: Record<PromoLanguage, [string, string, string]> = {
   bisaya: [
-    'Nangita ka ba ug slot game nga gamay ra ang pusta pero dako ug balos? Sulayi ang bag-ong CHOY SLOT sa Choy Chat! Sugod lang sa singkwenta sentabos, makadula na ka sa tinuod nga Super Ace poker card reels. Kada panalo, automatic mo-cascade ug mo-doble ang imong combo gikan times one hangtod times five, ug inig ma-igo ang Golden Card, mo-flip kini diretso ngadto sa Big Joker Wild para sunod-sunod ang imong daog!',
-    'Ug gusto kag mas paspas nga jackpot? Kuha ug tulo ka Scatter o gamita ang Buy Bonus para sa napulo ka Free Spins nga mo-abot hangtod times ten ang multiplier! Walay hasol ug walay dugay, naa pay 2-Flash Turbo, Auto Spin, fair ninety-six point five percent RNG, ug instant payout diretso sa imong Choy Wallet ug ChoyCoins. Liboan na ang nalingaw — libre ang pag-register! Gamita ang referral code ug i-spin na imong swerte sa CHOY SLOT karon dayon!',
+    'Nangita ka ba ug slot game nga gamay ra ang pusta pero dako ug balos? Sulayi ang bag-ong CHOY SLOT sa Choy Chat! Sugod lang sa piso, makadula na ka sa tinuod nga Super Ace poker card reels ug 5-by-3 Vegas slot. Kada panalo, automatic mo-cascade ug mo-doble ang imong combo gikan times one hangtod times five, ug inig ma-igo ang Golden Card, mo-flip kini diretso ngadto sa Big Joker Wild para sunod-sunod ang imong daog!',
+    'Ug gusto kag mas paspas nga jackpot? Kuha ug tulo ka Scatter o gamita ang Buy Bonus para sa napulo ka Free Spins nga mo-abot hangtod times ten ang multiplier! Naa pay Big Win, Super Win, Mega Win, hangtod Ultra Win nga diretso dayon ma-credit sa imong Choy Wallet.',
+    'Unsaon pag-log in? Sayon ra kaayo! Ablihi ang link sa Choy Chat, pinduta ang Sign Up o Log In, isulod imong email o username ug password, dayon adto sa Games ug pinduta ang CHOY SLOT! Ug para mas paspas nga murag tinuod nga app sa imong cellphone, i-install ang Choy Chat Web App P-W-A! Sa Android Chrome, pinduta ang tulo ka tuldok sa taas dayon pili-a ang Install App o Add to Home Screen. Sa iPhone Safari, pinduta ang Share button dayon Add to Home Screen. Libre ang pag-install — log in ug spin na karon!',
   ],
   english: [
-    'Looking for a slot game where even a tiny bet can turn into a massive win? Try the all-new CHOY SLOT inside Choy Chat! Starting at just fifty centavos, you play on authentic Super Ace poker card reels. Every winning match cascades automatically from one times up to five times multiplier, and when a Golden Card lands, it flips straight into a Big Joker Wild to keep the wins rolling!',
-    'Want to jump straight into the jackpot action? Land three Joker Scatters or tap Buy Bonus to unlock ten Free Spins where multipliers soar up to ten times! Enjoy 2-Flash Turbo speed, Auto Spin, fair ninety-six point five percent RNG, and instant payouts straight to your Choy Wallet and ChoyCoins. Sign up is one hundred percent free with zero hidden fees. Enter the referral code below and spin your luck on CHOY SLOT right now!',
+    'Looking for a slot game where even a tiny bet can turn into a massive win? Try the all-new CHOY SLOT inside Choy Chat! Starting at just one peso, you can play authentic Super Ace poker card reels and realistic five-by-three Vegas slots. Every winning match cascades automatically from one times up to five times multiplier, and when a Golden Card lands, it flips straight into a Big Joker Wild to keep the wins rolling!',
+    'Want to jump straight into jackpot action? Land three Joker Scatters or tap Buy Bonus to unlock ten Free Spins where multipliers soar up to ten times! Trigger Big Win, Super Win, Mega Win, and Ultra Win payouts credited straight to your Choy Wallet.',
+    'Ready to start? Logging in takes seconds! Open the Choy Chat link, tap Sign Up or Log In, enter your email or username and password, then tap Games and select CHOY SLOT! For the fastest full-screen app experience, install the Choy Chat Web App P-W-A directly on your phone. On Android Chrome, tap the top-right three-dot menu and choose Install App or Add to Home Screen. On iPhone Safari, tap the Share icon and select Add to Home Screen. Free to install — log in and spin your luck right now!',
   ],
 };
 
 const CHOY_SLOT_VOICEOVER: Record<PromoLanguage, string> = {
-  bisaya: `${CHOY_SLOT_VOICEOVER_PARTS.bisaya[0]} ${CHOY_SLOT_VOICEOVER_PARTS.bisaya[1]}`,
-  english: `${CHOY_SLOT_VOICEOVER_PARTS.english[0]} ${CHOY_SLOT_VOICEOVER_PARTS.english[1]}`,
+  bisaya: `${CHOY_SLOT_VOICEOVER_PARTS.bisaya[0]} ${CHOY_SLOT_VOICEOVER_PARTS.bisaya[1]} ${CHOY_SLOT_VOICEOVER_PARTS.bisaya[2]}`,
+  english: `${CHOY_SLOT_VOICEOVER_PARTS.english[0]} ${CHOY_SLOT_VOICEOVER_PARTS.english[1]} ${CHOY_SLOT_VOICEOVER_PARTS.english[2]}`,
 };
 
 const CHOY_SLOT_CAPTION: Record<PromoLanguage, (code: string, url: string) => string> = {
   bisaya: (code, url) =>
     [
-      '🎰🔥 ₱0.50 LANG — PWEDE NA MO-DAOG UG DAKO SA CHOY SLOT! 🔥🎰',
+      '🎰🔥 ₱1 LANG — PWEDE NA MO-DAOG UG BIG / SUPER / MEGA / ULTRA WIN SA CHOY SLOT! 🔥🎰',
       '',
       'Ngano nga nag-balhin na ang mga players sa CHOY SLOT & CHOY ACE sa Choy Chat?',
-      '✅ Gamay nga sugod: Bet ₱0.50 hangtod ₱200 (PHP Wallet & ChoyCoins)',
-      '✅ Tinuod nga Super Ace Poker Card Reels (5×4 & 5×6 Grid · 1,024 Ways)',
+      '✅ Gamay nga sugod: Bet ₱1 hangtod ₱200 (Choy Wallet Only)',
+      '✅ Super Ace Poker Card Reels (5×4 & 5×6) + Realistic 5×3 Vegas Slot',
       '✅ Golden Card → Automatic Flip sa Big & Small Joker WILD!',
-      '✅ Sunod-sunod nga Cascade Combos ×1 → ×2 → ×3 → ×5 (hangtod ×10 sa Free Spins!)',
-      '✅ 3+ CHOY ACE Joker Scatters = 10 FREE SPINS + Direct BUY BONUS!',
-      '✅ Fair 96.5% RNG · 2-Flash Turbo · Instant Credit sa Choy Wallet!',
+      '✅ Big Win (6×) · Super Win (12×) · Mega Win (24×) · Ultra Win (48×)!',
+      '✅ 3+ Scatters = FREE SPINS + Direct Instant Credit sa Choy Wallet!',
       '',
-      '🎁 LIBRE REGISTRATION — Walay hidden fees!',
-      `🔑 Referral Code: ${code}`,
-      `👉 Spin na karon: ${url}`,
+      '🔐 UNSAON PAG-LOG IN:',
+      `1️⃣ Ablihi ang link: ${url}`,
+      `2️⃣ Tap Sign Up / Log In & isulod ang Referral Code: ${code}`,
+      '3️⃣ Type imong Email/Username + Password → Tap GAMES → CHOY SLOT!',
+      '',
+      '📲 UNSAON PAG-INSTALL SA WEBAPP (PWA) SA CELLPHONE:',
+      '🤖 Android (Chrome): Tap ⋮ (top-right) → Tap "Install App" o "Add to Home Screen"',
+      '🍎 iPhone (Safari): Tap Share (⬆) → Scroll & tap "Add to Home Screen" → Tap Add',
+      '',
       '⚠️ 18+ Only. Play Responsibly.',
-      '#ChoySlot #ChoyAce #ChoyChat #SuperAceStyle #InstantPayout',
+      '#ChoySlot #ChoyAce #ChoyChat #InstallPWA #InstantPayout',
     ].join('\n'),
   english: (code, url) =>
     [
-      '🎰🔥 START WITH JUST ₱0.50 — WIN BIG ON CHOY SLOT! 🔥🎰',
+      '🎰🔥 START WITH JUST ₱1 — TRIGGER BIG, SUPER, MEGA & ULTRA WINS ON CHOY SLOT! 🔥🎰',
       '',
-      'Why are players switching to CHOY SLOT & CHOY ACE inside Choy Chat?',
-      '✅ Low barrier to play: Bet ₱0.50 to ₱200 (PHP Wallet & ChoyCoins)',
-      '✅ Authentic Super Ace Poker Card Reels (5×4 & 5×6 Grid · 1,024 Ways)',
+      'Why players love CHOY SLOT & CHOY ACE inside Choy Chat:',
+      '✅ Bet ₱1 to ₱200 using Choy Wallet with instant auto-payouts',
+      '✅ Super Ace Poker Card Reels (5×4 & 5×6) + Realistic 5×3 Vegas Slot',
       '✅ Golden Cards automatically flip into Big & Small Joker WILDs',
-      '✅ Non-stop Cascading Combos ×1 → ×2 → ×3 → ×5 (up to ×10 in Free Games!)',
-      '✅ 3+ CHOY ACE Joker Scatters = 10 FREE SPINS + Instant BUY BONUS',
-      '✅ Verified Fair 96.5% RNG · 2-Flash Turbo · Instant Wallet Payouts!',
+      '✅ Big Win (6×) · Super Win (12×) · Mega Win (24×) · Ultra Win (48×)!',
+      '✅ 3+ Scatters unlock Free Spins + Fair 96.5% RNG!',
       '',
-      '🎁 100% FREE SIGN-UP — Join in seconds!',
-      `🔑 Referral Code: ${code}`,
-      `👉 Play now: ${url}`,
+      '🔐 HOW TO LOG IN:',
+      `1️⃣ Open the link: ${url}`,
+      `2️⃣ Tap Sign Up / Log In & enter Referral Code: ${code}`,
+      '3️⃣ Enter Email/Username + Password → Tap GAMES → CHOY SLOT!',
+      '',
+      '📲 HOW TO INSTALL THE WEBAPP (PWA) ON YOUR PHONE:',
+      '🤖 Android (Chrome): Tap ⋮ menu (top-right) → Tap "Install App" or "Add to Home Screen"',
+      '🍎 iPhone (Safari): Tap Share (⬆) → Tap "Add to Home Screen" → Tap Add',
+      '',
       '⚠️ 18+ Only. Play Responsibly.',
-      '#ChoySlot #ChoyAce #ChoyChat #SuperAce #OnlineArcade',
+      '#ChoySlot #ChoyAce #ChoyChat #WebAppPWA #OnlineArcade',
     ].join('\n'),
 };
 
@@ -109,9 +121,9 @@ function getScenes(lang: PromoLanguage): SceneCopy[] {
     return [
       {
         tag: 'WHY PLAYERS LOVE CHOY SLOT · 18+',
-        headline: '₱0.50 LANG — DAKO UG BALOS!',
-        subline: 'Start Small, Win Big sa Super Ace Poker Card Reels',
-        chips: ['₱0.50 MIN BET', 'LIBRE SIGN-UP', 'INSTANT PAYOUT'],
+        headline: '₱1 LANG — DAKO UG BALOS!',
+        subline: 'Start Small, Win Big sa CHOY ACE & 5×3 Vegas Slot',
+        chips: ['₱1 MIN BET', 'LIBRE SIGN-UP', 'INSTANT PAYOUT'],
         badgeLabel: '01 Hook',
       },
       {
@@ -132,31 +144,45 @@ function getScenes(lang: PromoLanguage): SceneCopy[] {
         tag: 'BIG JACKPOT BONUS ROUND',
         headline: '10 FREE SPINS · UP TO ×10!',
         subline: '3+ Joker Scatters o Direct BUY BONUS — Instant Jackpot Mode',
-        chips: ['×2 → ×4 → ×6 → ×10', 'BUY BONUS RUBY', 'RETRIGGER +5'],
+        chips: ['×2 → ×4 → ×6 → ×10', 'BUY BONUS RUBY', 'FREE CARDS'],
         badgeLabel: '04 Free 10',
       },
       {
-        tag: 'WALAY HASOL · DIRECT PAYOUT',
+        tag: 'BIG · SUPER · MEGA · ULTRA WIN',
         headline: 'FAIR 96.5% RNG · FAST PAY!',
-        subline: '2-Flash Turbo + Auto Spin 1,000× · Diretso sa Choy Wallet',
-        chips: ['96.5% FAIR RNG', 'INSTANT WALLET', 'PHP & COINS'],
-        badgeLabel: '05 Trust',
+        subline: '₱6 Big · ₱12 Super · ₱24 Mega · ₱48 Ultra Diretso sa Choy Wallet',
+        chips: ['CHOY WALLET ₱', 'FULL SCREEN', 'VOICE WIN ALERT'],
+        badgeLabel: '05 Wins',
       },
       {
         tag: 'LIBOAN NA ANG NALINGAW',
         headline: 'LIBRE SIGN-UP · SPIN NA!',
         subline: 'Walay Hidden Fees · Gamita ang Code & Sulayi Imong Swerte!',
-        chips: ['100% FREE JOIN', 'MOBILE & WEB', '18+ RESPONSIBLE'],
+        chips: ['100% FREE JOIN', 'COINS CONVERTER', '18+ RESPONSIBLE'],
         badgeLabel: '06 Join CTA',
+      },
+      {
+        tag: 'STEP-BY-STEP GUIDE · PART 1',
+        headline: 'UNSAON PAG-LOG IN?',
+        subline: '1. Open Link  →  2. Email & Password  →  3. Tap GAMES → CHOY SLOT',
+        chips: ['1. TAP LOG IN', '2. ENTER ACCOUNT', '3. PLAY CHOY SLOT'],
+        badgeLabel: '07 Login',
+      },
+      {
+        tag: 'STEP-BY-STEP GUIDE · PART 2',
+        headline: 'INSTALL WEBAPP (PWA)!',
+        subline: 'Android Chrome (⋮ → Install App) · iPhone Safari (Share → Add Home)',
+        chips: ['ANDROID: ⋮ INSTALL', 'IOS: SHARE → HOME', '1-TAP FULL SCREEN'],
+        badgeLabel: '08 PWA App',
       },
     ];
   }
   return [
     {
       tag: 'WHY PLAYERS LOVE CHOY SLOT · 18+',
-      headline: 'BET ₱0.50 — WIN BIG TODAY!',
-      subline: 'Start Small, Win Big on Authentic Super Ace Poker Reels',
-      chips: ['₱0.50 MIN BET', 'FREE SIGN-UP', 'INSTANT PAYOUT'],
+      headline: 'BET ₱1 — WIN BIG TODAY!',
+      subline: 'Start Small, Win Big on CHOY ACE & 5×3 Vegas Slots',
+      chips: ['₱1 MIN BET', 'FREE SIGN-UP', 'INSTANT PAYOUT'],
       badgeLabel: '01 Hook',
     },
     {
@@ -177,22 +203,36 @@ function getScenes(lang: PromoLanguage): SceneCopy[] {
       tag: 'BIG JACKPOT BONUS ROUND',
       headline: '10 FREE SPINS · UP TO ×10!',
       subline: '3+ Joker Scatters or Direct BUY BONUS — Instant Jackpot Mode',
-      chips: ['×2 → ×4 → ×6 → ×10', 'BUY BONUS RUBY', 'RETRIGGER +5'],
+      chips: ['×2 → ×4 → ×6 → ×10', 'BUY BONUS RUBY', 'FREE CARDS'],
       badgeLabel: '04 Free 10',
     },
     {
-      tag: 'TRUSTED & FAST PAYOUTS',
+      tag: 'BIG · SUPER · MEGA · ULTRA WIN',
       headline: 'FAIR 96.5% RNG · FAST PAY!',
-      subline: '2-Flash Turbo + Auto Spin 1,000× · Direct to Choy Wallet',
-      chips: ['96.5% FAIR RNG', 'INSTANT WALLET', 'PHP & COINS'],
-      badgeLabel: '05 Trust',
+      subline: '₱6 Big · ₱12 Super · ₱24 Mega · ₱48 Ultra Straight to Choy Wallet',
+      chips: ['CHOY WALLET ₱', 'FULL SCREEN', 'VOICE WIN ALERT'],
+      badgeLabel: '05 Wins',
     },
     {
       tag: 'JOIN PLAYERS WINNING NOW',
       headline: 'JOIN FREE · SPIN NOW!',
       subline: 'Zero Hidden Fees · Enter the Code & Test Your Luck Today!',
-      chips: ['100% FREE JOIN', 'MOBILE & WEB', '18+ RESPONSIBLE'],
+      chips: ['100% FREE JOIN', 'COINS CONVERTER', '18+ RESPONSIBLE'],
       badgeLabel: '06 Join CTA',
+    },
+    {
+      tag: 'QUICK START GUIDE · PART 1',
+      headline: 'HOW TO LOG IN TO PLAY',
+      subline: '1. Open Link  →  2. Enter Email & Password  →  3. Tap GAMES → CHOY SLOT',
+      chips: ['1. TAP LOG IN', '2. ENTER ACCOUNT', '3. PLAY CHOY SLOT'],
+      badgeLabel: '07 Login',
+    },
+    {
+      tag: 'QUICK START GUIDE · PART 2',
+      headline: 'INSTALL WEBAPP (PWA)!',
+      subline: 'Android Chrome (⋮ → Install App) · iPhone Safari (Share → Add Home)',
+      chips: ['ANDROID: ⋮ INSTALL', 'IOS: SHARE → HOME', '1-TAP FULL SCREEN'],
+      badgeLabel: '08 PWA App',
     },
   ];
 }
@@ -490,6 +530,155 @@ function drawSceneCenterpiece(
     ctx.font = `800 ${Math.round(width * 0.028)}px system-ui, sans-serif`;
     ctx.fillStyle = '#431407';
     ctx.fillText('TAP LINK · ENTER CODE · SPIN IN SECONDS', 0, boxH * 0.24);
+    ctx.restore();
+    return;
+  }
+
+  // Scene 6 (07 How to Log In): Animated Step-by-Step Login Guide Card
+  if (sceneIdx === 6) {
+    const boxW = width * 0.84;
+    const boxH = height * 0.245;
+    const bx = centerX - boxW / 2;
+    const by = midY - boxH / 2;
+    const activeStep = Math.min(2, Math.floor(sceneLocal * 3));
+
+    ctx.save();
+    const g = ctx.createLinearGradient(bx, by, bx, by + boxH);
+    g.addColorStop(0, 'rgba(15, 23, 42, 0.96)');
+    g.addColorStop(1, 'rgba(6, 36, 40, 0.96)');
+    ctx.fillStyle = g;
+    drawRoundedRect(ctx, bx, by, boxW, boxH, 22);
+    ctx.fill();
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = '#38bdf8';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${Math.round(width * 0.031)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillText('HOW TO LOG IN TO CHOY CHAT', centerX, by + boxH * 0.14);
+
+    const steps = [
+      { num: '1', text: 'Open Choy Chat Link & Tap LOG IN / SIGN UP' },
+      { num: '2', text: 'Enter Email / Username + Password' },
+      { num: '3', text: 'Tap GAMES → CHOY SLOT → Spin Full Screen!' },
+    ];
+
+    const rowH = boxH * 0.23;
+    const startRowY = by + boxH * 0.25;
+    steps.forEach((st, idx) => {
+      const ry = startRowY + idx * (rowH + 7);
+      const isLit = idx <= activeStep;
+      ctx.fillStyle = isLit ? 'rgba(16, 185, 129, 0.24)' : 'rgba(30, 41, 59, 0.72)';
+      drawRoundedRect(ctx, bx + 18, ry, boxW - 36, rowH, 12);
+      ctx.fill();
+      ctx.lineWidth = isLit ? 2 : 1;
+      ctx.strokeStyle = isLit ? '#34d399' : 'rgba(148, 163, 184, 0.35)';
+      ctx.stroke();
+
+      // Step circle
+      const cx = bx + 42;
+      const cy = ry + rowH / 2;
+      ctx.fillStyle = isLit ? '#facc15' : '#334155';
+      ctx.beginPath();
+      ctx.arc(cx, cy, rowH * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = `900 ${Math.round(width * 0.025)}px system-ui, sans-serif`;
+      ctx.fillStyle = isLit ? '#1c0a00' : '#cbd5e1';
+      ctx.textAlign = 'center';
+      ctx.fillText(st.num, cx, cy + 1);
+
+      // Step text
+      ctx.textAlign = 'left';
+      ctx.font = `800 ${Math.round(width * 0.0245)}px system-ui, sans-serif`;
+      ctx.fillStyle = isLit ? '#ffffff' : '#94a3b8';
+      ctx.fillText(st.text, cx + rowH * 0.52, cy + 1);
+    });
+    ctx.restore();
+    return;
+  }
+
+  // Scene 7 (08 How to Install WebApp PWA): Side-by-side Android & iPhone PWA Install Guide
+  if (sceneIdx === 7) {
+    const boxW = width * 0.86;
+    const boxH = height * 0.255;
+    const bx = centerX - boxW / 2;
+    const by = midY - boxH / 2;
+    const pulse = 1 + 0.045 * Math.sin(t * 6.5);
+
+    ctx.save();
+    const g = ctx.createLinearGradient(bx, by, bx, by + boxH);
+    g.addColorStop(0, 'rgba(17, 24, 39, 0.96)');
+    g.addColorStop(1, 'rgba(6, 78, 59, 0.95)');
+    ctx.fillStyle = g;
+    drawRoundedRect(ctx, bx, by, boxW, boxH, 22);
+    ctx.fill();
+    ctx.lineWidth = 2.8;
+    ctx.strokeStyle = '#facc15';
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${Math.round(width * 0.031)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#fde047';
+    ctx.fillText('INSTALL CHOY CHAT WEBAPP (PWA)', centerX, by + boxH * 0.13);
+
+    const colGap = 14;
+    const colW = (boxW - 36 - colGap) / 2;
+    const colY = by + boxH * 0.24;
+    const colH = boxH * 0.50;
+
+    // Left panel: Android Chrome
+    const ax = bx + 18;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    drawRoundedRect(ctx, ax, colY, colW, colH, 14);
+    ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#34d399';
+    ctx.stroke();
+
+    ctx.font = `900 ${Math.round(width * 0.025)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#6ee7b7';
+    ctx.fillText('ANDROID (CHROME)', ax + colW / 2, colY + colH * 0.22);
+    ctx.font = `700 ${Math.round(width * 0.021)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText('1. Tap ⋮ Top-Right Menu', ax + colW / 2, colY + colH * 0.52);
+    ctx.fillStyle = '#fde047';
+    ctx.fillText('2. Tap "Install App"', ax + colW / 2, colY + colH * 0.78);
+
+    // Right panel: iPhone Safari
+    const ix = ax + colW + colGap;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    drawRoundedRect(ctx, ix, colY, colW, colH, 14);
+    ctx.fill();
+    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#38bdf8';
+    ctx.stroke();
+
+    ctx.font = `900 ${Math.round(width * 0.025)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#7dd3fc';
+    ctx.fillText('IPHONE (SAFARI)', ix + colW / 2, colY + colH * 0.22);
+    ctx.font = `700 ${Math.round(width * 0.021)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillText('1. Tap Share Icon (⬆)', ix + colW / 2, colY + colH * 0.52);
+    ctx.fillStyle = '#fde047';
+    ctx.fillText('2. "Add to Home Screen"', ix + colW / 2, colY + colH * 0.78);
+
+    // Bottom pulsing Home Screen App Badge
+    ctx.save();
+    ctx.translate(centerX, by + boxH * 0.865);
+    ctx.scale(pulse, pulse);
+    const badgeW = boxW * 0.74;
+    const badgeH = boxH * 0.165;
+    ctx.fillStyle = '#facc15';
+    drawRoundedRect(ctx, -badgeW / 2, -badgeH / 2, badgeW, badgeH, 12);
+    ctx.fill();
+    ctx.font = `900 ${Math.round(width * 0.024)}px system-ui, sans-serif`;
+    ctx.fillStyle = '#1c0a00';
+    ctx.fillText('✓ INSTANT FULL-SCREEN APP ICON · ZERO APP STORE!', 0, 1);
+    ctx.restore();
+
     ctx.restore();
   }
 }
@@ -1171,7 +1360,7 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
             CHOY SLOT — Persuasive Video Poster Ad ({Math.round(totalDurationSec)}s)
           </h3>
           <p className="text-xs sm:text-sm text-amber-100/80 max-w-2xl">
-            Built to convert new players: low ₱0.50 entry hook, live Super Ace poker reels, Golden Card Wild flip, 10 Free Spins ×10 jackpot, fair 96.5% RNG trust proof, and smooth pre-mixed studio voiceover.
+            Complete 8-scene player-conversion ad: ₱1 entry hook, live Super Ace &amp; 5×3 slot action, Golden Card Wilds, 10 Free Spins, Big/Super/Mega/Ultra Win payouts, plus step-by-step How to Log In &amp; How to Install WebApp (PWA) ending!
           </p>
         </div>
 
@@ -1283,8 +1472,8 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
               </button>
             </div>
 
-            {/* 6 Scene Quick Jump Buttons */}
-            <div className="grid grid-cols-3 gap-1.5">
+            {/* 8 Scene Quick Jump Buttons (includes 07 Login & 08 PWA App) */}
+            <div className="grid grid-cols-4 gap-1.5">
               {scenes.map((scene, idx) => (
                 <button
                   key={scene.badgeLabel}
@@ -1296,13 +1485,13 @@ export const ChoySlotVideoPosterAd: React.FC<ChoySlotVideoPosterAdProps> = ({
                     currentTimeRef.current = jumpSec;
                     setDisplayTime(jumpSec);
                   }}
-                  className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border whitespace-nowrap transition ${
+                  className={`py-1.5 px-1.5 rounded-lg text-[10px] font-bold border whitespace-nowrap truncate transition ${
                     activeSceneIdx === idx
                       ? 'bg-amber-400/20 border-amber-400 text-amber-200'
                       : 'bg-black/40 border-slate-700 text-slate-300 hover:border-amber-500/50'
                   }`}
                 >
-                  {scene.badgeLabel} ({Math.round(idx * sceneLen)}s)
+                  {scene.badgeLabel}
                 </button>
               ))}
             </div>

@@ -16124,8 +16124,53 @@ app.post('/api/tts/promo-voice', async (req: AuthedRequest, res: Response) => {
 });
 
 // ============================================================================
-// GAMES AUTO-CREDIT WINNER WALLET & SETTLEMENT SYNC
+// GAMES CHOY WALLET WAGER & AUTO-CREDIT WINNER WALLET SYNC
 // ============================================================================
+app.post('/api/choy/games/wager', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const actor = req.choyUser!;
+    const amountPhp = Math.round(Number(req.body?.amountPhp ?? req.body?.amount) * 100) / 100;
+    const gameLabel = String(req.body?.gameLabel || 'Slot Wager').trim().slice(0, 80);
+    const note = String(req.body?.note || '').trim().slice(0, 180);
+
+    if (!Number.isFinite(amountPhp) || amountPhp < 0.5 || amountPhp > 50000) {
+      return res.status(400).json({ error: 'Invalid wager amount. Bet must be between ₱0.50 and ₱50,000.' });
+    }
+
+    const dash = await store.getUserDashboard(actor.id);
+    if (!Number.isFinite(dash.walletBalance) || dash.walletBalance < amountPhp) {
+      return res.status(400).json({
+        error: `Insufficient Choy Wallet balance! You have ₱${Number(dash.walletBalance || 0).toFixed(2)}. Convert Choy Coins or top up your Choy Wallet.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    dash.walletBalance = Math.round((dash.walletBalance - amountPhp) * 100) / 100;
+    dash.transactions = [
+      {
+        id: `gwag_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        walletType: 'wallet' as const,
+        kind: 'transfer_out' as const,
+        amount: -amountPhp,
+        note: note || `${gameLabel} Bet (₱${amountPhp.toFixed(2)})`,
+        createdAt: now,
+      },
+      ...dash.transactions,
+    ].slice(0, 60);
+
+    const saved = await store.saveUserDashboard(dash);
+    const sanitized = sanitizeUserDashboardForClient(saved);
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      userDashboard: sanitized,
+      ownDashboard: sanitized,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to place wager.' });
+  }
+});
+
 app.post('/api/choy/games/credit-win', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const actor = req.choyUser!;
@@ -16157,11 +16202,13 @@ app.post('/api/choy/games/credit-win', requireAuth, async (req: AuthedRequest, r
     ].slice(0, 60);
 
     const saved = await store.saveUserDashboard(dash);
+    const sanitized = requestedTargetId === actor.id ? sanitizeUserDashboardForClient(saved) : undefined;
     broadcastSync('users');
     return res.json({
       ok: true,
       creditedUserId: requestedTargetId,
-      ownDashboard: requestedTargetId === actor.id ? sanitizeUserDashboardForClient(saved) : undefined,
+      ownDashboard: sanitized,
+      userDashboard: sanitized,
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to credit game payout.' });
