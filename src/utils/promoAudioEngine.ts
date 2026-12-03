@@ -169,31 +169,55 @@ export async function fetchMultiPartPromoVoiceoverWavs(params: {
   return { wavBuffers, error: firstError };
 }
 
+let browserSpeechRunId = 0;
+
 export function speakBrowserAdFallback(text: string, onEnd?: () => void): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
     onEnd?.();
     return;
   }
   try {
+    browserSpeechRunId += 1;
+    const runId = browserSpeechRunId;
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(prepareSpeakablePromoText(text));
-    utterance.lang = 'en-US';
-    utterance.rate = 1.03;
-    utterance.pitch = 1.05;
-    utterance.onend = () => onEnd?.();
-    utterance.onerror = () => onEnd?.();
+    const cleaned = prepareSpeakablePromoText(text);
+    // Split into clean sentences so Chrome/Android never hits the 14-second utterance cutoff bug
+    const rawSentences = cleaned
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const chunks = rawSentences.length > 0 ? rawSentences : [cleaned];
+
     const voices = window.speechSynthesis.getVoices();
     const preferred =
       voices.find((v) => /en/i.test(v.lang) && /natural|google|samantha|aria|zira/i.test(v.name)) ||
       voices.find((v) => /en/i.test(v.lang));
-    if (preferred) utterance.voice = preferred;
-    window.speechSynthesis.speak(utterance);
+
+    let idx = 0;
+    const speakNext = () => {
+      if (runId !== browserSpeechRunId) return;
+      if (idx >= chunks.length) {
+        onEnd?.();
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(chunks[idx]);
+      idx += 1;
+      utterance.lang = 'en-US';
+      utterance.rate = 1.02;
+      utterance.pitch = 1.02;
+      if (preferred) utterance.voice = preferred;
+      utterance.onend = () => speakNext();
+      utterance.onerror = () => speakNext();
+      window.speechSynthesis.speak(utterance);
+    };
+    speakNext();
   } catch {
     onEnd?.();
   }
 }
 
 export function stopBrowserSpeech(): void {
+  browserSpeechRunId += 1;
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
@@ -627,9 +651,29 @@ export async function mixMultiVoiceoverAndMusicToWavBlob(
   return encodeAudioBufferToWavBlob(rendered);
 }
 
+function findActiveAudioBounds(buffer: AudioBuffer, threshold = 0.008): { startSec: number; durationSec: number } {
+  const sr = buffer.sampleRate;
+  const len = buffer.length;
+  const ch0 = buffer.getChannelData(0);
+  let first = 0;
+  let last = len - 1;
+  while (first < len && Math.abs(ch0[first]) < threshold) first += 1;
+  while (last > first && Math.abs(ch0[last]) < threshold) last -= 1;
+  // Keep a small 40ms breath margin at start/end so words are never clipped
+  const padSamples = Math.floor(sr * 0.04);
+  const startSample = Math.max(0, first - padSamples);
+  const endSample = Math.min(len, last + padSamples);
+  const activeSamples = Math.max(Math.floor(sr * 0.1), endSample - startSample);
+  return {
+    startSec: startSample / sr,
+    durationSec: activeSamples / sr,
+  };
+}
+
 /**
  * Renders a pre-mixed stereo AudioBuffer containing one or more normalized AI Voiceover
- * segments concatenated seamlessly plus ducked background music at the export sampleRate.
+ * segments concatenated seamlessly (with dead-air trimming, soft micro-fades, and studio
+ * dynamics compression) plus ducked background music at the export sampleRate.
  */
 export async function renderCommercialSoundtrackBuffer(params: {
   voiceBuffers: AudioBuffer[];
@@ -643,24 +687,38 @@ export async function renderCommercialSoundtrackBuffer(params: {
   segmentTimingsMs: Array<{ startMs: number; endMs: number }>;
 }> {
   const sampleRate = Math.max(24000, Math.min(48000, params.targetSampleRate || 48000));
-  const gapSec = params.gapSec ?? 0.35;
+  const gapSec = params.gapSec ?? 0.22;
   const validBuffers = params.voiceBuffers.filter((b) => b && b.length > 0);
-  const voiceSpanSec = validBuffers.reduce(
-    (acc, buf, idx) => acc + buf.duration + (idx < validBuffers.length - 1 ? gapSec : 0),
+  const trimmedMeta = validBuffers.map((b) => ({
+    buf: b,
+    ...findActiveAudioBounds(b),
+  }));
+
+  const voiceSpanSec = trimmedMeta.reduce(
+    (acc, item, idx) => acc + item.durationSec + (idx < trimmedMeta.length - 1 ? gapSec : 0),
     0
   );
-  const totalSec = Math.max(2, params.targetDurationSec, voiceSpanSec + 0.8);
+  const totalSec = Math.max(2, params.targetDurationSec, voiceSpanSec + 0.9);
   const frameCount = Math.ceil(totalSec * sampleRate);
   const offline = new OfflineAudioContext(2, frameCount, sampleRate);
+
+  // Studio master limiter/compressor prevents clipping & keeps voice consistently smooth
+  const compressor = offline.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-14, 0);
+  compressor.knee.setValueAtTime(18, 0);
+  compressor.ratio.setValueAtTime(3.2, 0);
+  compressor.attack.setValueAtTime(0.004, 0);
+  compressor.release.setValueAtTime(0.18, 0);
+  compressor.connect(offline.destination);
 
   if (params.musicStyle !== 'none') {
     schedulePromoMusicTrack(
       offline,
-      offline.destination,
+      compressor,
       0,
       totalSec,
       params.musicStyle,
-      validBuffers.length > 0 ? 0.11 : 0.28
+      trimmedMeta.length > 0 ? 0.105 : 0.26
     );
   }
 
@@ -668,7 +726,8 @@ export async function renderCommercialSoundtrackBuffer(params: {
   let cursorSec = 0.15;
   const segmentTimingsMs: Array<{ startMs: number; endMs: number }> = [];
 
-  for (const seg of validBuffers) {
+  for (const item of trimmedMeta) {
+    const seg = item.buf;
     let peak = 0;
     for (let ch = 0; ch < seg.numberOfChannels; ch++) {
       const data = seg.getChannelData(ch);
@@ -679,23 +738,27 @@ export async function renderCommercialSoundtrackBuffer(params: {
     }
 
     const startMs = Math.round(cursorSec * 1000);
-    const endMs = Math.round((cursorSec + seg.duration) * 1000);
+    const endMs = Math.round((cursorSec + item.durationSec) * 1000);
     segmentTimingsMs.push({ startMs, endMs });
 
     if (peak > 0.0005) {
       hasVoice = true;
-      const voiceGainAmt = Math.min(2.6, Math.max(1.0, 0.9 / peak));
+      const voiceGainAmt = Math.min(2.2, Math.max(1.0, 0.88 / peak));
       const voiceGain = offline.createGain();
-      voiceGain.gain.setValueAtTime(voiceGainAmt, cursorSec);
-      voiceGain.connect(offline.destination);
+      const fadeSec = Math.min(0.02, item.durationSec * 0.1);
+      voiceGain.gain.setValueAtTime(0.001, cursorSec);
+      voiceGain.gain.linearRampToValueAtTime(voiceGainAmt, cursorSec + fadeSec);
+      voiceGain.gain.setValueAtTime(voiceGainAmt, Math.max(cursorSec + fadeSec, cursorSec + item.durationSec - fadeSec));
+      voiceGain.gain.linearRampToValueAtTime(0.001, cursorSec + item.durationSec);
+      voiceGain.connect(compressor);
 
       const voiceSrc = offline.createBufferSource();
       voiceSrc.buffer = seg;
       voiceSrc.connect(voiceGain);
-      voiceSrc.start(cursorSec);
+      voiceSrc.start(cursorSec, item.startSec, item.durationSec);
     }
 
-    cursorSec += seg.duration + gapSec;
+    cursorSec += item.durationSec + gapSec;
   }
 
   const mixedBuffer = await offline.startRendering();

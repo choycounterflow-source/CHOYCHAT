@@ -1156,7 +1156,7 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
         }
       }
 
-      const gapSec = 0.35;
+      const gapSec = 0.24;
       const totalVoiceDurationSec = decodedVoices.reduce(
         (acc, b, i) => acc + b.duration + (i < decodedVoices.length - 1 ? gapSec : 0),
         0
@@ -1168,32 +1168,28 @@ export const PromoVideoPreviewPlayer: React.FC<PromoVideoPreviewPlayerProps> = (
       liveDurationMsRef.current = targetDurationMs;
       const targetSec = targetDurationMs / 1000;
 
-      if (ctx && musicStyle !== 'none') {
-        liveMusicGainRef.current = schedulePromoMusicTrack(
-          ctx,
-          ctx.destination,
-          ctx.currentTime + 0.05,
-          targetSec,
+      if (ctx) {
+        const preMix = await renderCommercialSoundtrackBuffer({
+          voiceBuffers: decodedVoices,
           musicStyle,
-          voiceEnabled ? 0.13 : 0.3
-        );
-      }
+          targetDurationSec: targetSec,
+          targetSampleRate: ctx.sampleRate || 48000,
+          gapSec,
+        });
+        liveDurationMsRef.current = Math.max(targetDurationMs, Math.ceil(preMix.mixedBuffer.duration * 1000));
+        const mixSrc = ctx.createBufferSource();
+        mixSrc.buffer = preMix.mixedBuffer;
+        const mixGain = ctx.createGain();
+        mixGain.gain.setValueAtTime(0.96, ctx.currentTime);
+        mixSrc.connect(mixGain);
+        mixGain.connect(ctx.destination);
+        mixSrc.start(ctx.currentTime + 0.04);
+        liveVoiceSourcesRef.current = [mixSrc];
+        liveMusicGainRef.current = mixGain;
 
-      if (decodedVoices.length > 0 && ctx) {
-        let cursor = ctx.currentTime + 0.12;
-        const started: AudioBufferSourceNode[] = [];
-        for (const vBuf of decodedVoices) {
-          const vSrc = ctx.createBufferSource();
-          vSrc.buffer = vBuf;
-          const vGain = ctx.createGain();
-          vGain.gain.setValueAtTime(1.25, cursor);
-          vSrc.connect(vGain);
-          vGain.connect(ctx.destination);
-          vSrc.start(cursor);
-          started.push(vSrc);
-          cursor += vBuf.duration + gapSec;
+        if (!preMix.voiceDetectedInMix && usedBrowserVoiceFallback) {
+          speakBrowserAdFallback(voiceScript);
         }
-        liveVoiceSourcesRef.current = started;
       } else if (usedBrowserVoiceFallback) {
         speakBrowserAdFallback(voiceScript);
       }

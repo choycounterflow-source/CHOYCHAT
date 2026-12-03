@@ -15862,6 +15862,7 @@ function ensureWavBuffer(rawBuf: Buffer, mimeType?: string): Buffer {
   if (rawBuf.length >= 12 && rawBuf.subarray(0, 4).toString('ascii') === 'RIFF') {
     return rawBuf;
   }
+  const alignedBuf = rawBuf.length % 2 === 1 ? rawBuf.subarray(0, rawBuf.length - 1) : rawBuf;
   const rateMatch = typeof mimeType === 'string' ? mimeType.match(/rate=(\d+)/i) : null;
   const sampleRate = rateMatch ? Math.max(8000, Math.min(96000, Number(rateMatch[1]) || 24000)) : 24000;
   const numChannels = 1;
@@ -15870,7 +15871,7 @@ function ensureWavBuffer(rawBuf: Buffer, mimeType?: string): Buffer {
   const blockAlign = (numChannels * bitsPerSample) / 8;
   const header = Buffer.alloc(44);
   header.write('RIFF', 0, 'ascii');
-  header.writeUInt32LE(36 + rawBuf.length, 4);
+  header.writeUInt32LE(36 + alignedBuf.length, 4);
   header.write('WAVE', 8, 'ascii');
   header.write('fmt ', 12, 'ascii');
   header.writeUInt32LE(16, 16);
@@ -15881,8 +15882,8 @@ function ensureWavBuffer(rawBuf: Buffer, mimeType?: string): Buffer {
   header.writeUInt16LE(blockAlign, 32);
   header.writeUInt16LE(bitsPerSample, 34);
   header.write('data', 36, 'ascii');
-  header.writeUInt32LE(rawBuf.length, 40);
-  return Buffer.concat([header, rawBuf]);
+  header.writeUInt32LE(alignedBuf.length, 40);
+  return Buffer.concat([header, alignedBuf]);
 }
 
 let preferredTtsAttemptIdx = 0;
@@ -15928,7 +15929,7 @@ async function synthesizeGeminiSpeechWav(params: {
         },
       });
       const promptText = params.styleHint
-        ? `Say in a ${params.styleHint} voice: ${params.text}`
+        ? `Speak clearly and smoothly without pauses or stuttering in a ${params.styleHint} voice: ${params.text}`
         : params.text;
 
       const response = await ai.models.generateContent({
@@ -15952,14 +15953,29 @@ async function synthesizeGeminiSpeechWav(params: {
             : {}),
         },
       });
-      const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-      const base64Audio = inlineData?.data;
-      if (!base64Audio) {
+      const parts = response.candidates?.[0]?.content?.parts || [];
+      const audioParts = parts
+        .map((p) => p?.inlineData)
+        .filter((d): d is NonNullable<typeof d> => Boolean(d?.data));
+      if (audioParts.length === 0) {
         throw new Error(`Model ${attempt.model} returned empty audio.`);
       }
       preferredTtsAttemptIdx = idx;
-      const rawBuf = Buffer.from(base64Audio, 'base64');
-      return ensureWavBuffer(rawBuf, inlineData?.mimeType);
+      const mimeType = audioParts[0].mimeType;
+      const rawBuf =
+        audioParts.length === 1
+          ? Buffer.from(audioParts[0].data!, 'base64')
+          : Buffer.concat(
+              audioParts.map((ap) => {
+                const b = Buffer.from(ap.data!, 'base64');
+                // Strip duplicate RIFF headers if concatenating multiple WAV chunks
+                if (b.length > 44 && b.subarray(0, 4).toString('ascii') === 'RIFF') {
+                  return b.subarray(44);
+                }
+                return b;
+              })
+            );
+      return ensureWavBuffer(rawBuf, mimeType);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       attemptErrors.push(`${attempt.label}: ${msg.slice(0, 180)}`);

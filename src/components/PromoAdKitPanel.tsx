@@ -28,6 +28,7 @@ import {
   mixMultiVoiceoverAndMusicToWavBlob,
   PROMO_MUSIC_OPTIONS,
   PROMO_VOICE_OPTIONS,
+  renderCommercialSoundtrackBuffer,
   schedulePromoMusicTrack,
   speakBrowserAdFallback,
   stopBrowserSpeech,
@@ -916,45 +917,40 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
           return;
         }
 
-        const gapSec = 0.35;
+        const gapSec = 0.24;
         const voiceSpan = decodedList.reduce(
           (acc, b, i) => acc + b.duration + (i < decodedList.length - 1 ? gapSec : 0),
           0
         );
-        const totalDuration = Math.max(4, voiceSpan + 0.85);
-        const startAt = ctx.currentTime + 0.08;
-
-        if (params.musicStyle !== 'none') {
-          scriptMusicGainRef.current = schedulePromoMusicTrack(
-            ctx,
-            ctx.destination,
-            startAt,
-            totalDuration,
-            params.musicStyle,
-            0.2
-          );
+        const preMix = await renderCommercialSoundtrackBuffer({
+          voiceBuffers: decodedList,
+          musicStyle: params.musicStyle,
+          targetDurationSec: Math.max(4, voiceSpan + 0.8),
+          targetSampleRate: ctx.sampleRate || 48000,
+          gapSec,
+        });
+        if (scriptPlaybackRunIdRef.current !== runId) {
+          ctx.close().catch(() => undefined);
+          return;
         }
+        const totalDuration = preMix.mixedBuffer.duration;
+        const startAt = ctx.currentTime + 0.04;
 
-        let cursor = startAt;
-        const startedSources: AudioBufferSourceNode[] = [];
-        for (const decodedVoice of decodedList) {
-          const voiceGain = ctx.createGain();
-          voiceGain.gain.setValueAtTime(1.15, cursor);
-          voiceGain.connect(ctx.destination);
+        const mixGain = ctx.createGain();
+        mixGain.gain.setValueAtTime(0.96, startAt);
+        mixGain.connect(ctx.destination);
+        const mixSrc = ctx.createBufferSource();
+        mixSrc.buffer = preMix.mixedBuffer;
+        mixSrc.connect(mixGain);
+        mixSrc.start(startAt);
 
-          const voiceSrc = ctx.createBufferSource();
-          voiceSrc.buffer = decodedVoice;
-          voiceSrc.connect(voiceGain);
-          voiceSrc.start(cursor);
-          startedSources.push(voiceSrc);
-          cursor += decodedVoice.duration + gapSec;
-        }
-        scriptVoiceSourcesRef.current = startedSources;
+        scriptMusicGainRef.current = mixGain;
+        scriptVoiceSourcesRef.current = [mixSrc];
 
         setLoadingAudioKey(null);
         setPlayingAudioKey(params.audioKey);
         setStatusMessage(
-          `Playing ${params.label} (${Math.round(totalDuration)}s) with ${params.voiceName} voiceover${
+          `Playing ${params.label} (${Math.round(totalDuration)}s) with smooth ${params.voiceName} voiceover${
             params.musicStyle !== 'none' ? ' + background music' : ''
           }.`
         );
