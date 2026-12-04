@@ -11,7 +11,7 @@ RUN NODE_OPTIONS="--max-old-space-size=2048" npm run build
 
 # Cloud Run & Render production runtime settings (Render overrides PORT via render.yaml)
 ENV NODE_ENV=production
-ENV PORT=8080
+ENV PORT=7860
 ENV HOST=0.0.0.0
 ENV DISABLE_HMR=true
 ENV APP_NAME="Choy Chat"
@@ -22,6 +22,6 @@ ENV SUPABASE_BUCKET="choychat-media"
 ENV PWA_THEME_COLOR="#022c22"
 ENV CACHE_MODE="lightweight-auto"
 
-EXPOSE 8080
+EXPOSE 7860
 
 CMD ["node", "server.ts"]

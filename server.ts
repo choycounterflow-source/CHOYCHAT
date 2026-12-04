@@ -9823,8 +9823,8 @@ function resolveListenPortAndHost(isDevMode: boolean): { port: number; host: str
   const envPort = Number(process.env.PORT);
   const port =
     cliPort ??
-    (isDevMode ? 3000 : Number.isFinite(envPort) && envPort > 0 ? envPort : 3000);
-  const host = cliHost || '0.0.0.0';
+    (Number.isFinite(envPort) && envPort > 0 ? envPort : isDevMode ? 3000 : 3000);
+  const host = cliHost || process.env.HOST || '0.0.0.0';
   return { port, host };
 }
 
