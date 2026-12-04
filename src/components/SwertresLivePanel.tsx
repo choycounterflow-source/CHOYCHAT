@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Sparkles, Trophy, Ticket, Coins, RefreshCw, CheckCircle2, History, Flame } from 'lucide-react';
+import { SwertresBallRow } from './SwertresBallRow';
 
 interface SwertresLivePanelProps {
   currentUser: {
@@ -26,31 +27,12 @@ interface SwertresTicket {
 
 export const SwertresLivePanel: React.FC<SwertresLivePanelProps> = ({ currentUser, theme }) => {
   const [selectedDraw, setSelectedDraw] = useState<'2:00 PM' | '5:00 PM' | '9:00 PM'>('5:00 PM');
-  const [digit1, setDigit1] = useState<string>('7');
-  const [digit2, setDigit2] = useState<string>('4');
-  const [digit3, setDigit3] = useState<string>('2');
+  const [digit1, setDigit1] = useState<string>('0');
+  const [digit2, setDigit2] = useState<string>('0');
+  const [digit3, setDigit3] = useState<string>('0');
   const [betAmount, setBetAmount] = useState<number>(10);
   const [userCoins, setUserCoins] = useState<number>(1000);
-  const [tickets, setTickets] = useState<SwertresTicket[]>([
-    {
-      id: 'swt-101',
-      drawTime: '2:00 PM',
-      digits: '3-8-9',
-      betAmount: 5,
-      potentialWin: 2000,
-      status: 'Lost',
-      createdAt: 'Today, 1:30 PM',
-    },
-    {
-      id: 'swt-102',
-      drawTime: '5:00 PM',
-      digits: '7-4-2',
-      betAmount: 10,
-      potentialWin: 4000,
-      status: 'Pending',
-      createdAt: 'Today, 2:10 PM',
-    },
-  ]);
+  const [tickets, setTickets] = useState<SwertresTicket[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
 
   const randomPick = () => {
@@ -148,26 +130,29 @@ export const SwertresLivePanel: React.FC<SwertresLivePanelProps> = ({ currentUse
         <form onSubmit={handlePlaceBet} className="space-y-6">
           {/* Digit Inputs & Random Generator */}
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-            <div className="flex items-center gap-3">
-              {[
-                { val: digit1, set: setDigit1 },
-                { val: digit2, set: setDigit2 },
-                { val: digit3, set: setDigit3 },
-              ].map((item, idx) => (
-                <div key={idx} className="flex flex-col items-center">
-                  <input
-                    type="text"
-                    maxLength={1}
-                    value={item.val}
-                    onChange={(e) => {
-                      const v = e.target.value.replace(/[^0-9]/g, '');
-                      item.set(v);
-                    }}
-                    className="w-16 h-20 text-center text-3xl font-extrabold rounded-2xl border-2 border-emerald-500/50 bg-emerald-500/10 text-emerald-950 dark:text-white focus:outline-none focus:border-emerald-500"
-                  />
-                  <span className={`text-[10px] font-bold uppercase mt-1 ${theme.textMuted}`}>Digit {idx + 1}</span>
-                </div>
-              ))}
+            <div className="flex flex-col items-center gap-3">
+              <SwertresBallRow digits={[digit1 || '0', digit2 || '0', digit3 || '0']} size="lg" gapClassName="gap-3" />
+              <div className="flex items-center gap-3">
+                {[
+                  { val: digit1, set: setDigit1 },
+                  { val: digit2, set: setDigit2 },
+                  { val: digit3, set: setDigit3 },
+                ].map((item, idx) => (
+                  <div key={idx} className="flex flex-col items-center">
+                    <input
+                      type="text"
+                      maxLength={1}
+                      value={item.val}
+                      onChange={(e) => {
+                        const v = e.target.value.replace(/[^0-9]/g, '');
+                        item.set(v);
+                      }}
+                      className="w-14 h-12 text-center text-xl font-extrabold rounded-xl border-2 border-emerald-500/50 bg-emerald-500/10 text-emerald-950 dark:text-white focus:outline-none focus:border-emerald-500"
+                    />
+                    <span className={`text-[10px] font-bold uppercase mt-1 ${theme.textMuted}`}>Ball {idx + 1}</span>
+                  </div>
+                ))}
+              </div>
             </div>
 
             <button
@@ -227,9 +212,7 @@ export const SwertresLivePanel: React.FC<SwertresLivePanelProps> = ({ currentUse
           {tickets.map((t) => (
             <div key={t.id} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-extrabold text-sm">
-                  {t.digits}
-                </div>
+                <SwertresBallRow digits={t.digits} size="sm" gapClassName="gap-1.5" />
                 <div>
                   <div className={`font-bold text-sm ${theme.textMain}`}>Draw: {t.drawTime}</div>
                   <div className={theme.textMuted}>Bet: ₱{t.betAmount} • Created: {t.createdAt}</div>

@@ -3,27 +3,42 @@ import {
   Activity,
   AlertTriangle,
   BookOpen,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   Database,
   DollarSign,
+  Download,
   Eye,
   FileCheck2,
+  FileSpreadsheet,
+  FileText,
   HardDrive,
   Heart,
   Loader2,
   Lock,
   Plus,
+  Printer,
   RefreshCw,
   Server,
   ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   Sliders,
+  Star,
   Trash2,
+  ArrowDownCircle,
+  ArrowUpCircle,
+  Banknote,
+  Building2,
+  Coins,
   TrendingUp,
   Users,
+  Wallet,
+  X,
 } from 'lucide-react';
+import { copyCsvToClipboard, exportAndLogCsv } from '../utils/adminCsvDiary';
 
 interface ActivityLogItem {
   id: string;
@@ -42,8 +57,35 @@ interface ErrorLogItem {
   createdAt: string;
 }
 
+interface ChoyBankLedgerItem {
+  id: string;
+  asset: 'coins' | 'wallet';
+  direction: 'user_in' | 'user_out' | 'admin_deposit' | 'admin_withdraw';
+  amount: number;
+  userId?: string;
+  userName?: string;
+  source: string;
+  note: string;
+  balanceAfter: number;
+  createdAt: string;
+}
+
+interface ChoyBankSummary {
+  coinsAvailable: number;
+  walletAvailable: number;
+  totalCoinsIn: number;
+  totalCoinsOut: number;
+  totalWalletIn: number;
+  totalWalletOut: number;
+  memberCoinsHeld: number;
+  memberWalletHeld: number;
+  ledger: ChoyBankLedgerItem[];
+  updatedAt?: string;
+}
+
 interface CommandDashboardResponse {
   generatedAt: string;
+  choyBank?: ChoyBankSummary;
   analytics: {
     totalEarningsPhp: number;
     approvedTerminalPhp: number;
@@ -65,6 +107,22 @@ interface CommandDashboardResponse {
     activityLogs: ActivityLogItem[];
     errorLogs: ErrorLogItem[];
     unresolvedErrorCount: number;
+    ratingAnalytics?: {
+      totalRatings: number;
+      averageRating: number;
+      breakdown: Record<1 | 2 | 3 | 4 | 5, number>;
+      recentRatings: Array<{
+        id: string;
+        userId: string;
+        userName: string;
+        userRole: string;
+        rating: number;
+        comment: string;
+        sessionMinutes: number;
+        createdAt: string;
+        updatedAt: string;
+      }>;
+    };
   };
   system: {
     database: {
@@ -170,13 +228,211 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
   const [showBlogComposer, setShowBlogComposer] = useState(false);
   const [blogTitle, setBlogTitle] = useState('');
   const [blogCategory, setBlogCategory] = useState<
-    'Delivery Tips' | 'Restaurant Spotlight' | 'Rider Stories' | 'Safety & Privacy'
-  >('Delivery Tips');
+    'CHOY CHAT' | 'CHOYFOOD' | 'CHOY INVEST' | 'CHOY DTR COMPUTE' | 'CHOY LOAN' | 'CHOY GAMES'
+  >('CHOY CHAT');
   const [blogExcerpt, setBlogExcerpt] = useState('');
   const [blogContent, setBlogContent] = useState('');
-  const [blogCover, setBlogCover] = useState('/assets/images/hero_local_food_delivery_1795763680017.jpg');
+  const [blogCover, setBlogCover] = useState('/assets/images/blog_choy_chat_1795933733557.jpg');
   const [blogBusy, setBlogBusy] = useState(false);
   const [blogNotice, setBlogNotice] = useState('');
+
+  // Comprehensive Report Generator state & handlers
+  const [showReportModal, setShowReportModal] = useState(false);
+  const [reportScope, setReportScope] = useState<'all' | 'activity' | 'verification' | 'financial'>('all');
+  const [isGeneratingReport, setIsGeneratingReport] = useState(false);
+
+  // Choy Bank Reserve Adjust form state
+  const [bankAsset, setBankAsset] = useState<'coins' | 'wallet'>('wallet');
+  const [bankMode, setBankMode] = useState<'deposit' | 'withdraw'>('deposit');
+  const [bankAmount, setBankAmount] = useState('');
+  const [bankNote, setBankNote] = useState('');
+  const [bankBusy, setBankBusy] = useState(false);
+  const [bankNotice, setBankNotice] = useState('');
+
+  const handleDownloadCsvReport = () => {
+    if (!data) return;
+    setIsGeneratingReport(true);
+    try {
+      const rows = [
+        ['Choy Chat Comprehensive Admin Report', new Date().toISOString()],
+        ['Category', 'Metric', 'Value'],
+        ['Financial', 'Total Earnings (PHP)', data.analytics.totalEarningsPhp],
+        ['Financial', 'Terminal Revenue (PHP)', data.analytics.approvedTerminalPhp],
+        ['Financial', 'Order Revenue (PHP)', data.analytics.completedOrderRevenuePhp],
+        ['Financial', 'Stripe Configured', data.analytics.stripeConfigured ? 'Yes' : 'No'],
+        ['Financial', 'Successful Purchases', data.analytics.successfulBuys],
+        ['Financial', 'Total Orders Count', data.analytics.totalOrdersCount],
+        ['Choy Bank', 'Coins Available (Bank Reserve)', data.choyBank?.coinsAvailable ?? 0],
+        ['Choy Bank', 'Wallet Available (Bank Reserve PHP)', data.choyBank?.walletAvailable ?? 0],
+        ['Choy Bank', 'Total Coins In', data.choyBank?.totalCoinsIn ?? 0],
+        ['Choy Bank', 'Total Coins Out', data.choyBank?.totalCoinsOut ?? 0],
+        ['Choy Bank', 'Total Wallet In (PHP)', data.choyBank?.totalWalletIn ?? 0],
+        ['Choy Bank', 'Total Wallet Out (PHP)', data.choyBank?.totalWalletOut ?? 0],
+        ['Users & KYC', 'Total Registered Users', data.analytics.totalUsersCount],
+        ['Users & KYC', 'Pending KYC / Verifications', data.analytics.pendingKycCount],
+        ['Platform Activity', 'Today Visits', data.analytics.visitorCounter.todayVisits],
+        ['Platform Activity', 'Total Visits', data.analytics.visitorCounter.totalVisits],
+        ['Platform Activity', 'Live Active Traffic', data.analytics.visitorCounter.liveActiveTraffic],
+        ['Platform Activity', 'Total Likes', data.analytics.totalLikes],
+        ['Platform Activity', 'Blog Posts Published', data.analytics.blogPostsCount],
+        ['Platform Activity', 'Contact Messages', data.analytics.contactMessagesCount],
+        ['Platform Activity', 'Unresolved Error Logs', data.analytics.unresolvedErrorCount],
+        ['Ratings', 'Average App Rating', data.analytics.ratingAnalytics?.averageRating || 0],
+        ['Ratings', 'Total Ratings Count', data.analytics.ratingAnalytics?.totalRatings || 0],
+      ];
+
+      data.analytics.activityLogs.forEach((log) => {
+        rows.push(['Activity Log', `${log.category} - ${log.actor}`, `${log.message} (${log.createdAt})`]);
+      });
+
+      const csvBody = rows.map((e) => e.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
+      const fileName = `choychat_comprehensive_report_${new Date().toISOString().slice(0, 10)}.csv`;
+      void exportAndLogCsv({
+        title: 'Comprehensive Admin Report',
+        fileName,
+        source: 'Admin Command Dashboard',
+        csvContent: csvBody,
+        rowCount: rows.length,
+        authToken: authToken || undefined,
+        isAdmin: true,
+      });
+    } finally {
+      setIsGeneratingReport(false);
+      setShowReportModal(false);
+    }
+  };
+
+  const [copiedReportCsv, setCopiedReportCsv] = useState(false);
+
+  const handleCopyCsvReport = async () => {
+    if (!data) return;
+    const rows = [
+      ['Choy Chat Comprehensive Admin Report', new Date().toISOString()],
+      ['Category', 'Metric', 'Value'],
+      ['Financial', 'Total Earnings (PHP)', data.analytics.totalEarningsPhp],
+      ['Financial', 'Terminal Revenue (PHP)', data.analytics.approvedTerminalPhp],
+      ['Financial', 'Order Revenue (PHP)', data.analytics.completedOrderRevenuePhp],
+      ['Choy Bank', 'Coins Available (Bank Reserve)', data.choyBank?.coinsAvailable ?? 0],
+      ['Choy Bank', 'Wallet Available (Bank Reserve PHP)', data.choyBank?.walletAvailable ?? 0],
+      ['Users & KYC', 'Total Registered Users', data.analytics.totalUsersCount],
+      ['Users & KYC', 'Pending KYC / Verifications', data.analytics.pendingKycCount],
+      ['Platform Activity', 'Total Visits', data.analytics.visitorCounter.totalVisits],
+      ['Ratings', 'Average App Rating', data.analytics.ratingAnalytics?.averageRating || 0],
+      ...data.analytics.activityLogs.map((log) => [
+        'Activity Log',
+        `${log.category} - ${log.actor}`,
+        `${log.message} (${log.createdAt})`,
+      ]),
+    ];
+    const csvBody = rows.map((e) => e.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const ok = await copyCsvToClipboard(csvBody);
+    if (ok) {
+      setCopiedReportCsv(true);
+      window.setTimeout(() => setCopiedReportCsv(false), 2000);
+    }
+  };
+
+  const handleDownloadPdfReport = () => {
+    if (!data) return;
+    setIsGeneratingReport(true);
+    try {
+      const printWindow = window.open('', '_blank');
+      if (!printWindow) {
+        alert('Please allow popups to generate the PDF report view.');
+        return;
+      }
+      const html = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <title>Choy Chat Comprehensive Admin Report</title>
+          <style>
+            body { font-family: system-ui, -apple-system, sans-serif; padding: 32px; color: #0f172a; background: #ffffff; }
+            h1 { font-size: 24px; font-weight: 900; margin-bottom: 4px; color: #065f46; }
+            .subtitle { font-size: 12px; color: #64748b; margin-bottom: 24px; }
+            section { margin-bottom: 24px; }
+            h2 { font-size: 16px; font-weight: 800; border-bottom: 2px solid #e2e8f0; padding-bottom: 6px; margin-bottom: 12px; color: #047857; }
+            table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 12px; }
+            th, td { border: 1px solid #cbd5e1; padding: 8px 12px; text-align: left; }
+            th { background: #f1f5f9; font-weight: 700; }
+            .badge { display: inline-block; padding: 2px 6px; background: #d1fae5; color: #065f46; border-radius: 4px; font-weight: 700; font-size: 10px; }
+          </style>
+        </head>
+        <body>
+          <h1>Choy Chat — Comprehensive Admin Report</h1>
+          <div class="subtitle">Generated on ${new Date().toLocaleString()} | Scope: ${reportScope.toUpperCase()}</div>
+
+          <section>
+            <h2>1. Financial Summaries &amp; Revenue</h2>
+            <table>
+              <tr><th>Metric</th><th>Value</th></tr>
+              <tr><td>Total Earnings (PHP)</td><td>₱${data.analytics.totalEarningsPhp.toLocaleString()}</td></tr>
+              <tr><td>Terminal Revenue (PHP)</td><td>₱${data.analytics.approvedTerminalPhp.toLocaleString()}</td></tr>
+              <tr><td>Order Revenue (PHP)</td><td>₱${data.analytics.completedOrderRevenuePhp.toLocaleString()}</td></tr>
+              <tr><td>Stripe Configuration</td><td>${data.analytics.stripeConfigured ? 'Configured & Active' : 'Not Configured'}</td></tr>
+              <tr><td>Successful Purchases / Orders</td><td>${data.analytics.successfulBuys} / ${data.analytics.totalOrdersCount}</td></tr>
+            </table>
+          </section>
+
+          <section>
+            <h2>2. User Verification &amp; Activity Statuses</h2>
+            <table>
+              <tr><th>Metric</th><th>Count</th></tr>
+              <tr><td>Total Registered Users</td><td>${data.analytics.totalUsersCount}</td></tr>
+              <tr><td>Pending KYC / Verifications</td><td>${data.analytics.pendingKycCount}</td></tr>
+              <tr><td>Today Visits</td><td>${data.analytics.visitorCounter.todayVisits}</td></tr>
+              <tr><td>Total Historic Visits</td><td>${data.analytics.visitorCounter.totalVisits}</td></tr>
+              <tr><td>Live Active Traffic</td><td>${data.analytics.visitorCounter.liveActiveTraffic} online</td></tr>
+            </table>
+          </section>
+
+          <section>
+            <h2>3. Platform Interactions &amp; Engagement</h2>
+            <table>
+              <tr><th>Metric</th><th>Value</th></tr>
+              <tr><td>Total Likes</td><td>${data.analytics.totalLikes}</td></tr>
+              <tr><td>Published Blog Articles</td><td>${data.analytics.blogPostsCount}</td></tr>
+              <tr><td>Contact Messages</td><td>${data.analytics.contactMessagesCount}</td></tr>
+              <tr><td>Unresolved Error Logs</td><td>${data.analytics.unresolvedErrorCount}</td></tr>
+              <tr><td>Average Rating</td><td>${data.analytics.ratingAnalytics?.averageRating || 0} / 5.0 (${data.analytics.ratingAnalytics?.totalRatings || 0} reviews)</td></tr>
+            </table>
+          </section>
+
+          <section>
+            <h2>4. Recent Activity Audit Trail</h2>
+            <table>
+              <tr><th>Time</th><th>Category</th><th>Actor</th><th>Message</th></tr>
+              ${data.analytics.activityLogs
+                .slice(0, 20)
+                .map(
+                  (l) => `
+                <tr>
+                  <td>${new Date(l.createdAt).toLocaleString()}</td>
+                  <td><span class="badge">${l.category}</span></td>
+                  <td>${l.actor}</td>
+                  <td>${l.message}</td>
+                </tr>
+              `
+                )
+                .join('')}
+            </table>
+          </section>
+
+          <script>
+            window.onload = function() {
+              window.print();
+            };
+          </script>
+        </body>
+        </html>
+      `;
+      printWindow.document.write(html);
+      printWindow.document.close();
+    } finally {
+      setIsGeneratingReport(false);
+      setShowReportModal(false);
+    }
+  };
 
   const buildHeaders = useCallback(
     (json = false): Record<string, string> => {
@@ -286,6 +542,45 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
     }
   };
 
+  const handleChoyBankAdjust = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numericAmt = Number(bankAmount);
+    if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
+      setErrorMsg('Enter a valid positive amount for Choy Bank.');
+      return;
+    }
+    setBankBusy(true);
+    setBankNotice('');
+    setErrorMsg('');
+    try {
+      const res = await fetch('/api/admin/choy-bank/adjust', {
+        method: 'POST',
+        headers: buildHeaders(true),
+        credentials: 'include',
+        body: JSON.stringify({
+          asset: bankAsset,
+          mode: bankMode,
+          amount: numericAmt,
+          note: bankNote.trim(),
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) throw new Error(payload?.error || 'Failed to update Choy Bank reserve.');
+      setBankAmount('');
+      setBankNote('');
+      setBankNotice(
+        `Choy Bank updated: ${bankMode === 'deposit' ? '+' : '-'}${
+          bankAsset === 'coins' ? `${numericAmt.toLocaleString()} CHOY Coins` : formatPhp(numericAmt)
+        }.`
+      );
+      await loadDashboard(true);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update Choy Bank reserve.');
+    } finally {
+      setBankBusy(false);
+    }
+  };
+
   const storagePercent = data
     ? Math.min(100, (data.system.storageMonitor.totalStorageGb / Math.max(1, data.system.storageMonitor.quotaGb)) * 100)
     : 0;
@@ -328,6 +623,15 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
           >
             <Database className="w-4 h-4" />
             <span>Export All Values (JSON)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowReportModal(true)}
+            className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+            title="Generate comprehensive CSV or PDF reports of all user activity, verification statuses, and financial summaries"
+          >
+            <FileText className="w-4 h-4" />
+            <span>Generate Reports</span>
           </button>
           <button
             type="button"
@@ -463,10 +767,12 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
                   onChange={(e) => setBlogCategory(e.target.value as typeof blogCategory)}
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
                 >
-                  <option value="Delivery Tips">Delivery Tips</option>
-                  <option value="Restaurant Spotlight">Restaurant Spotlight</option>
-                  <option value="Rider Stories">Rider Stories</option>
-                  <option value="Safety & Privacy">Safety &amp; Privacy</option>
+                  <option value="CHOY CHAT">CHOY CHAT</option>
+                  <option value="CHOYFOOD">CHOYFOOD</option>
+                  <option value="CHOY INVEST">CHOY INVEST</option>
+                  <option value="CHOY DTR COMPUTE">CHOY DTR COMPUTE</option>
+                  <option value="CHOY LOAN">CHOY LOAN</option>
+                  <option value="CHOY GAMES">CHOY GAMES</option>
                 </select>
               </div>
               <div>
@@ -476,10 +782,12 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
                   onChange={(e) => setBlogCover(e.target.value)}
                   className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
                 >
-                  <option value="/assets/images/hero_local_food_delivery_1795763680017.jpg">Local Food Counter</option>
-                  <option value="/assets/images/blog_restaurant_kitchen_1795763680437.jpg">Neighborhood Chef</option>
-                  <option value="/assets/images/blog_delivery_rider_1795763682277.jpg">Community Rider</option>
-                  <option value="/assets/images/blog_packaging_tips_1795763682155.jpg">Food Packaging</option>
+                  <option value="/assets/images/blog_choy_chat_1795933733557.jpg">CHOY CHAT Editorial</option>
+                  <option value="/assets/images/blog_choyfood_1795933734372.jpg">CHOYFOOD Feast</option>
+                  <option value="/assets/images/blog_choy_invest_1795933736095.jpg">CHOY INVEST Portfolio</option>
+                  <option value="/assets/images/blog_choy_dtr_compute_1795933737355.jpg">CHOY DTR COMPUTE Desk</option>
+                  <option value="/assets/images/blog_choy_loan_1795933737827.jpg">CHOY LOAN Community</option>
+                  <option value="/assets/images/blog_choy_games_1795933738609.jpg">CHOY GAMES Tabletop</option>
                 </select>
               </div>
             </div>
@@ -611,6 +919,351 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* ============================================================== */}
+            {/* CHOY BANK — ADMIN TREASURY & CASH-IN / CASH-OUT TERMINAL       */}
+            {/* ============================================================== */}
+            <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/60 border border-emerald-500/35 p-5 space-y-5 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-center text-emerald-400 shrink-0">
+                    <Building2 className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
+                      Admin-Only Treasury Terminal · Separate from User Choy Coins &amp; Choy Wallet
+                    </div>
+                    <h4
+                      className="text-lg font-extrabold text-white tracking-tight"
+                      style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                    >
+                      CHOY BANK — Cash In / Cash Out Monitor
+                    </h4>
+                  </div>
+                </div>
+                <div className="text-right text-[11px] text-slate-400 font-mono tabular-nums space-y-0.5">
+                  <div>
+                    User Circulation: <span className="text-amber-300 font-bold">{(data.choyBank?.memberCoinsHeld ?? 0).toLocaleString()} CHOY</span> ·{' '}
+                    <span className="text-emerald-300 font-bold">{formatPhp(data.choyBank?.memberWalletHeld ?? 0)}</span>
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    Auto-deducts on User Cash-In · Auto-returns on User Cash-Out
+                  </div>
+                </div>
+              </div>
+
+              {bankNotice && (
+                <div className="rounded-xl bg-emerald-950/80 border border-emerald-700/60 px-3.5 py-2.5 text-xs font-semibold text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{bankNotice}</span>
+                </div>
+              )}
+
+              {/* Primary Bank Vault Availability (2 Large Cards) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="rounded-xl bg-slate-950/85 border border-amber-500/40 p-4 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black uppercase tracking-wider text-amber-400">
+                      COINS AVAILABLE
+                    </span>
+                    <Coins className="w-5 h-5 text-amber-400" />
+                  </div>
+                  <div className="text-3xl font-black text-white font-mono tabular-nums">
+                    {(data.choyBank?.coinsAvailable ?? 0).toLocaleString()}{' '}
+                    <span className="text-sm font-bold text-amber-400">CHOY</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Admin bank coin reserve stock (deducted when users Cash In Coins, returned when users Cash Out / Redeem)
+                  </p>
+                </div>
+
+                <div className="rounded-xl bg-slate-950/85 border border-emerald-500/40 p-4 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black uppercase tracking-wider text-emerald-400">
+                      WALLET AVAILABLE
+                    </span>
+                    <Wallet className="w-5 h-5 text-emerald-400" />
+                  </div>
+                  <div className="text-3xl font-black text-white font-mono tabular-nums">
+                    {formatPhp(data.choyBank?.walletAvailable ?? 0)}
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Admin bank Choy Wallet PHP stock (deducted when users Cash In Wallet, returned on Cash Out / Withdrawal)
+                  </p>
+                </div>
+              </div>
+
+              {/* 4 Flow Totals: Total Coins In / Out, Total Wallet In / Out */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+                      TOTAL COINS IN
+                    </span>
+                    <ArrowDownCircle className="w-4 h-4 text-amber-400" />
+                  </div>
+                  <div className="text-xl font-black text-white font-mono tabular-nums">
+                    {(data.choyBank?.totalCoinsIn ?? 0).toLocaleString()} <span className="text-xs text-amber-400">CHOY</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400">Total Choy Coins cashed in / issued to users</div>
+                </div>
+
+                <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-rose-300">
+                      TOTAL COINS OUT
+                    </span>
+                    <ArrowUpCircle className="w-4 h-4 text-rose-400" />
+                  </div>
+                  <div className="text-xl font-black text-white font-mono tabular-nums">
+                    {(data.choyBank?.totalCoinsOut ?? 0).toLocaleString()} <span className="text-xs text-rose-400">CHOY</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400">Total Choy Coins cashed out / redeemed by users</div>
+                </div>
+
+                <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                      TOTAL WALLET IN
+                    </span>
+                    <ArrowDownCircle className="w-4 h-4 text-emerald-400" />
+                  </div>
+                  <div className="text-xl font-black text-white font-mono tabular-nums">
+                    {formatPhp(data.choyBank?.totalWalletIn ?? 0)}
+                  </div>
+                  <div className="text-[10px] text-slate-400">Total Choy Wallet PHP cashed in by users</div>
+                </div>
+
+                <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3.5 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                      TOTAL WALLET OUT
+                    </span>
+                    <ArrowUpCircle className="w-4 h-4 text-sky-400" />
+                  </div>
+                  <div className="text-xl font-black text-white font-mono tabular-nums">
+                    {formatPhp(data.choyBank?.totalWalletOut ?? 0)}
+                  </div>
+                  <div className="text-[10px] text-slate-400">Total Choy Wallet PHP cashed out / withdrawn</div>
+                </div>
+              </div>
+
+              {/* Admin Stock Management Form + Live Terminal Ledger */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                <form
+                  onSubmit={handleChoyBankAdjust}
+                  className="lg:col-span-5 rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-3"
+                >
+                  <div className="flex items-center gap-2 text-xs font-bold text-white">
+                    <Banknote className="w-4 h-4 text-emerald-400" />
+                    <span>Manage Choy Bank Reserve Stock</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={bankAsset}
+                      onChange={(e) => setBankAsset(e.target.value as 'coins' | 'wallet')}
+                      className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value="wallet">Choy Wallet (PHP ₱)</option>
+                      <option value="coins">Choy Coins (CHOY)</option>
+                    </select>
+                    <select
+                      value={bankMode}
+                      onChange={(e) => setBankMode(e.target.value as 'deposit' | 'withdraw')}
+                      className="px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs font-semibold text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value="deposit">+ Deposit / Add Stock</option>
+                      <option value="withdraw">- Deduct / Withdraw Stock</option>
+                    </select>
+                  </div>
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    required
+                    value={bankAmount}
+                    onChange={(e) => setBankAmount(e.target.value)}
+                    placeholder={bankAsset === 'coins' ? 'Amount in CHOY Coins (e.g. 50000)' : 'Amount in PHP (e.g. 10000)'}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                  <input
+                    type="text"
+                    value={bankNote}
+                    onChange={(e) => setBankNote(e.target.value)}
+                    placeholder="Purchase cost / funding note (optional)"
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={bankBusy}
+                    className={`w-full py-2.5 rounded-lg text-xs font-bold text-white transition flex items-center justify-center gap-1.5 disabled:opacity-50 ${
+                      bankMode === 'deposit'
+                        ? 'bg-emerald-600 hover:bg-emerald-500'
+                        : 'bg-rose-600 hover:bg-rose-500'
+                    }`}
+                  >
+                    {bankBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Building2 className="w-3.5 h-3.5" />}
+                    <span>
+                      {bankMode === 'deposit'
+                        ? `Add to ${bankAsset === 'coins' ? 'Coins Available' : 'Wallet Available'}`
+                        : `Deduct from ${bankAsset === 'coins' ? 'Coins Available' : 'Wallet Available'}`}
+                    </span>
+                  </button>
+                </form>
+
+                {/* Live Choy Bank Terminal Ledger */}
+                <div className="lg:col-span-7 rounded-xl bg-slate-950/80 border border-slate-800 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                    <span className="text-xs font-bold text-white">Choy Bank Terminal Ledger (Cash In / Cash Out)</span>
+                    <span className="text-[11px] font-mono text-slate-400">
+                      {(data.choyBank?.ledger || []).length} recent entries
+                    </span>
+                  </div>
+                  <div className="max-h-52 overflow-y-auto divide-y divide-slate-800/80 pr-1">
+                    {!data.choyBank?.ledger || data.choyBank.ledger.length === 0 ? (
+                      <p className="py-6 text-center text-xs text-slate-400">
+                        No Choy Bank terminal movements yet. Deposit reserve stock or wait for user Cash-In / Cash-Out activity.
+                      </p>
+                    ) : (
+                      data.choyBank.ledger.map((entry) => {
+                        const isCoins = entry.asset === 'coins';
+                        const isIncrease = entry.direction === 'admin_deposit' || entry.direction === 'user_out';
+                        const dirLabel =
+                          entry.direction === 'user_in'
+                            ? 'USER CASH-IN'
+                            : entry.direction === 'user_out'
+                            ? 'USER CASH-OUT'
+                            : entry.direction === 'admin_deposit'
+                            ? 'BANK DEPOSIT'
+                            : 'BANK DEDUCT';
+                        return (
+                          <div key={entry.id} className="py-2 flex items-start justify-between gap-3 text-xs">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`text-[10px] font-black px-1.5 py-0.5 rounded font-mono ${
+                                    entry.direction === 'user_in'
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : entry.direction === 'user_out'
+                                      ? 'bg-sky-500/20 text-sky-300'
+                                      : entry.direction === 'admin_deposit'
+                                      ? 'bg-emerald-500/20 text-emerald-300'
+                                      : 'bg-rose-500/20 text-rose-300'
+                                  }`}
+                                >
+                                  {dirLabel}
+                                </span>
+                                <span className="font-semibold text-white truncate">
+                                  {entry.userName || 'Admin'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-400 truncate">{entry.note}</p>
+                            </div>
+                            <div className="text-right font-mono shrink-0">
+                              <div className={`font-bold ${isIncrease ? 'text-emerald-400' : 'text-amber-300'}`}>
+                                {isIncrease ? '+' : '-'}
+                                {isCoins ? `${entry.amount.toLocaleString()} CHOY` : formatPhp(entry.amount)}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                Bal: {isCoins ? `${entry.balanceAfter.toLocaleString()} CHOY` : formatPhp(entry.balanceAfter)}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 5-Star App Rating Analytics */}
+            {data.analytics.ratingAnalytics && (
+              <div className="rounded-xl bg-slate-900 border border-amber-500/30 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+                      <Star className="w-5 h-5 fill-amber-400" />
+                    </div>
+                    <div>
+                      <h4 className="text-sm font-bold text-white">User 5-Star App Rating Analytics</h4>
+                      <p className="text-[11px] text-slate-400">
+                        Automatic 30-minute logged-in rating prompts &amp; member feedback
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <div className="text-right">
+                      <div className="text-xl font-black text-amber-400 font-mono tabular-nums">
+                        {data.analytics.ratingAnalytics.averageRating.toFixed(2)} / 5.00 ★
+                      </div>
+                      <div className="text-[11px] text-slate-400 font-mono">
+                        {data.analytics.ratingAnalytics.totalRatings.toLocaleString()} rated user{data.analytics.ratingAnalytics.totalRatings === 1 ? '' : 's'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {/* Star Breakdown Bars */}
+                  <div className="space-y-2">
+                    {([5, 4, 3, 2, 1] as const).map((star) => {
+                      const count = data.analytics.ratingAnalytics?.breakdown?.[star] || 0;
+                      const total = data.analytics.ratingAnalytics?.totalRatings || 0;
+                      const pct = total > 0 ? Math.round((count / total) * 100) : 0;
+                      return (
+                        <div key={star} className="flex items-center gap-2.5 text-xs">
+                          <span className="w-12 font-mono font-bold text-amber-300 shrink-0">{star} ★</span>
+                          <div className="flex-1 h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-amber-500 to-yellow-400 rounded-full transition-all"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                          <span className="w-16 text-right font-mono text-[11px] text-slate-300 tabular-nums shrink-0">
+                            {count} ({pct}%)
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {/* Recent Ratings List */}
+                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-800/80 pr-1">
+                    {data.analytics.ratingAnalytics.recentRatings.length === 0 ? (
+                      <p className="py-6 text-center text-xs text-slate-400">
+                        No 5-star ratings submitted yet. Users are prompted automatically after 30 minutes of app usage.
+                      </p>
+                    ) : (
+                      data.analytics.ratingAnalytics.recentRatings.map((item) => (
+                        <div key={item.id} className="py-2 flex items-start justify-between gap-2 text-xs">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-white">{item.userName}</span>
+                              <span className="text-amber-400 font-mono text-[11px]">
+                                {'★'.repeat(Math.max(1, Math.min(5, item.rating)))}
+                                {'☆'.repeat(5 - Math.max(1, Math.min(5, item.rating)))}
+                              </span>
+                              {item.sessionMinutes > 0 && (
+                                <span className="text-[10px] text-slate-500 font-mono">
+                                  ({item.sessionMinutes}m session)
+                                </span>
+                              )}
+                            </div>
+                            {item.comment && (
+                              <p className="text-slate-300 text-[11px] break-words">"{item.comment}"</p>
+                            )}
+                          </div>
+                          <time className="text-[10px] text-slate-500 font-mono shrink-0">
+                            {new Date(item.updatedAt || item.createdAt).toLocaleDateString()}
+                          </time>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* System Activity Log & Error Log (2-column balanced split) */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
@@ -927,6 +1580,102 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
           </section>
         </>
       ) : null}
+
+      {/* Comprehensive Report Generator Modal */}
+      {showReportModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => !isGeneratingReport && setShowReportModal(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-3xl bg-slate-900 border border-emerald-500/40 p-6 shadow-2xl space-y-5 text-left"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center shrink-0">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-white">Generate Comprehensive Report</h3>
+                  <p className="text-xs text-emerald-400">Export user activity, verification statuses, and financial summaries</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowReportModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-300 mb-1.5">Select Report Scope</label>
+                <select
+                  value={reportScope}
+                  onChange={(e) => setReportScope(e.target.value as 'all' | 'activity' | 'verification' | 'financial')}
+                  className="w-full p-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-medium focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="all">Complete Overview (All Categories &amp; Logs)</option>
+                  <option value="financial">Financial Summaries &amp; Revenue Only</option>
+                  <option value="verification">User Verification &amp; KYC Statuses Only</option>
+                  <option value="activity">Platform Activity &amp; Interactions Only</option>
+                </select>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
+                <div className="font-bold text-slate-200">Summary Preview:</div>
+                <div className="grid grid-cols-2 gap-2 text-slate-400">
+                  <div>Total Users: <strong className="text-white">{data?.analytics.totalUsersCount || 0}</strong></div>
+                  <div>Pending KYC: <strong className="text-amber-400">{data?.analytics.pendingKycCount || 0}</strong></div>
+                  <div>Total Earnings: <strong className="text-emerald-400">₱{(data?.analytics.totalEarningsPhp || 0).toLocaleString()}</strong></div>
+                  <div>Activity Logs: <strong className="text-cyan-400">{data?.analytics.activityLogs.length || 0}</strong></div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={isGeneratingReport}
+                onClick={() => setShowReportModal(false)}
+                className="px-4 py-2.5 rounded-xl border border-slate-700 text-xs font-bold text-slate-300 hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isGeneratingReport || !data}
+                onClick={() => void handleCopyCsvReport()}
+                className="px-4 py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-950/40 hover:bg-emerald-900/50 text-emerald-200 text-xs font-black inline-flex items-center gap-1.5 shadow disabled:opacity-50"
+              >
+                {copiedReportCsv ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedReportCsv ? 'Copied CSV' : 'Copy CSV'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isGeneratingReport || !data}
+                onClick={() => void handleDownloadCsvReport()}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center gap-1.5 shadow disabled:opacity-50"
+              >
+                {isGeneratingReport ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSpreadsheet className="w-4 h-4" />}
+                <span>Download CSV Report</span>
+              </button>
+              <button
+                type="button"
+                disabled={isGeneratingReport || !data}
+                onClick={handleDownloadPdfReport}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 shadow disabled:opacity-50"
+              >
+                {isGeneratingReport ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
+                <span>Download / Print PDF Report</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

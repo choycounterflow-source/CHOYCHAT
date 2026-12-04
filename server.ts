@@ -7,11 +7,13 @@ import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { createRequire } from 'module';
 import dotenv from 'dotenv';
+import nodemailer from 'nodemailer';
 import type WebPushType from 'web-push';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const require = createRequire(import.meta.url);
 const webpush = require('web-push') as typeof WebPushType;
+import { getLivePcsoResults } from './src/server/pcsoLottoService.ts';
 import {
   ChoyStore,
   ALLOWED_CHAT_ROOMS,
@@ -36,6 +38,16 @@ import {
   type StoredAnnouncement,
   type StoredChatGroup,
   type WalletTxItem,
+  type StoredChoyStoreItem,
+  type StoredChoyStoreOrder,
+  type ChoyStoreCategory,
+  type ChoyStoreFulfillmentKind,
+  type ChoyStoreImageKey,
+  REFERRAL_MILESTONES,
+  type StoredReferralAchievementState,
+  type StoredReferralRecord,
+  type StoredAchievementRecord,
+  type StoredCrownCoupon,
   type PaymentTerminalChannelId,
   type PaymentTerminalPurpose,
   type StoredPaymentTerminalTx,
@@ -45,6 +57,20 @@ import {
   type StoredUserInvestment,
   type StoredPrivateKycAsset,
   type StoredBlogPost,
+  type StoredUserDiary,
+  type StoredDiaryFileItem,
+  type StoredAppStarRating,
+  type StoredProfileNote,
+  type StoredAdminCsvDiaryEntry,
+  type StoredAgentProfile,
+  type StoredChatAngpao,
+  type StoredChatSplitBill,
+  type MessageReplyRef,
+  type StoredPinnedRoomMessage,
+  type StoredUserNotification,
+  type StoredAgentCommissionRecord,
+  type StoredAgentCashOutAlert,
+  type StoredUserDashboard,
 } from './src/server/choyStore.ts';
 import {
   getSupabaseStorageStatus,
@@ -57,15 +83,24 @@ import {
   type PrivateKycSubfolder,
 } from './src/server/supabaseStorage.ts';
 import {
+  deleteDiaryFileFromR2,
+  fetchDiaryFileFromR2,
   fetchR2MediaStream,
+  getR2DiaryBucket,
   getR2StorageStatus,
   getR2VaultBackupStatus,
   inferMediaContentTypeFromPath,
+  isR2DiaryConfigured,
+  isR2VaultAuthSuspended,
   isR2VaultConfigured,
+  loadEncryptedDiaryFromR2,
   loadEncryptedVaultFromR2,
+  resolveDiaryFileSpec,
   rewriteBrokenR2MediaUrl,
   runR2Diagnostic,
+  saveEncryptedDiaryToR2,
   saveEncryptedVaultToR2,
+  uploadDiaryFileToR2,
   uploadToR2Storage,
 } from './src/server/r2Storage.ts';
 
@@ -234,6 +269,204 @@ async function sendWebPushToTarget(
   }
 }
 
+async function sendWebPushToUser(
+  userId: string,
+  payload: Record<string, unknown>,
+  urgency: 'normal' | 'high' = 'normal'
+): Promise<{ deliveredCount: number; subscriptionCount: number }> {
+  try {
+    await ensureWebPushConfigured();
+    const subs = await store.listPushSubscriptionsForUserIds([userId], '');
+    if (subs.length === 0) {
+      return { deliveredCount: 0, subscriptionCount: 0 };
+    }
+
+    const body = JSON.stringify(payload);
+    const ttl = urgency === 'high' ? 300 : 86400;
+    let deliveredCount = 0;
+
+    await Promise.allSettled(
+      subs.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+            },
+            body,
+            { TTL: ttl, urgency }
+          );
+          deliveredCount += 1;
+        } catch (err: unknown) {
+          const statusCode =
+            typeof err === 'object' && err !== null && 'statusCode' in err
+              ? Number((err as { statusCode?: number }).statusCode)
+              : 0;
+          if (statusCode === 404 || statusCode === 410) {
+            await store.removePushSubscription(sub.endpoint).catch(() => {});
+          }
+        }
+      })
+    );
+
+    return { deliveredCount, subscriptionCount: subs.length };
+  } catch (err) {
+    console.warn('[WebPush] User push dispatch skipped:', err instanceof Error ? err.message : err);
+    return { deliveredCount: 0, subscriptionCount: 0 };
+  }
+}
+
+const LOAN_DAY_MS = 24 * 60 * 60 * 1000;
+const testLoanPushCooldownByUser = new Map<string, number>();
+
+function formatPhpForPush(val: number): string {
+  return `₱${Number(val || 0).toLocaleString('en-PH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function describeLoanDueCountdownServer(daysUntilDue: number): string {
+  if (daysUntilDue < -1) return `Overdue by ${Math.abs(daysUntilDue)} days`;
+  if (daysUntilDue === -1) return 'Overdue by 1 day';
+  if (daysUntilDue === 0) return 'Due today';
+  if (daysUntilDue === 1) return 'Due tomorrow';
+  return `Due in ${daysUntilDue} days`;
+}
+
+let loanDuePushSweepRunning = false;
+
+async function runAutomatedLoanDuePushSweep(targetUserId?: string): Promise<{
+  checkedLoans: number;
+  sentCount: number;
+}> {
+  if (!targetUserId && loanDuePushSweepRunning) {
+    return { checkedLoans: 0, sentCount: 0 };
+  }
+  if (!targetUserId) {
+    loanDuePushSweepRunning = true;
+  }
+
+  try {
+    const [allApps, allPayments] = await Promise.all([
+      store.listLoanApplications(),
+      store.listLoanPayments(),
+    ]);
+
+    const activeApps = allApps.filter(
+      (loan) =>
+        (loan.status === 'approved' || loan.status === 'disbursed') &&
+        (!targetUserId || loan.userId === targetUserId)
+    );
+    if (activeApps.length === 0) {
+      return { checkedLoans: 0, sentCount: 0 };
+    }
+
+    const verifiedPaidByLoan = new Map<string, { total: number; interest: number }>();
+    for (const payment of allPayments) {
+      if (payment.status !== 'verified') continue;
+      const prev = verifiedPaidByLoan.get(payment.loanId) || { total: 0, interest: 0 };
+      prev.total += Number(payment.amountPhp || 0);
+      prev.interest += Number(payment.interestPaidPhp || 0);
+      verifiedPaidByLoan.set(payment.loanId, prev);
+    }
+
+    const loansByUser = new Map<string, typeof activeApps>();
+    for (const loan of activeApps) {
+      const list = loansByUser.get(loan.userId) || [];
+      list.push(loan);
+      loansByUser.set(loan.userId, list);
+    }
+
+    const nowMs = Date.now();
+    let checkedLoans = 0;
+    let sentCount = 0;
+
+    for (const [userId, userLoans] of loansByUser.entries()) {
+      const dash = await store.getUserDashboard(userId);
+      const prefs = dash.loanReminderPrefs;
+      if (!prefs || !prefs.enabled || !prefs.pushEnabled) continue;
+
+      const leadDays = Math.min(14, Math.max(1, Number(prefs.leadDays) || 3));
+      const repeatMs = Math.max(1, Number(prefs.repeatIntervalHours) || 24) * 60 * 60 * 1000;
+      const nextSentMap: Record<string, number> = { ...(prefs.lastPushSentByLoan || {}) };
+      let updatedUserPrefs = false;
+
+      for (const loan of userLoans) {
+        checkedLoans += 1;
+        const paid = verifiedPaidByLoan.get(loan.id) || { total: 0, interest: 0 };
+        const remainingBalance = Math.max(0, Number((loan.totalPayablePhp - paid.total).toFixed(2)));
+        const remainingInterest = Math.max(0, Number((loan.totalInterestPhp - paid.interest).toFixed(2)));
+        if (remainingBalance <= 0) continue;
+
+        const createdMs = new Date(loan.createdAt).getTime();
+        const baseMs = Number.isFinite(createdMs) ? createdMs : nowMs;
+        const termDays = Math.max(1, Number(loan.termDays) || 30);
+        const dueMs = baseMs + termDays * LOAN_DAY_MS;
+        const daysUntilDue = Math.ceil((dueMs - nowMs) / LOAN_DAY_MS);
+
+        if (daysUntilDue > leadDays) continue;
+
+        const lastSentMs = Number(nextSentMap[loan.id] || 0);
+        if (nowMs - lastSentMs < repeatMs) continue;
+
+        const loanCode = loan.id.slice(-6).toUpperCase();
+        const dueLabel = new Date(dueMs).toLocaleDateString('en-PH', {
+          month: 'short',
+          day: 'numeric',
+          year: 'numeric',
+        });
+        const countdown = describeLoanDueCountdownServer(daysUntilDue);
+        const isOverdue = daysUntilDue < 0;
+
+        const title = isOverdue
+          ? `Choy Loan Overdue · #${loanCode}`
+          : `Loan Due Reminder · #${loanCode} (${countdown})`;
+        const body = `Remaining balance: ${formatPhpForPush(remainingBalance)} (incl. ${formatPhpForPush(
+          remainingInterest
+        )} interest). Due ${dueLabel}. Open Choy Loan to record your repayment.`;
+
+        const result = await sendWebPushToUser(
+          userId,
+          {
+            kind: 'loan_due',
+            title,
+            body,
+            loanId: loan.id,
+            tag: `choy-loan-due-${loan.id}`,
+            url: `/?openLoan=history&loanId=${encodeURIComponent(loan.id)}`,
+          },
+          isOverdue || daysUntilDue <= 1 ? 'high' : 'normal'
+        );
+
+        if (result.deliveredCount > 0) {
+          nextSentMap[loan.id] = nowMs;
+          updatedUserPrefs = true;
+          sentCount += 1;
+        }
+      }
+
+      if (updatedUserPrefs) {
+        dash.loanReminderPrefs = {
+          ...prefs,
+          lastPushSentByLoan: nextSentMap,
+          updatedAt: new Date(nowMs).toISOString(),
+        };
+        await store.saveUserDashboard(dash);
+      }
+    }
+
+    return { checkedLoans, sentCount };
+  } catch (err) {
+    console.warn('[LoanPushScheduler] Sweep failed:', err instanceof Error ? err.message : err);
+    return { checkedLoans: 0, sentCount: 0 };
+  } finally {
+    if (!targetUserId) {
+      loanDuePushSweepRunning = false;
+    }
+  }
+}
+
 interface QueuedRtcSignal {
   seq: number;
   signalId: string;
@@ -325,13 +558,13 @@ let r2VaultBackupInFlight = false;
 let r2VaultLastAutoSavedAt: string | null = null;
 
 function scheduleR2VaultAutoBackup(reason: string) {
-  if (!isR2VaultConfigured()) return;
+  if (!isR2VaultConfigured() || isR2VaultAuthSuspended()) return;
   if (r2VaultBackupTimer) {
     clearTimeout(r2VaultBackupTimer);
   }
   r2VaultBackupTimer = setTimeout(async () => {
     r2VaultBackupTimer = null;
-    if (r2VaultBackupInFlight) return;
+    if (r2VaultBackupInFlight || isR2VaultAuthSuspended()) return;
     r2VaultBackupInFlight = true;
     try {
       const snapshot = await store.exportCloudBackup();
@@ -341,14 +574,18 @@ function scheduleR2VaultAutoBackup(reason: string) {
         `[R2Vault] Auto-backed up ${snapshot.users.length} account(s) to encrypted R2 vault (${reason}, ${saved.sizeBytes} bytes).`
       );
     } catch (err: unknown) {
-      console.warn('[R2Vault] Auto-backup skipped/failed:', err instanceof Error ? err.message : err);
+      if (!isR2VaultAuthSuspended()) {
+        console.warn('[R2Vault] Auto-backup skipped/failed:', err instanceof Error ? err.message : err);
+      }
     } finally {
       r2VaultBackupInFlight = false;
     }
   }, 2500);
 }
 
-const R2_VAULT_AUTO_TOPICS = new Set(['users', 'settings', 'ledger', 'knowledge', 'announcements', 'newsfeed_config', 'groups']);
+const typingByRoom = new Map<string, Map<string, { userId: string; userName: string; expiresAt: number }>>();
+
+const R2_VAULT_AUTO_TOPICS = new Set(['users', 'settings', 'ledger', 'knowledge', 'announcements', 'newsfeed_config', 'groups', 'marketplace']);
 
 function broadcastSync(topic: string) {
   const payload = `event: sync\ndata: ${JSON.stringify({ topic, ts: Date.now() })}\n\n`;
@@ -1155,10 +1392,13 @@ app.post(
       if (preferR2) {
         try {
           const result = await uploadToR2Storage(req.body, contentType, folder);
+          const safeR2Url = rewriteBrokenR2MediaUrl(result.url) || result.url;
           return res.status(201).json({
             uploaded: true,
             configured: true,
             ...result,
+            url: safeR2Url,
+            proxyUrl: `/api/media/r2/${result.path}`,
           });
         } catch (r2Err: unknown) {
           const msg = r2Err instanceof Error ? r2Err.message : '';
@@ -1229,6 +1469,7 @@ app.get('/api/auth/session', async (req, res) => {
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: user.newsfeed,
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
     });
   } catch {
@@ -1285,6 +1526,7 @@ app.post('/api/auth/setup-admin', async (req, res) => {
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: user.newsfeed,
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
     });
   } catch (err: unknown) {
@@ -1492,6 +1734,352 @@ app.get('/api/admin/private-kyc/file/:assetId', requireAuth, requireAdmin, async
   }
 });
 
+const DEVICE_COOKIE_NAME = 'choy_device_id';
+
+function readCookieByName(req: Request, name: string): string {
+  const raw = req.headers.cookie;
+  if (!raw) return '';
+  const parts = raw.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return '';
+}
+
+function extractNormalizedClientIp(req: Request): string {
+  const cfIp = typeof req.headers['cf-connecting-ip'] === 'string' ? req.headers['cf-connecting-ip'].trim() : '';
+  const xff = typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'].split(',')[0].trim() : '';
+  const remote = req.socket?.remoteAddress || req.ip || '';
+  const raw = cfIp || xff || remote || 'unknown';
+  return raw.replace(/^::ffff:/i, '').trim().toLowerCase().slice(0, 64) || 'unknown';
+}
+
+function resolveClientDeviceId(req: Request): string {
+  const fromCookie = readCookieByName(req, DEVICE_COOKIE_NAME).trim();
+  if (/^[a-zA-Z0-9_-]{12,64}$/.test(fromCookie)) {
+    return fromCookie;
+  }
+  const fromHeader = typeof req.headers['x-choy-device-id'] === 'string' ? req.headers['x-choy-device-id'].trim() : '';
+  if (/^[a-zA-Z0-9_-]{12,64}$/.test(fromHeader)) {
+    return fromHeader;
+  }
+  const fromBody = typeof req.body?.deviceId === 'string' ? req.body.deviceId.trim() : '';
+  if (/^[a-zA-Z0-9_-]{12,64}$/.test(fromBody)) {
+    return fromBody;
+  }
+  return `dev_${crypto.randomBytes(16).toString('hex')}`;
+}
+
+function appendDeviceIdCookie(req: Request, res: Response, deviceId: string) {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https' || process.env.NODE_ENV === 'production';
+  const attrs = [
+    `${DEVICE_COOKIE_NAME}=${encodeURIComponent(deviceId)}`,
+    'Path=/',
+    'HttpOnly',
+    isHttps ? 'SameSite=None' : 'SameSite=Lax',
+    `Max-Age=${60 * 60 * 24 * 365}`,
+  ];
+  if (isHttps) {
+    attrs.push('Secure');
+    attrs.push('Partitioned');
+  }
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+function generateUniqueReferralCode(existingCodes: Set<string>): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let attempt = 0; attempt < 25; attempt++) {
+    const bytes = crypto.randomBytes(6);
+    let suffix = '';
+    for (let i = 0; i < 6; i++) {
+      suffix += chars[bytes[i] % chars.length];
+    }
+    const candidate = `CHOY-${suffix}`;
+    if (!existingCodes.has(candidate)) {
+      return candidate;
+    }
+  }
+  return `CHOY-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+function ensureUserReferralCodeInState(state: StoredReferralAchievementState, userId: string): { code: string; changed: boolean } {
+  const existing = state.userCodes[userId];
+  if (existing && /^[A-Z0-9-]{6,24}$/.test(existing)) {
+    return { code: existing, changed: false };
+  }
+  const used = new Set(Object.values(state.userCodes));
+  const code = generateUniqueReferralCode(used);
+  state.userCodes[userId] = code;
+  return { code, changed: true };
+}
+
+function generateCrownCouponCode(crownPlan: 'starter' | 'vip_supporter'): string {
+  const prefix = crownPlan === 'vip_supporter' ? 'CROWN-ENT-' : 'CROWN-STR-';
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(6);
+  let suffix = '';
+  for (let i = 0; i < 6; i++) {
+    suffix += chars[bytes[i] % chars.length];
+  }
+  return `${prefix}${suffix}`;
+}
+
+function syncInviterAchievementMilestones(
+  state: StoredReferralAchievementState,
+  inviterUserId: string,
+  triggerReferral?: StoredReferralRecord
+): number {
+  const qualifiedCount = state.referrals.filter(
+    (r) => r.inviterUserId === inviterUserId && r.status === 'qualified'
+  ).length;
+  const now = new Date().toISOString();
+  let newlyAwarded = 0;
+
+  for (const milestone of REFERRAL_MILESTONES) {
+    if (qualifiedCount < milestone.requiredInvites) continue;
+    const alreadyExists = state.achievements.some(
+      (a) => a.userId === inviterUserId && a.tier === milestone.tier
+    );
+    if (alreadyExists) continue;
+
+    const record: StoredAchievementRecord = {
+      id: `ach_${Date.now().toString(36)}_${milestone.tier}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: inviterUserId,
+      tier: milestone.tier,
+      title: milestone.title,
+      description: milestone.description,
+      rewardKind: milestone.rewardKind,
+      coinsAmount: milestone.coinsAmount,
+      crownPlan: milestone.crownPlan,
+      crownLabel: milestone.crownLabel,
+      crownDurationDays: milestone.crownDurationDays,
+      rewardLabel: milestone.rewardLabel,
+      sourceReferralId: triggerReferral?.id,
+      sourceInviteeName: triggerReferral?.inviteeName,
+      status: 'unclaimed',
+      earnedAt: now,
+    };
+    state.achievements.unshift(record);
+    newlyAwarded += 1;
+  }
+  return newlyAwarded;
+}
+
+async function processRegistrationReferralAndRegistry(params: {
+  user: StoredUser;
+  rawReferralCode: string;
+  clientIp: string;
+  deviceId: string;
+}): Promise<{ outcome: 'none' | 'qualified' | 'blocked_duplicate' | 'invalid_code'; message?: string }> {
+  const state = await store.getReferralAchievementState();
+  const now = new Date().toISOString();
+  const cleanIp = params.clientIp || 'unknown';
+  const cleanDevice = params.deviceId || 'unknown';
+
+  // Ensure the newly registered user immediately has their own referral code
+  ensureUserReferralCodeInState(state, params.user.id);
+
+  // Check BEFORE mutating registry whether this IP or device has EVER registered an account previously
+  const priorIpEntry = cleanIp !== 'unknown' ? state.registeredIps[cleanIp] : undefined;
+  const priorDeviceEntry = cleanDevice !== 'unknown' ? state.registeredDevices[cleanDevice] : undefined;
+  const ipAlreadyUsedByAnother = Boolean(
+    priorIpEntry && priorIpEntry.accountUserIds.some((uid) => uid !== params.user.id)
+  );
+  const deviceAlreadyUsedByAnother = Boolean(
+    priorDeviceEntry && priorDeviceEntry.accountUserIds.some((uid) => uid !== params.user.id)
+  );
+
+  // Always record this account's IP and Device in the registry (even if no referral code was entered)
+  if (cleanIp !== 'unknown') {
+    if (!state.registeredIps[cleanIp]) {
+      state.registeredIps[cleanIp] = {
+        firstUserId: params.user.id,
+        firstUserName: params.user.name,
+        registeredAt: now,
+        accountUserIds: [params.user.id],
+      };
+    } else if (!state.registeredIps[cleanIp].accountUserIds.includes(params.user.id)) {
+      state.registeredIps[cleanIp].accountUserIds.push(params.user.id);
+    }
+    state.userLastKnownIp[params.user.id] = cleanIp;
+  }
+  if (cleanDevice !== 'unknown') {
+    if (!state.registeredDevices[cleanDevice]) {
+      state.registeredDevices[cleanDevice] = {
+        firstUserId: params.user.id,
+        firstUserName: params.user.name,
+        registeredAt: now,
+        accountUserIds: [params.user.id],
+      };
+    } else if (!state.registeredDevices[cleanDevice].accountUserIds.includes(params.user.id)) {
+      state.registeredDevices[cleanDevice].accountUserIds.push(params.user.id);
+    }
+    state.userLastKnownDevice[params.user.id] = cleanDevice;
+  }
+
+  const normalizedCode = params.rawReferralCode
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .trim();
+
+  if (!normalizedCode) {
+    await store.saveReferralAchievementState(state);
+    return { outcome: 'none' };
+  }
+
+  // Locate inviter by referral code
+  const inviterEntry = Object.entries(state.userCodes).find(([, code]) => code === normalizedCode);
+  if (!inviterEntry) {
+    await store.saveReferralAchievementState(state);
+    return { outcome: 'invalid_code', message: 'Referral code was not found.' };
+  }
+
+  const inviterUserId = inviterEntry[0];
+  if (inviterUserId === params.user.id) {
+    await store.saveReferralAchievementState(state);
+    return { outcome: 'blocked_duplicate', message: 'Self-referral is not allowed.' };
+  }
+
+  const inviterUser = await store.getUserById(inviterUserId);
+  const inviterName = inviterUser?.name || 'Member';
+
+  // Enforce strict 1-device / 1-IP anti-abuse rule (also check against inviter's own IP / Device)
+  const matchesInviterIp = cleanIp !== 'unknown' && state.userLastKnownIp[inviterUserId] === cleanIp;
+  const matchesInviterDevice = cleanDevice !== 'unknown' && state.userLastKnownDevice[inviterUserId] === cleanDevice;
+
+  const duplicateReasonParts: string[] = [];
+  if (ipAlreadyUsedByAnother || matchesInviterIp) duplicateReasonParts.push('IP address already registered');
+  if (deviceAlreadyUsedByAnother || matchesInviterDevice) duplicateReasonParts.push('device already registered');
+
+  if (duplicateReasonParts.length > 0) {
+    const blockedRecord: StoredReferralRecord = {
+      id: `ref_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      inviterUserId,
+      inviterName,
+      inviteeUserId: params.user.id,
+      inviteeName: params.user.name,
+      referralCodeUsed: normalizedCode,
+      inviteeIp: cleanIp,
+      inviteeDeviceId: cleanDevice,
+      status: 'blocked_duplicate',
+      blockReason: `Not eligible: same ${duplicateReasonParts.join(' and ')} on another account.`,
+      registeredAt: now,
+    };
+    state.referrals.unshift(blockedRecord);
+    await store.saveReferralAchievementState(state);
+    broadcastSync('achievements');
+    return {
+      outcome: 'blocked_duplicate',
+      message: blockedRecord.blockReason,
+    };
+  }
+
+  // Qualified! Account created and logged in immediately with unique IP + unique Device
+  const qualifiedRecord: StoredReferralRecord = {
+    id: `ref_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+    inviterUserId,
+    inviterName,
+    inviteeUserId: params.user.id,
+    inviteeName: params.user.name,
+    referralCodeUsed: normalizedCode,
+    inviteeIp: cleanIp,
+    inviteeDeviceId: cleanDevice,
+    status: 'qualified',
+    registeredAt: now,
+    qualifiedAt: now,
+  };
+  state.referrals.unshift(qualifiedRecord);
+  syncInviterAchievementMilestones(state, inviterUserId, qualifiedRecord);
+  await store.saveReferralAchievementState(state);
+  broadcastSync('achievements');
+  return {
+    outcome: 'qualified',
+    message: `Invite verified! ${inviterName} received credit toward their Achievement rewards.`,
+  };
+}
+
+async function recordLoginDeviceIpAndVerifyReferral(user: StoredUser, clientIp: string, deviceId: string) {
+  const state = await store.getReferralAchievementState();
+  const now = new Date().toISOString();
+  const cleanIp = clientIp || 'unknown';
+  const cleanDevice = deviceId || 'unknown';
+  let changed = ensureUserReferralCodeInState(state, user.id).changed;
+
+  if (cleanIp !== 'unknown') {
+    if (state.userLastKnownIp[user.id] !== cleanIp) {
+      state.userLastKnownIp[user.id] = cleanIp;
+      changed = true;
+    }
+    if (!state.registeredIps[cleanIp]) {
+      state.registeredIps[cleanIp] = {
+        firstUserId: user.id,
+        firstUserName: user.name,
+        registeredAt: now,
+        accountUserIds: [user.id],
+      };
+      changed = true;
+    } else if (!state.registeredIps[cleanIp].accountUserIds.includes(user.id)) {
+      state.registeredIps[cleanIp].accountUserIds.push(user.id);
+      changed = true;
+    }
+  }
+
+  if (cleanDevice !== 'unknown') {
+    if (state.userLastKnownDevice[user.id] !== cleanDevice) {
+      state.userLastKnownDevice[user.id] = cleanDevice;
+      changed = true;
+    }
+    if (!state.registeredDevices[cleanDevice]) {
+      state.registeredDevices[cleanDevice] = {
+        firstUserId: user.id,
+        firstUserName: user.name,
+        registeredAt: now,
+        accountUserIds: [user.id],
+      };
+      changed = true;
+    } else if (!state.registeredDevices[cleanDevice].accountUserIds.includes(user.id)) {
+      state.registeredDevices[cleanDevice].accountUserIds.push(user.id);
+      changed = true;
+    }
+  }
+
+  // If any referral for this invitee is still waiting for first login, finalize it now
+  const pendingIdx = state.referrals.findIndex(
+    (r) => r.inviteeUserId === user.id && r.status === 'pending_login'
+  );
+  if (pendingIdx >= 0) {
+    const rec = state.referrals[pendingIdx];
+    const matchesInviterIp = cleanIp !== 'unknown' && state.userLastKnownIp[rec.inviterUserId] === cleanIp;
+    const matchesInviterDevice = cleanDevice !== 'unknown' && state.userLastKnownDevice[rec.inviterUserId] === cleanDevice;
+    if (matchesInviterIp || matchesInviterDevice) {
+      state.referrals[pendingIdx] = {
+        ...rec,
+        status: 'blocked_duplicate',
+        blockReason: 'Not eligible: same device or IP address as inviter.',
+      };
+    } else {
+      const qualified = { ...rec, status: 'qualified' as const, qualifiedAt: now };
+      state.referrals[pendingIdx] = qualified;
+      syncInviterAchievementMilestones(state, rec.inviterUserId, qualified);
+    }
+    changed = true;
+    broadcastSync('achievements');
+  }
+
+  if (changed) {
+    await store.saveReferralAchievementState(state);
+  }
+}
+
 app.post('/api/auth/register', async (req, res) => {
   try {
     await store.ready();
@@ -1499,6 +2087,7 @@ app.post('/api/auth/register', async (req, res) => {
     const realName = typeof req.body?.realName === 'string' ? req.body.realName.trim().slice(0, 120) : '';
     const phone = typeof req.body?.phone === 'string' ? normalizePhone(req.body.phone) : '';
     const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    const referralCodeInput = typeof req.body?.referralCode === 'string' ? req.body.referralCode.trim().slice(0, 32) : '';
     const privateValidIdAssetId =
       typeof req.body?.privateValidIdAssetId === 'string' ? req.body.privateValidIdAssetId.trim() : '';
     const privateRealAvatarAssetId =
@@ -1561,17 +2150,34 @@ app.post('/api/auth/register', async (req, res) => {
       await store.saveUserDashboard(dash);
     }
 
+    const clientIp = extractNormalizedClientIp(req);
+    const deviceId = resolveClientDeviceId(req);
+    const referralResult = await processRegistrationReferralAndRegistry({
+      user,
+      rawReferralCode: referralCodeInput,
+      clientIp,
+      deviceId,
+    });
+
     await store.appendActivityLog({
       category: 'auth',
       actor: user.name,
-      message: `${user.name} registered a new customer account${privateValidIdAssetId ? ' with private KYC upload' : ''}.`,
+      message: `${user.name} registered a new customer account${privateValidIdAssetId ? ' with private KYC upload' : ''}${
+        referralResult.outcome === 'qualified'
+          ? ' (verified referral)'
+          : referralResult.outcome === 'blocked_duplicate'
+          ? ' (referral blocked: duplicate device/IP)'
+          : ''
+      }.`,
     });
 
     const token = signSessionToken(user.id, user.role);
     setSessionCookie(req, res, token);
+    appendDeviceIdCookie(req, res, deviceId);
     broadcastSync('users');
     return res.status(201).json({
       token,
+      referralResult,
       user: {
         id: user.id,
         name: user.name,
@@ -1581,6 +2187,7 @@ app.post('/api/auth/register', async (req, res) => {
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: user.newsfeed,
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
     });
   } catch (err: unknown) {
@@ -1602,13 +2209,18 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Phone and PIN are required' });
     }
 
+    const clientIp = extractNormalizedClientIp(req);
+    const deviceId = resolveClientDeviceId(req);
+
     // Check configured process.env ADMIN_PIN override first
     const envAdminPin = stripOuterQuotes(process.env.ADMIN_PIN || '');
     const envAdminPhone = normalizePhone(stripOuterQuotes(process.env.ADMIN_PHONE || '09361223978'));
     if (envAdminPin && timingSafeStringEqual(phone, envAdminPhone) && timingSafeStringEqual(pin, envAdminPin)) {
       const adminUser = await store.ensureEnvAdminUser(envAdminPhone);
+      await recordLoginDeviceIpAndVerifyReferral(adminUser, clientIp, deviceId);
       const token = signSessionToken(adminUser.id, 'admin');
       setSessionCookie(req, res, token);
+      appendDeviceIdCookie(req, res, deviceId);
       return res.json({
         token,
         user: {
@@ -1620,6 +2232,7 @@ app.post('/api/auth/login', async (req, res) => {
           blockedUsers: adminUser.blockedUsers,
           avatar: adminUser.avatar,
           newsfeed: adminUser.newsfeed,
+          readReceiptsEnabled: adminUser.readReceiptsEnabled !== false,
         },
       });
     }
@@ -1632,8 +2245,10 @@ app.post('/api/auth/login', async (req, res) => {
       await store.updateUserStatus(user.id, 'approved');
       user.status = 'approved';
     }
+    await recordLoginDeviceIpAndVerifyReferral(user, clientIp, deviceId);
     const token = signSessionToken(user.id, user.role);
     setSessionCookie(req, res, token);
+    appendDeviceIdCookie(req, res, deviceId);
     return res.json({
       token,
       user: {
@@ -1645,6 +2260,7 @@ app.post('/api/auth/login', async (req, res) => {
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: user.newsfeed,
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
     });
   } catch (err: unknown) {
@@ -2525,7 +3141,7 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
     const user = req.choyUser!;
     touchUserPresence(user.name);
     const isAdmin = user.role === 'admin';
-    const [posts, allMessages, allUsers, knowledge, leaderboard, emojiLinks, newsfeedConfig, allAnnouncements, rawChatGroups, userDashboard, userDashboardMeta, choyProgramsConfig, musicTracks, longVideos] = await Promise.all([
+    const [posts, allMessages, allUsers, knowledge, leaderboard, emojiLinks, newsfeedConfig, allAnnouncements, rawChatGroups, userDashboard, userDashboardMeta, choyProgramsConfig, musicTracks, longVideos, rawProfileNotes, allAngpaos, allSplitBills] = await Promise.all([
       store.listPosts(),
       store.listMessages(),
       store.listUsers(isAdmin),
@@ -2540,6 +3156,9 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
       store.getChoyProgramsConfig(),
       store.listMusicTracks(),
       store.listLongVideos(),
+      store.listActiveProfileNotes(),
+      store.listChatAngpaos(),
+      store.listChatSplitBills(),
     ]);
     const activeEmojiLink = emojiLinks.find((l) => l.pinnedToAppIcon) || emojiLinks[0] || null;
 
@@ -2603,6 +3222,18 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
       [ledger, settings] = await Promise.all([store.listLedger(), store.getSettings()]);
     }
 
+    const canAccessRoomExtra = (roomId: string) => {
+      if (isAdmin) return true;
+      if (memberGroupIdSet.has(roomId)) return true;
+      const roomLower = roomId.trim().toLowerCase();
+      if (roomLower === 'vip group' || roomLower === 'choy admin') return true;
+      if (roomLower === myNameLower) return true;
+      if (visibleUserNamesLower.has(roomLower)) return true;
+      return false;
+    };
+    const chatAngpaos = allAngpaos.filter((a) => canAccessRoomExtra(a.roomId) || a.creatorId === user.id);
+    const chatSplitBills = allSplitBills.filter((s) => canAccessRoomExtra(s.roomId) || s.creatorId === user.id);
+
     return res.json({
       storageMode: store.storageMode,
       user: {
@@ -2614,14 +3245,19 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
         blockedUsers: user.blockedUsers,
         avatar: user.avatar,
         newsfeed: normalizeUserNewsfeed(user.newsfeed),
+        readReceiptsEnabled: user.readReceiptsEnabled !== false,
       },
       posts: filteredPosts.map((p) =>
         p.mediaUrl ? { ...p, mediaUrl: rewriteBrokenR2MediaUrl(p.mediaUrl) } : p
       ),
-      messages: messages.map((m) =>
-        m.mediaUrl ? { ...m, mediaUrl: rewriteBrokenR2MediaUrl(m.mediaUrl) } : m
-      ),
+      messages: messages.map((m) => ({
+        ...m,
+        seenBy: Array.isArray(m.seenBy) ? m.seenBy : [],
+        ...(m.mediaUrl ? { mediaUrl: rewriteBrokenR2MediaUrl(m.mediaUrl) } : {}),
+      })),
       chatGroups,
+      chatAngpaos,
+      chatSplitBills,
       activeGroupCalls,
       users: visibleUsers,
       knowledge,
@@ -2632,13 +3268,13 @@ app.get('/api/choy/state', requireAuth, async (req: AuthedRequest, res: Response
       choyProgramsConfig,
       announcements: visibleAnnouncements,
       onlineUsers: getOnlineUserNames(),
-      userDashboard: (() => {
-        const { withdrawalPinHash: _hidden, ...safeDash } = userDashboard;
-        return safeDash;
-      })(),
+      userDashboard: sanitizeUserDashboardForClient(userDashboard),
       userDashboardMeta,
       musicTracks,
       longVideos,
+      profileNotes: Object.fromEntries(
+        Object.entries(rawProfileNotes).filter(([uid]) => isAdmin || visibleUserIds.has(uid) || uid === user.id)
+      ),
       ...(isAdmin ? { ledger, settings } : {}),
     });
   } catch (err: unknown) {
@@ -2658,8 +3294,8 @@ app.post('/api/choy/posts', requireAuth, async (req: AuthedRequest, res: Respons
     const mediaType: 'text' | 'image' | 'video' =
       rawType === 'image' || rawType === 'video' ? rawType : 'text';
     const rawCat = req.body?.category;
-    const category: 'feed' | 'myday' | 'video' =
-      rawCat === 'myday' || rawCat === 'video' ? rawCat : 'feed';
+    const category: 'feed' | 'myday' | 'video' | 'reel' =
+      rawCat === 'myday' || rawCat === 'video' || rawCat === 'reel' ? rawCat : 'feed';
     const userNf = normalizeUserNewsfeed(user.newsfeed);
     let postNewsfeed: NewsfeedChannel = userNf;
     if (user.role === 'admin') {
@@ -2671,6 +3307,8 @@ app.post('/api/choy/posts', requireAuth, async (req: AuthedRequest, res: Respons
       postNewsfeed = userNf;
     }
 
+    const musicUrl = typeof req.body?.musicUrl === 'string' ? req.body.musicUrl.trim() : undefined;
+    const musicTitle = typeof req.body?.musicTitle === 'string' ? req.body.musicTitle.trim() : undefined;
     const safeHandle = user.name.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 18) || 'member';
     const post = await store.createPost({
       authorId: user.id,
@@ -2680,6 +3318,8 @@ app.post('/api/choy/posts', requireAuth, async (req: AuthedRequest, res: Respons
       content,
       mediaUrl: safeUrl,
       mediaType: safeUrl ? mediaType : 'text',
+      musicUrl: musicUrl || undefined,
+      musicTitle: musicTitle || undefined,
       category,
       newsfeed: postNewsfeed,
     });
@@ -2776,6 +3416,95 @@ app.post('/api/choy/posts/:id/share', requireAuth, async (req: AuthedRequest, re
     return res.json(updated);
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to record share' });
+  }
+});
+
+const STORY_REACTION_EMOJIS = new Set(['❤️', '🔥', '😂', '👏', '🤩', '😍', '🙌']);
+
+app.post('/api/choy/posts/:id/story-react', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const postId = String(req.params.id || '').trim();
+    const rawEmoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim() : '❤️';
+    const emoji = STORY_REACTION_EMOJIS.has(rawEmoji) ? rawEmoji : '❤️';
+
+    const posts = await store.listPosts();
+    const targetPost = posts.find((p) => p.id === postId);
+    if (!targetPost) {
+      return res.status(404).json({ error: 'Story post not found.' });
+    }
+    if (user.role !== 'admin' && !canViewerSeePost(user, targetPost)) {
+      return res.status(403).json({ error: 'You cannot react to this story.' });
+    }
+
+    const now = new Date().toISOString();
+    const updatedPost = await store.savePostStoryReaction(postId, {
+      userId: user.id,
+      userName: user.name,
+      emoji,
+      createdAt: now,
+    });
+    if (!updatedPost) {
+      return res.status(404).json({ error: 'Story post not found.' });
+    }
+
+    const rewardResult = await runWithLock(`user:${user.id}`, async () => {
+      const dash = await store.getUserDashboard(user.id);
+      const todayUtc = now.slice(0, 10);
+      const countToday = dash.storyReactionDate === todayUtc ? Number(dash.storyReactionCount || 0) : 0;
+      const rewardedIds = Array.isArray(dash.storyRewardedPostIds) ? dash.storyRewardedPostIds : [];
+      const alreadyRewarded = rewardedIds.includes(postId);
+      const isOwnPost = targetPost.authorId === user.id;
+
+      let coinsAwarded = 0;
+      const vipDoubled = isVipCrownActive(dash);
+      if (!isOwnPost && !alreadyRewarded && countToday < 5) {
+        coinsAwarded = vipDoubled ? 4 : 2;
+        dash.choyWalletBalance = Math.round((Number(dash.choyWalletBalance || 0) + coinsAwarded) * 100) / 100;
+        dash.storyReactionDate = todayUtc;
+        dash.storyReactionCount = countToday + 1;
+        dash.storyRewardedPostIds = [...rewardedIds, postId].slice(-200);
+        dash.transactions = [
+          {
+            id: `tx_sr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: 'choy_wallet' as const,
+            kind: 'reward' as const,
+            amount: coinsAwarded,
+            note: `Story Reaction (${emoji}) on ${targetPost.authorName}'s MyDay${vipDoubled ? ' · 2× VIP Crown Bonus' : ''}`,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        await store.saveUserDashboard(dash);
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_in',
+          amount: coinsAwarded,
+          userId: user.id,
+          userName: user.name,
+          source: 'story_reaction_reward',
+          note: `Story Reaction Reward (+${coinsAwarded} CHOY${vipDoubled ? ' VIP 2x' : ''})`,
+        });
+      }
+      return {
+        coinsAwarded,
+        vipDoubled,
+        remainingRewardsToday: Math.max(0, 5 - (dash.storyReactionDate === todayUtc ? Number(dash.storyReactionCount || 0) : 0)),
+        userDashboard: sanitizeUserDashboardForClient(dash),
+      };
+    });
+
+    broadcastSync('posts');
+    if (rewardResult.coinsAwarded > 0) {
+      broadcastSync('users');
+    }
+    return res.json({
+      ok: true,
+      post: updatedPost,
+      ...rewardResult,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to react to story.' });
   }
 });
 
@@ -3050,6 +3779,24 @@ app.post('/api/choy/messages', requireAuth, async (req: AuthedRequest, res: Resp
     const mediaType: 'text' | 'image' | 'video' | 'audio' | 'file' =
       rawType === 'image' || rawType === 'video' || rawType === 'audio' || rawType === 'file' ? rawType : 'text';
     const transcript = typeof req.body?.transcript === 'string' ? req.body.transcript.trim().slice(0, 2000) : undefined;
+    let replyTo: MessageReplyRef | undefined;
+    if (req.body?.replyTo && typeof req.body.replyTo === 'object') {
+      const rId = typeof req.body.replyTo.id === 'string' ? req.body.replyTo.id.trim().slice(0, 80) : '';
+      const rSender = typeof req.body.replyTo.senderName === 'string' ? req.body.replyTo.senderName.trim().slice(0, 80) : '';
+      const rText = typeof req.body.replyTo.text === 'string' ? req.body.replyTo.text.trim().slice(0, 240) : '';
+      const rMediaType = req.body.replyTo.mediaType;
+      if (rId && rSender) {
+        replyTo = {
+          id: rId,
+          senderName: rSender,
+          text: rText || 'Media message',
+          mediaType:
+            rMediaType === 'image' || rMediaType === 'video' || rMediaType === 'audio' || rMediaType === 'file'
+              ? rMediaType
+              : 'text',
+        };
+      }
+    }
 
     const msg = await store.createMessage({
       senderId: user.id,
@@ -3059,7 +3806,12 @@ app.post('/api/choy/messages', requireAuth, async (req: AuthedRequest, res: Resp
       mediaUrl: safeUrl,
       mediaType: safeUrl ? mediaType : 'text',
       transcript,
+      replyTo,
     });
+    const roomTypingMap = typingByRoom.get(resolvedRoomId.trim().toLowerCase());
+    if (roomTypingMap) {
+      roomTypingMap.delete(user.id);
+    }
     broadcastSync('messages');
 
     // Dispatch background Web Push Notification (delivers on home screen even when app is closed)
@@ -3117,6 +3869,710 @@ app.delete('/api/choy/messages/:id', requireAuth, async (req: AuthedRequest, res
   }
 });
 
+app.delete('/api/choy/messages/room/:room', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const room = decodeURIComponent(String(req.params.room || '')).trim();
+    if (!room) {
+      return res.status(400).json({ error: 'Conversation room is required' });
+    }
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const result = await store.deleteRoomConversation(room, user.id, user.name, isAdminUser);
+    if (!result.allowed) {
+      return res.status(403).json({ error: 'You are not allowed to clear this group conversation' });
+    }
+    broadcastSync('messages');
+    return res.json({ ok: true, room, deletedCount: result.deletedCount });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete conversation' });
+  }
+});
+
+// ============================================================
+// GROUP CHAT ANGPAO & SPLIT-BILL ROUTES
+// ============================================================
+async function resolveAccessibleChatRoom(
+  user: StoredUser,
+  rawRoomId: string
+): Promise<{ ok: true; roomId: string; group: StoredChatGroup | null } | { ok: false; status: number; error: string }> {
+  const cleaned = rawRoomId.trim();
+  if (!cleaned || cleaned.length > 80 || /[\x00-\x1f\x7f]/.test(cleaned)) {
+    return { ok: false, status: 400, error: 'Invalid chat room' };
+  }
+  const builtIn = (ALLOWED_CHAT_ROOMS as readonly string[]).find((r) => r.toLowerCase() === cleaned.toLowerCase());
+  if (builtIn) {
+    return { ok: true, roomId: builtIn, group: null };
+  }
+  if (cleaned.startsWith('grp_')) {
+    const group = await store.getChatGroupById(cleaned);
+    if (!group) {
+      return { ok: false, status: 404, error: 'Group chat not found.' };
+    }
+    const isMember =
+      user.role === 'admin' ||
+      group.createdById === user.id ||
+      (group.adminId || group.createdById) === user.id ||
+      group.memberIds.includes(user.id);
+    if (!isMember) {
+      return { ok: false, status: 403, error: 'You are not a member of this group chat.' };
+    }
+    return { ok: true, roomId: group.id, group };
+  }
+  const allUsers = await store.listUsers(true);
+  const matchedUser = allUsers.find((u) => u.name.trim().toLowerCase() === cleaned.toLowerCase());
+  if (matchedUser) {
+    if (!canViewerSeeUser(user, matchedUser)) {
+      return { ok: false, status: 403, error: 'You cannot access this direct chat room.' };
+    }
+    return { ok: true, roomId: matchedUser.name.trim(), group: null };
+  }
+  return { ok: false, status: 404, error: 'Chat room not found.' };
+}
+
+app.get('/api/choy/chat-extras', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const isAdmin = user.role === 'admin';
+    const [angpaos, splitBills, rawChatGroups, allUsers, allPinned] = await Promise.all([
+      store.listChatAngpaos(),
+      store.listChatSplitBills(),
+      store.listChatGroupsForUser(user.id, isAdmin),
+      store.listUsers(isAdmin),
+      store.listPinnedRoomMessages(),
+    ]);
+    const memberGroupIds = new Set(rawChatGroups.map((g) => g.id));
+    const visibleUserNames = new Set(
+      allUsers.filter((u) => isAdmin || canViewerSeeUser(user, u)).map((u) => u.name.trim().toLowerCase())
+    );
+    const myNameLower = user.name.trim().toLowerCase();
+    const canSeeRoom = (roomId: string) => {
+      if (isAdmin) return true;
+      if (memberGroupIds.has(roomId)) return true;
+      const lower = roomId.trim().toLowerCase();
+      return lower === 'vip group' || lower === 'choy admin' || lower === myNameLower || visibleUserNames.has(lower);
+    };
+    const pinnedMessages: Record<string, StoredPinnedRoomMessage> = {};
+    for (const [key, pinObj] of Object.entries(allPinned)) {
+      if (pinObj && canSeeRoom(pinObj.roomId || key)) {
+        pinnedMessages[key] = pinObj;
+      }
+    }
+    const nowMs = Date.now();
+    const typingRooms: Record<string, Array<{ userId: string; userName: string }>> = {};
+    for (const [roomKey, usersMap] of typingByRoom.entries()) {
+      const activeTypers: Array<{ userId: string; userName: string }> = [];
+      for (const [uid, entry] of usersMap.entries()) {
+        if (entry.expiresAt <= nowMs) {
+          usersMap.delete(uid);
+        } else if (uid !== user.id) {
+          activeTypers.push({ userId: entry.userId, userName: entry.userName });
+        }
+      }
+      if (activeTypers.length > 0 && canSeeRoom(roomKey)) {
+        typingRooms[roomKey] = activeTypers;
+      }
+    }
+    return res.json({
+      ok: true,
+      angpaos: angpaos.filter((a) => canSeeRoom(a.roomId) || a.creatorId === user.id),
+      splitBills: splitBills.filter((s) => canSeeRoom(s.roomId) || s.creatorId === user.id),
+      pinnedMessages,
+      typingByRoom: typingRooms,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load chat extras' });
+  }
+});
+
+app.post('/api/choy/messages/typing', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+    const roomAccess = await resolveAccessibleChatRoom(user, rawRoomId);
+    if (!roomAccess.ok) {
+      return res.status(roomAccess.status).json({ error: roomAccess.error });
+    }
+    const key = roomAccess.roomId.trim().toLowerCase();
+    const isTyping = Boolean(req.body?.isTyping);
+    let roomMap = typingByRoom.get(key);
+    if (!roomMap) {
+      roomMap = new Map();
+      typingByRoom.set(key, roomMap);
+    }
+    if (isTyping) {
+      roomMap.set(user.id, { userId: user.id, userName: user.name, expiresAt: Date.now() + 6000 });
+    } else {
+      roomMap.delete(user.id);
+    }
+    broadcastSync('typing');
+    return res.json({ ok: true });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update typing state' });
+  }
+});
+
+app.post('/api/choy/messages/:id/pin', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const msgId = String(req.params.id || '').trim();
+    const unpin = req.body?.action === 'unpin';
+    if (unpin) {
+      const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+      const roomAccess = await resolveAccessibleChatRoom(user, rawRoomId);
+      if (!roomAccess.ok) {
+        return res.status(roomAccess.status).json({ error: roomAccess.error });
+      }
+      const nextPins = await store.setPinnedRoomMessage(roomAccess.roomId, null);
+      broadcastSync('messages');
+      return res.json({ ok: true, pinnedMessages: nextPins });
+    }
+    const messages = await store.listMessages();
+    const target = messages.find((m) => m.id === msgId);
+    if (!target) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+    const roomAccess = await resolveAccessibleChatRoom(user, target.roomId);
+    if (!roomAccess.ok) {
+      return res.status(roomAccess.status).json({ error: roomAccess.error });
+    }
+    const canPin =
+      user.role === 'admin' ||
+      (roomAccess.group && (roomAccess.group.adminId === user.id || roomAccess.group.createdById === user.id)) ||
+      target.senderId === user.id ||
+      target.roomId.trim().toLowerCase() === user.name.trim().toLowerCase();
+    if (!canPin) {
+      return res.status(403).json({ error: 'Only Admin or Group owner can pin messages here.' });
+    }
+    const pinText =
+      (target.text || '').trim() ||
+      (target.mediaType === 'audio'
+        ? 'Voice message'
+        : target.mediaType === 'image'
+        ? 'Photo'
+        : target.mediaType === 'video'
+        ? 'Video'
+        : 'Pinned attachment');
+    const nextPins = await store.setPinnedRoomMessage(target.roomId, {
+      roomId: target.roomId,
+      messageId: target.id,
+      senderName: target.senderName,
+      text: pinText.slice(0, 180),
+      pinnedBy: user.name,
+      pinnedAt: new Date().toISOString(),
+    });
+    broadcastSync('messages');
+    return res.json({ ok: true, pinnedMessages: nextPins });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to pin message' });
+  }
+});
+
+app.get('/api/choy/notifications', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const notifications = await store.listUserNotifications(user.id);
+    return res.json({ ok: true, notifications });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load notifications' });
+  }
+});
+
+app.post('/api/choy/notifications/read', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const current = await store.listUserNotifications(user.id);
+    const markAll = Boolean(req.body?.all);
+    const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    const isRead = req.body?.isRead !== false;
+    const next = markAll
+      ? current.map((n) => ({ ...n, isRead: true }))
+      : current.map((n) => (n.id === id ? { ...n, isRead } : n));
+    const saved = await store.saveUserNotifications(user.id, next);
+    return res.json({ ok: true, notifications: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update notification' });
+  }
+});
+
+app.delete('/api/choy/notifications/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const targetId = String(req.params.id || '').trim();
+    const current = await store.listUserNotifications(user.id);
+    const next = targetId === 'all' ? [] : current.filter((n) => n.id !== targetId);
+    const saved = await store.saveUserNotifications(user.id, next);
+    return res.json({ ok: true, notifications: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete notification' });
+  }
+});
+
+app.post('/api/choy/angpao', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+    const roomAccess = await resolveAccessibleChatRoom(user, rawRoomId);
+    if (!roomAccess.ok) {
+      return res.status(roomAccess.status).json({ error: roomAccess.error });
+    }
+    const currency: 'wallet' | 'choy_wallet' = req.body?.currency === 'wallet' ? 'wallet' : 'choy_wallet';
+    const totalAmount = Math.round(Number(req.body?.totalAmount) * 100) / 100;
+    const maxClaims = Math.floor(Number(req.body?.maxClaims) || 0);
+    const splitMode: 'lucky' | 'equal' = req.body?.splitMode === 'equal' ? 'equal' : 'lucky';
+    const note = typeof req.body?.note === 'string' && req.body.note.trim()
+      ? req.body.note.trim().slice(0, 100)
+      : 'Happy Barkada Angpao!';
+
+    if (!Number.isFinite(totalAmount) || totalAmount < 5 || totalAmount > 50000) {
+      return res.status(400).json({ error: 'Angpao amount must be between 5 and 50,000.' });
+    }
+    if (!Number.isFinite(maxClaims) || maxClaims < 1 || maxClaims > 50) {
+      return res.status(400).json({ error: 'Max recipients must be between 1 and 50.' });
+    }
+    if (totalAmount < maxClaims) {
+      return res.status(400).json({ error: 'Total Angpao amount must be at least 1 per recipient.' });
+    }
+
+    const result = await runWithLock(`user:${user.id}`, async () => {
+      const dash = await store.getUserDashboard(user.id);
+      if (currency === 'wallet') {
+        if (dash.walletBalance < totalAmount) {
+          return { error: 'Insufficient Cash Wallet balance for this Angpao.', status: 400 as const };
+        }
+        dash.walletBalance = Math.round((dash.walletBalance - totalAmount) * 100) / 100;
+      } else {
+        if (dash.choyWalletBalance < totalAmount) {
+          return { error: 'Insufficient Choy Coins balance for this Angpao.', status: 400 as const };
+        }
+        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalAmount) * 100) / 100;
+      }
+
+      const now = new Date().toISOString();
+      const angpaoId = `ang_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+      const newAngpao: StoredChatAngpao = {
+        id: angpaoId,
+        roomId: roomAccess.roomId,
+        creatorId: user.id,
+        creatorName: user.name,
+        currency,
+        totalAmount,
+        remainingAmount: totalAmount,
+        maxClaims,
+        splitMode,
+        note,
+        claims: [],
+        status: 'active',
+        createdAt: now,
+      };
+
+      dash.transactions = [
+        {
+          id: `tx_ang_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+          walletType: currency,
+          kind: 'transfer_out' as const,
+          amount: -totalAmount,
+          note: `Sent ${currency === 'wallet' ? `₱${totalAmount}` : `${totalAmount} CHOY`} Angpao (${maxClaims} slots): ${note}`,
+          createdAt: now,
+        },
+        ...dash.transactions,
+      ].slice(0, 60);
+
+      const savedDash = await store.saveUserDashboard(dash);
+      const existing = await store.listChatAngpaos();
+      await store.saveChatAngpaos([newAngpao, ...existing]);
+      const msg = await store.createMessage({
+        senderId: user.id,
+        senderName: user.name,
+        roomId: roomAccess.roomId,
+        text: `[CHOY_ANGPAO::${angpaoId}] ${note}`,
+        mediaType: 'text',
+      });
+      return { ok: true as const, angpao: newAngpao, message: msg, savedDash };
+    });
+
+    if ('error' in result) {
+      return res.status(result.status ?? 400).json({ error: result.error });
+    }
+    broadcastSync('messages');
+    broadcastSync('users');
+    return res.status(201).json({
+      ok: true,
+      angpao: result.angpao,
+      message: result.message,
+      userDashboard: sanitizeUserDashboardForClient(result.savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create Angpao.' });
+  }
+});
+
+app.post('/api/choy/angpao/:id/claim', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const angpaoId = String(req.params.id || '').trim();
+    const result = await runWithLock(`angpao:${angpaoId}`, async () => {
+      const list = await store.listChatAngpaos();
+      const idx = list.findIndex((a) => a.id === angpaoId);
+      if (idx === -1) {
+        return { error: 'Angpao packet not found.', status: 404 as const };
+      }
+      const target = list[idx];
+      const roomAccess = await resolveAccessibleChatRoom(user, target.roomId);
+      if (!roomAccess.ok) {
+        return { error: roomAccess.error, status: roomAccess.status as 403 | 400 | 404 };
+      }
+      if (target.claims.some((c) => c.userId === user.id)) {
+        return { error: 'You already claimed from this Angpao.', status: 400 as const };
+      }
+      if (target.status === 'claimed_out' || target.claims.length >= target.maxClaims || target.remainingAmount <= 0) {
+        return { error: 'This Angpao is already fully claimed!', status: 400 as const };
+      }
+
+      const slotsLeft = Math.max(1, target.maxClaims - target.claims.length);
+      let claimedAmount = 0;
+      if (slotsLeft === 1) {
+        claimedAmount = Math.round(target.remainingAmount * 100) / 100;
+      } else if (target.splitMode === 'equal') {
+        claimedAmount = Math.round((target.remainingAmount / slotsLeft) * 100) / 100;
+      } else {
+        const minPerSlot = 1;
+        const maxAllowed = Math.max(minPerSlot, target.remainingAmount - (slotsLeft - 1) * minPerSlot);
+        const avg = target.remainingAmount / slotsLeft;
+        const upper = Math.min(maxAllowed, Math.max(minPerSlot, avg * 1.8));
+        const raw = minPerSlot + Math.random() * Math.max(0, upper - minPerSlot);
+        claimedAmount = target.currency === 'choy_wallet'
+          ? Math.max(1, Math.min(Math.floor(maxAllowed), Math.round(raw)))
+          : Math.max(1, Math.min(maxAllowed, Math.round(raw * 100) / 100));
+      }
+      claimedAmount = Math.min(target.remainingAmount, Math.max(0.01, Math.round(claimedAmount * 100) / 100));
+
+      const now = new Date().toISOString();
+      const nextRemaining = Math.max(0, Math.round((target.remainingAmount - claimedAmount) * 100) / 100);
+      const nextClaims = [...target.claims, { userId: user.id, userName: user.name, amount: claimedAmount, claimedAt: now }];
+      const nextAngpao: StoredChatAngpao = {
+        ...target,
+        remainingAmount: nextRemaining,
+        claims: nextClaims,
+        status: nextClaims.length >= target.maxClaims || nextRemaining <= 0 ? 'claimed_out' : 'active',
+      };
+
+      const nextList = [...list];
+      nextList[idx] = nextAngpao;
+      await store.saveChatAngpaos(nextList);
+
+      const savedDash = await runWithLock(`user:${user.id}`, async () => {
+        const dash = await store.getUserDashboard(user.id);
+        if (target.currency === 'wallet') {
+          dash.walletBalance = Math.round((dash.walletBalance + claimedAmount) * 100) / 100;
+        } else {
+          dash.choyWalletBalance = Math.round((dash.choyWalletBalance + claimedAmount) * 100) / 100;
+        }
+        dash.transactions = [
+          {
+            id: `tx_angc_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: target.currency,
+            kind: 'transfer_in' as const,
+            amount: claimedAmount,
+            note: `Claimed Angpao from ${target.creatorName}: ${target.note}`,
+            counterparty: target.creatorName,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        return store.saveUserDashboard(dash);
+      });
+
+      return { ok: true as const, claimedAmount, angpao: nextAngpao, savedDash };
+    });
+
+    if ('error' in result) {
+      return res.status(result.status ?? 400).json({ error: result.error });
+    }
+    if (result.angpao.creatorId !== user.id) {
+      void store.addUserNotification(result.angpao.creatorId, {
+        title: 'Angpao Claimed!',
+        message: `${user.name} claimed ${
+          result.angpao.currency === 'choy_wallet'
+            ? `${result.claimedAmount} CHOY`
+            : `₱${result.claimedAmount.toFixed(2)}`
+        } from your Angpao (${result.angpao.claims.length}/${result.angpao.maxClaims}).`,
+        category: 'wallet',
+        linkTab: 'messages',
+        linkRoomId: result.angpao.roomId,
+      });
+    }
+    broadcastSync('messages');
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      claimedAmount: result.claimedAmount,
+      angpao: result.angpao,
+      userDashboard: sanitizeUserDashboardForClient(result.savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to claim Angpao.' });
+  }
+});
+
+app.post('/api/choy/split-bill', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId : '';
+    const roomAccess = await resolveAccessibleChatRoom(user, rawRoomId);
+    if (!roomAccess.ok) {
+      return res.status(roomAccess.status).json({ error: roomAccess.error });
+    }
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 80) : '';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 140) : '';
+    const currency: 'wallet' | 'choy_wallet' = req.body?.currency === 'choy_wallet' ? 'choy_wallet' : 'wallet';
+    const totalAmount = Math.round(Number(req.body?.totalAmount) * 100) / 100;
+    const participantCount = Math.floor(Number(req.body?.participantCount) || 0);
+
+    if (!title || title.length < 2) {
+      return res.status(400).json({ error: 'Enter a short bill title (e.g. Barkada Samgyup).' });
+    }
+    if (!Number.isFinite(totalAmount) || totalAmount < 10 || totalAmount > 100000) {
+      return res.status(400).json({ error: 'Split bill amount must be between 10 and 100,000.' });
+    }
+    if (!Number.isFinite(participantCount) || participantCount < 2 || participantCount > 30) {
+      return res.status(400).json({ error: 'Participants must be between 2 and 30.' });
+    }
+
+    const perPersonAmount = Math.max(1, Math.round((totalAmount / participantCount) * 100) / 100);
+    const now = new Date().toISOString();
+    const splitId = `spl_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const newSplit: StoredChatSplitBill = {
+      id: splitId,
+      roomId: roomAccess.roomId,
+      creatorId: user.id,
+      creatorName: user.name,
+      title,
+      note: note || undefined,
+      currency,
+      totalAmount,
+      perPersonAmount,
+      participantCount,
+      payments: [],
+      status: 'open',
+      createdAt: now,
+    };
+
+    const existing = await store.listChatSplitBills();
+    await store.saveChatSplitBills([newSplit, ...existing]);
+    const msg = await store.createMessage({
+      senderId: user.id,
+      senderName: user.name,
+      roomId: roomAccess.roomId,
+      text: `[CHOY_SPLIT::${splitId}] ${title}`,
+      mediaType: 'text',
+    });
+    broadcastSync('messages');
+    return res.status(201).json({ ok: true, splitBill: newSplit, message: msg });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create split bill.' });
+  }
+});
+
+app.post('/api/choy/split-bill/:id/pay', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const splitId = String(req.params.id || '').trim();
+    const result = await runWithLock(`split:${splitId}`, async () => {
+      const list = await store.listChatSplitBills();
+      const idx = list.findIndex((s) => s.id === splitId);
+      if (idx === -1) {
+        return { error: 'Split bill not found.', status: 404 as const };
+      }
+      const target = list[idx];
+      const roomAccess = await resolveAccessibleChatRoom(user, target.roomId);
+      if (!roomAccess.ok) {
+        return { error: roomAccess.error, status: roomAccess.status as 403 | 400 | 404 };
+      }
+      if (target.creatorId === user.id) {
+        return { error: 'You created this split bill — other chat members pay their share.', status: 400 as const };
+      }
+      if (target.payments.some((p) => p.userId === user.id)) {
+        return { error: 'You already paid your share of this bill.', status: 400 as const };
+      }
+      const maxMemberPayments = Math.max(1, target.participantCount - 1);
+      if (target.status === 'settled' || target.payments.length >= maxMemberPayments) {
+        return { error: 'This split bill is already fully settled!', status: 400 as const };
+      }
+
+      const share = target.perPersonAmount;
+      const now = new Date().toISOString();
+
+      const payerRes = await runWithLock(`user:${user.id}`, async () => {
+        const dash = await store.getUserDashboard(user.id);
+        if (target.currency === 'wallet') {
+          if (dash.walletBalance < share) {
+            return { error: `Insufficient Cash Wallet balance (Need ₱${share.toFixed(2)}).` };
+          }
+          dash.walletBalance = Math.round((dash.walletBalance - share) * 100) / 100;
+        } else {
+          if (dash.choyWalletBalance < share) {
+            return { error: `Insufficient Choy Coins (Need ${share.toLocaleString()} CHOY).` };
+          }
+          dash.choyWalletBalance = Math.round((dash.choyWalletBalance - share) * 100) / 100;
+        }
+        dash.transactions = [
+          {
+            id: `tx_spl_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: target.currency,
+            kind: 'transfer_out' as const,
+            amount: -share,
+            note: `Split-Bill Share: ${target.title} → ${target.creatorName}`,
+            counterparty: target.creatorName,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        const saved = await store.saveUserDashboard(dash);
+        return { saved };
+      });
+      if ('error' in payerRes) {
+        return { error: payerRes.error, status: 400 as const };
+      }
+
+      await runWithLock(`user:${target.creatorId}`, async () => {
+        const hostDash = await store.getUserDashboard(target.creatorId);
+        if (target.currency === 'wallet') {
+          hostDash.walletBalance = Math.round((hostDash.walletBalance + share) * 100) / 100;
+        } else {
+          hostDash.choyWalletBalance = Math.round((hostDash.choyWalletBalance + share) * 100) / 100;
+        }
+        hostDash.transactions = [
+          {
+            id: `tx_splh_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: target.currency,
+            kind: 'transfer_in' as const,
+            amount: share,
+            note: `Split-Bill Paid by ${user.name}: ${target.title}`,
+            counterparty: user.name,
+            createdAt: now,
+          },
+          ...hostDash.transactions,
+        ].slice(0, 60);
+        await store.saveUserDashboard(hostDash);
+      });
+
+      const nextPayments = [...target.payments, { userId: user.id, userName: user.name, amount: share, paidAt: now }];
+      const nextSplit: StoredChatSplitBill = {
+        ...target,
+        payments: nextPayments,
+        status: nextPayments.length >= maxMemberPayments ? 'settled' : 'open',
+      };
+      const nextList = [...list];
+      nextList[idx] = nextSplit;
+      await store.saveChatSplitBills(nextList);
+
+      return { ok: true as const, paidAmount: share, splitBill: nextSplit, savedDash: payerRes.saved };
+    });
+
+    if ('error' in result) {
+      return res.status(result.status ?? 400).json({ error: result.error });
+    }
+    void store.addUserNotification(result.splitBill.creatorId, {
+      title: result.splitBill.status === 'settled' ? 'Split-Bill Fully Settled!' : 'Split-Bill Share Paid',
+      message: `${user.name} paid their ${
+        result.splitBill.currency === 'choy_wallet'
+          ? `${result.paidAmount} CHOY`
+          : `₱${result.paidAmount.toFixed(2)}`
+      } share for "${result.splitBill.title}".`,
+      category: 'wallet',
+      linkTab: 'messages',
+      linkRoomId: result.splitBill.roomId,
+    });
+    broadcastSync('messages');
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      paidAmount: result.paidAmount,
+      splitBill: result.splitBill,
+      userDashboard: sanitizeUserDashboardForClient(result.savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to pay split share.' });
+  }
+});
+
+app.post('/api/choy/messages/seen', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    if (user.readReceiptsEnabled === false) {
+      return res.json({
+        ok: true,
+        updatedCount: 0,
+        updatedIds: [],
+        seenAt: new Date().toISOString(),
+        skippedByPrivacy: true,
+      });
+    }
+    const rawRoomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim() : '';
+    if (!rawRoomId || rawRoomId.length > 80 || /[\x00-\x1f\x7f]/.test(rawRoomId)) {
+      return res.status(400).json({ error: 'Invalid chat room' });
+    }
+
+    let roomType: 'dm' | 'group' | 'vip' = 'dm';
+    let resolvedRoomId = '';
+
+    const matchedAllowed = (ALLOWED_CHAT_ROOMS as readonly string[]).find(
+      (r) => r.toLowerCase() === rawRoomId.toLowerCase()
+    );
+    if (matchedAllowed) {
+      roomType = 'vip';
+      resolvedRoomId = matchedAllowed;
+    } else if (rawRoomId.startsWith('grp_')) {
+      const group = await store.getChatGroupById(rawRoomId);
+      if (!group) {
+        return res.status(404).json({ error: 'Group chat not found' });
+      }
+      const isMember =
+        user.role === 'admin' ||
+        group.createdById === user.id ||
+        (group.adminId || group.createdById) === user.id ||
+        group.memberIds.includes(user.id);
+      if (!isMember) {
+        return res.status(403).json({ error: 'You are not a member of this group chat.' });
+      }
+      roomType = 'group';
+      resolvedRoomId = group.id;
+    } else {
+      const allUsers = await store.listUsers(true);
+      const matchedUser = allUsers.find((u) => u.name.trim().toLowerCase() === rawRoomId.toLowerCase());
+      if (!matchedUser) {
+        return res.status(404).json({ error: 'Chat user not found' });
+      }
+      if (!canViewerSeeUser(user, matchedUser)) {
+        return res.status(403).json({ error: 'Access denied for this conversation.' });
+      }
+      roomType = 'dm';
+      resolvedRoomId = matchedUser.name.trim();
+    }
+
+    const result = await store.markMessagesSeen({
+      roomId: resolvedRoomId,
+      roomType,
+      readerUserId: user.id,
+      readerUserName: user.name,
+    });
+
+    if (result.updatedCount > 0) {
+      broadcastSync('messages');
+    }
+
+    return res.json({
+      ok: true,
+      updatedCount: result.updatedCount,
+      updatedIds: result.updatedIds,
+      seenAt: result.seenAt,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to mark messages as seen' });
+  }
+});
+
 app.put('/api/choy/blocked-users', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
@@ -3129,6 +4585,578 @@ app.put('/api/choy/blocked-users', requireAuth, async (req: AuthedRequest, res: 
   }
 });
 
+app.put('/api/choy/privacy/read-receipts', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    if (typeof req.body?.enabled !== 'boolean') {
+      return res.status(400).json({ error: 'enabled must be a boolean' });
+    }
+    const saved = await store.updateReadReceiptsEnabled(user.id, req.body.enabled);
+    broadcastSync('users');
+    return res.json({ ok: true, readReceiptsEnabled: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update read receipts setting' });
+  }
+});
+
+const WALLET_PIN_MAX_ATTEMPTS = 5;
+const WALLET_PIN_LOCKOUT_MS = 60 * 1000;
+const walletPinAttemptsByUser = new Map<string, { failures: number; lockedUntilMs: number }>();
+
+function checkWalletPinRateLimit(userId: string): { allowed: boolean; retryAfterSec: number } {
+  const state = walletPinAttemptsByUser.get(userId);
+  if (!state) return { allowed: true, retryAfterSec: 0 };
+  const nowMs = Date.now();
+  if (state.lockedUntilMs > nowMs) {
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((state.lockedUntilMs - nowMs) / 1000)) };
+  }
+  if (state.lockedUntilMs > 0 && state.lockedUntilMs <= nowMs) {
+    walletPinAttemptsByUser.delete(userId);
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+function recordWalletPinFailure(userId: string): { remainingAttempts: number; retryAfterSec: number } {
+  const nowMs = Date.now();
+  const prev = walletPinAttemptsByUser.get(userId);
+  const failures = (prev && prev.lockedUntilMs <= nowMs ? prev.failures : 0) + 1;
+  if (failures >= WALLET_PIN_MAX_ATTEMPTS) {
+    walletPinAttemptsByUser.set(userId, { failures, lockedUntilMs: nowMs + WALLET_PIN_LOCKOUT_MS });
+    return { remainingAttempts: 0, retryAfterSec: Math.ceil(WALLET_PIN_LOCKOUT_MS / 1000) };
+  }
+  walletPinAttemptsByUser.set(userId, { failures, lockedUntilMs: 0 });
+  return { remainingAttempts: Math.max(0, WALLET_PIN_MAX_ATTEMPTS - failures), retryAfterSec: 0 };
+}
+
+function clearWalletPinFailures(userId: string) {
+  walletPinAttemptsByUser.delete(userId);
+}
+
+const WALLET_BIOMETRIC_CHALLENGE_TTL_MS = 2 * 60 * 1000;
+const walletBiometricChallenges = new Map<
+  string,
+  { challenge: string; purpose: 'register' | 'unlock'; expiresAtMs: number }
+>();
+
+function fromBase64UrlStrict(input: unknown, maxBytes = 4096): Buffer | null {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed || !/^[A-Za-z0-9_-]+$/.test(trimmed)) return null;
+  const padded = trimmed.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (trimmed.length % 4)) % 4);
+  try {
+    const buf = Buffer.from(padded, 'base64');
+    if (buf.length === 0 || buf.length > maxBytes) return null;
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+function verifyWebAuthnOrigin(clientOrigin: unknown, req: Request): { ok: boolean; hostname: string } {
+  if (typeof clientOrigin !== 'string' || !clientOrigin.trim()) {
+    return { ok: false, hostname: '' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(clientOrigin);
+  } catch {
+    return { ok: false, hostname: '' };
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return { ok: false, hostname: '' };
+  }
+  const reqOriginHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (reqOriginHeader) {
+    try {
+      const reqOriginUrl = new URL(reqOriginHeader);
+      if (parsed.origin === reqOriginUrl.origin) {
+        return { ok: true, hostname: parsed.hostname };
+      }
+      return { ok: false, hostname: '' };
+    } catch {
+      return { ok: false, hostname: '' };
+    }
+  }
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (!rawHost) return { ok: false, hostname: '' };
+  if (parsed.host.toLowerCase() === rawHost) {
+    return { ok: true, hostname: parsed.hostname };
+  }
+  return { ok: false, hostname: '' };
+}
+
+function verifyWebAuthnAuthenticatorData(authData: Buffer, expectedRpId: string): boolean {
+  if (authData.length < 37 || !expectedRpId) return false;
+  const expectedRpHash = crypto.createHash('sha256').update(expectedRpId).digest();
+  const actualRpHash = authData.subarray(0, 32);
+  if (!crypto.timingSafeEqual(expectedRpHash, actualRpHash)) return false;
+  const flags = authData[32];
+  const userPresent = (flags & 0x01) !== 0;
+  const userVerified = (flags & 0x04) !== 0;
+  return userPresent && userVerified;
+}
+
+function consumeBiometricChallenge(
+  userId: string,
+  expectedPurpose: 'register' | 'unlock'
+): { ok: true; challenge: string } | { ok: false; error: string } {
+  const entry = walletBiometricChallenges.get(userId);
+  walletBiometricChallenges.delete(userId);
+  if (!entry || entry.purpose !== expectedPurpose) {
+    return { ok: false, error: 'Biometric verification challenge is missing or already used. Please try again.' };
+  }
+  if (Date.now() > entry.expiresAtMs) {
+    return { ok: false, error: 'Biometric verification challenge expired. Please try again.' };
+  }
+  return { ok: true, challenge: entry.challenge };
+}
+
+const actionLocks = new Map<string, Promise<unknown>>();
+function runWithLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = actionLocks.get(key) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  const cleanup = next.finally(() => {
+    if (actionLocks.get(key) === cleanup) {
+      actionLocks.delete(key);
+    }
+  });
+  actionLocks.set(key, cleanup);
+  return next;
+}
+
+function isVipCrownActive(dash: Partial<Awaited<ReturnType<typeof store.getUserDashboard>>>): boolean {
+  return Boolean(
+    dash.choyProActive ||
+      (dash.subscriptionPlan &&
+        dash.subscriptionPlan !== 'free' &&
+        dash.subscriptionStatus !== 'cancelled' &&
+        dash.subscriptionStatus !== 'inactive')
+  );
+}
+
+function calcTransferFee(amount: number, walletType: 'wallet' | 'choy_wallet', isVip: boolean): number {
+  if (isVip || !Number.isFinite(amount) || amount < 20) return 0;
+  if (walletType === 'wallet') {
+    return Math.min(15, Math.max(1, Math.round(amount * 0.02 * 100) / 100));
+  }
+  return Math.min(20, Math.max(1, Math.round(amount * 0.02)));
+}
+
+function getEffectiveFlashPrice(
+  basePrice: number,
+  flashDealPercent?: number,
+  flashDealEndsAt?: string,
+  roundInt = false
+): { finalPrice: number; flashActive: boolean; discountPercent: number } {
+  const pct = Number(flashDealPercent || 0);
+  const endMs = flashDealEndsAt ? Date.parse(flashDealEndsAt) : 0;
+  const flashActive = Number.isFinite(pct) && pct > 0 && pct <= 85 && Number.isFinite(endMs) && endMs > Date.now();
+  if (!flashActive) {
+    return { finalPrice: basePrice, flashActive: false, discountPercent: 0 };
+  }
+  const raw = basePrice * (1 - pct / 100);
+  const finalPrice = roundInt ? Math.max(1, Math.round(raw)) : Math.max(1, Math.round(raw * 100) / 100);
+  return { finalPrice, flashActive: true, discountPercent: Math.round(pct) };
+}
+
+type ClientSafeUserDashboard = Omit<
+  Awaited<ReturnType<typeof store.getUserDashboard>>,
+  'withdrawalPinHash' | 'walletPinHash' | 'walletBiometricPublicKeySpki'
+>;
+
+function sanitizeUserDashboardForClient(
+  dash: Awaited<ReturnType<typeof store.getUserDashboard>>
+): ClientSafeUserDashboard {
+  const { withdrawalPinHash, walletPinHash, walletBiometricPublicKeySpki, ...rest } = dash;
+  const hasBiometric = Boolean(dash.walletBiometricCredentialId && walletBiometricPublicKeySpki);
+  return {
+    ...rest,
+    hasWithdrawalPin: Boolean(withdrawalPinHash),
+    hasWalletPin: Boolean(walletPinHash),
+    walletPinLockEnabled: dash.walletPinLockEnabled !== false,
+    hasWalletBiometric: hasBiometric,
+    walletBiometricEnabled: Boolean(dash.walletBiometricEnabled && hasBiometric),
+    bookmarkedPostIds: Array.isArray(dash.bookmarkedPostIds) ? dash.bookmarkedPostIds : [],
+    storyReactionDate: dash.storyReactionDate,
+    storyReactionCount: Number(dash.storyReactionCount || 0),
+    storyRewardedPostIds: Array.isArray(dash.storyRewardedPostIds) ? dash.storyRewardedPostIds : [],
+  };
+}
+
+type PaidSubscriptionPlan = 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
+type AnySubscriptionPlan = 'free' | PaidSubscriptionPlan;
+
+interface PendingStripeSubscriptionRecord {
+  subTxId: string;
+  userId: string;
+  plan: PaidSubscriptionPlan;
+  expectedCentavos: number;
+  promoCode?: string;
+  createdAtMs: number;
+}
+
+const pendingStripeSubscriptions = new Map<string, PendingStripeSubscriptionRecord>();
+
+function prunePendingStripeSubscriptions(): void {
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  for (const [k, rec] of pendingStripeSubscriptions.entries()) {
+    if (rec.createdAtMs < cutoff) pendingStripeSubscriptions.delete(k);
+  }
+}
+
+function getSubscriptionPlanCatalog(
+  programsCfg: Awaited<ReturnType<typeof store.getChoyProgramsConfig>>
+): Record<AnySubscriptionPlan, { php: number; choy: number; days: number; label: string }> {
+  return {
+    free: { php: 0, choy: 0, days: 0, label: 'Free Starter' },
+    starter: {
+      php: programsCfg.choyPro.starterPhp,
+      choy: programsCfg.choyPro.starterChoy,
+      days: 30,
+      label: 'Starter Plan',
+    },
+    choy_pro_monthly: {
+      php: programsCfg.choyPro.monthlyPhp,
+      choy: programsCfg.choyPro.monthlyChoy,
+      days: 30,
+      label: 'Pro Plan',
+    },
+    choy_pro_annual: {
+      php: programsCfg.choyPro.annualPhp,
+      choy: programsCfg.choyPro.annualChoy,
+      days: 365,
+      label: 'Pro Annual',
+    },
+    vip_supporter: {
+      php: programsCfg.choyPro.vipPhp,
+      choy: programsCfg.choyPro.vipChoy,
+      days: 30,
+      label: 'Enterprise Plan',
+    },
+  };
+}
+
+function resolvePromoDiscount(
+  promos: Array<{
+    code: string;
+    discountType: 'percent' | 'fixed';
+    discountValue: number;
+    appliesTo: 'all' | 'marketplace' | 'subscription';
+    minSpend: number;
+    active: boolean;
+    expiresAt?: string;
+  }>,
+  rawCode: unknown,
+  scope: 'marketplace' | 'subscription',
+  baseAmount: number
+): { code?: string; discount: number; finalAmount: number; error?: string } {
+  const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
+  if (!code) return { discount: 0, finalAmount: baseAmount };
+  const promo = promos.find((p) => p.code.toUpperCase() === code && p.active);
+  if (!promo) return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" is invalid or inactive.` };
+  if (promo.appliesTo !== 'all' && promo.appliesTo !== scope) {
+    return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" does not apply to ${scope}.` };
+  }
+  if (promo.expiresAt) {
+    const expMs = Date.parse(promo.expiresAt);
+    if (Number.isFinite(expMs) && expMs < Date.now()) {
+      return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" has expired.` };
+    }
+  }
+  if (baseAmount < promo.minSpend) {
+    return {
+      discount: 0,
+      finalAmount: baseAmount,
+      error: `Promo "${code}" requires minimum spend of ${promo.minSpend}.`,
+    };
+  }
+  const rawDiscount =
+    promo.discountType === 'percent' ? (baseAmount * promo.discountValue) / 100 : promo.discountValue;
+  const discount = Math.min(baseAmount, Math.max(0, Math.round(rawDiscount * 100) / 100));
+  const finalAmount = Math.max(0, Math.round((baseAmount - discount) * 100) / 100);
+  return { code: promo.code, discount, finalAmount };
+}
+
+async function applyStripeSubscriptionActivation(params: {
+  userId: string;
+  plan: PaidSubscriptionPlan;
+  sessionId: string;
+  paidCentavos: number;
+  promoCode?: string;
+  actorLabel: string;
+}): Promise<{
+  alreadyProcessed: boolean;
+  dash: Awaited<ReturnType<typeof store.getUserDashboard>>;
+}> {
+  const [dash, programsCfg] = await Promise.all([
+    store.getUserDashboard(params.userId),
+    store.getChoyProgramsConfig(),
+  ]);
+  if (dash.transactions.some((t) => t.note.includes(params.sessionId))) {
+    return { alreadyProcessed: true, dash };
+  }
+  const planMeta = getSubscriptionPlanCatalog(programsCfg)[params.plan];
+  const now = new Date().toISOString();
+  const paidPhp = Math.round(params.paidCentavos) / 100;
+
+  dash.choyProActive = true;
+  if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
+  dash.subscriptionPlan = params.plan;
+  dash.subscriptionStatus = 'active';
+  dash.subscriptionAutoRenew = false;
+  dash.subscriptionPaymentMethod = 'stripe_card';
+  dash.subscriptionPaymentLabel = `${params.actorLabel} (₱${paidPhp.toFixed(2)})`;
+  dash.subscriptionRenewAt = new Date(Date.now() + planMeta.days * 24 * 60 * 60 * 1000).toISOString();
+  dash.transactions = [
+    {
+      id: `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      walletType: 'wallet' as const,
+      kind: 'subscription' as const,
+      amount: -paidPhp,
+      note: params.promoCode
+        ? `Subscribed via ${params.actorLabel}: ${planMeta.label} (Promo ${params.promoCode} • ${params.sessionId})`
+        : `Subscribed via ${params.actorLabel}: ${planMeta.label} (${params.sessionId})`,
+      createdAt: now,
+    },
+    ...dash.transactions,
+  ].slice(0, 60);
+
+  const saved = await store.saveUserDashboard(dash);
+  await store.appendActivityLog({
+    category: 'payment',
+    actor: params.actorLabel,
+    message: `Activated ${planMeta.label} (₱${paidPhp.toFixed(2)}) for user ${params.userId} via Stripe Checkout.`,
+  });
+  broadcastSync('users');
+  return { alreadyProcessed: false, dash: saved };
+}
+
+app.post('/api/choy/subscription/stripe-checkout', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const user = req.choyUser!;
+    const rawPlan = String(req.body?.plan || 'choy_pro_monthly').trim();
+    if (
+      rawPlan !== 'starter' &&
+      rawPlan !== 'choy_pro_monthly' &&
+      rawPlan !== 'choy_pro_annual' &&
+      rawPlan !== 'vip_supporter'
+    ) {
+      return res.status(400).json({ error: 'Select a valid paid subscription plan for Stripe Checkout.' });
+    }
+    const plan: PaidSubscriptionPlan = rawPlan;
+    const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+    if (!stripeKey) {
+      return res.status(503).json({
+        error: 'STRIPE_SECRET_KEY is not configured on the server yet. Use Wallet/CHOY Coins or configure Stripe in Environment Variables.',
+      });
+    }
+
+    const programsCfg = await store.getChoyProgramsConfig();
+    if (!programsCfg.choyPro.enabled && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Paid subscriptions are currently paused by Admin.' });
+    }
+
+    const planMeta = getSubscriptionPlanCatalog(programsCfg)[plan];
+    const promoRes = resolvePromoDiscount(programsCfg.promos, req.body?.promoCode, 'subscription', planMeta.php);
+    if (promoRes.error) {
+      return res.status(400).json({ error: promoRes.error });
+    }
+    const chargePhp = promoRes.finalAmount;
+    const expectedCentavos = Math.round(chargePhp * 100);
+    if (expectedCentavos < 2500) {
+      return res.status(400).json({
+        error: 'Discounted amount is below Stripe minimum card charge (₱25.00). Activate using Cash Wallet or CHOY Coins instead.',
+      });
+    }
+
+    prunePendingStripeSubscriptions();
+    const subTxId = `sub_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+    const appUrl = resolveTrustedAppBaseUrl(req);
+    const stripeConfigId = (process.env.STRIPE_CONFIG_ID || '').trim();
+
+    const params = new URLSearchParams();
+    params.set('mode', 'payment');
+    params.set('client_reference_id', subTxId);
+    params.set(
+      'success_url',
+      `${appUrl}/?stripe_sub=${encodeURIComponent(subTxId)}&stripe_session_id={CHECKOUT_SESSION_ID}`
+    );
+    params.set('cancel_url', `${appUrl}/?stripe_sub_cancelled=1`);
+    params.set('line_items[0][price_data][currency]', 'php');
+    params.set('line_items[0][price_data][unit_amount]', String(expectedCentavos));
+    params.set('line_items[0][price_data][product_data][name]', `Choy Chat — ${planMeta.label}`);
+    params.set(
+      'line_items[0][price_data][product_data][description]',
+      promoRes.code
+        ? `${planMeta.days}-day subscription • Promo ${promoRes.code} applied (₱${chargePhp.toFixed(2)})`
+        : `${planMeta.days}-day Choy Chat subscription plan`
+    );
+    params.set('line_items[0][quantity]', '1');
+    params.set('metadata[kind]', 'choy_subscription');
+    params.set('metadata[subTxId]', subTxId);
+    params.set('metadata[userId]', user.id);
+    params.set('metadata[plan]', plan);
+    params.set('metadata[expectedCentavos]', String(expectedCentavos));
+    if (promoRes.code) {
+      params.set('metadata[promoCode]', promoRes.code);
+    }
+
+    if (stripeConfigId.startsWith('pmc_')) {
+      params.set('payment_method_configuration', stripeConfigId);
+    } else {
+      params.set('payment_method_types[0]', 'card');
+    }
+
+    const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+    });
+    const stripeData = (await stripeRes.json().catch(() => ({}))) as {
+      id?: string;
+      url?: string;
+      error?: { message?: string };
+    };
+
+    if (!stripeRes.ok || typeof stripeData.url !== 'string' || !stripeData.url.startsWith('https://')) {
+      return res.status(502).json({
+        error: stripeData.error?.message || `Stripe Checkout failed (HTTP ${stripeRes.status}).`,
+      });
+    }
+
+    pendingStripeSubscriptions.set(subTxId, {
+      subTxId,
+      userId: user.id,
+      plan,
+      expectedCentavos,
+      promoCode: promoRes.code,
+      createdAtMs: Date.now(),
+    });
+
+    return res.json({
+      ok: true,
+      checkoutUrl: stripeData.url,
+      sessionId: stripeData.id || '',
+      subTxId,
+      amountPhp: chargePhp,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to start Stripe Subscription Checkout.',
+    });
+  }
+});
+
+app.post('/api/choy/subscription/verify-stripe', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const user = req.choyUser!;
+    const sessionId = String(req.body?.sessionId || '').trim();
+    const requestedSubTxId = String(req.body?.subTxId || '').trim();
+    if (!/^cs_(test|live)_[a-zA-Z0-9_]+$/.test(sessionId)) {
+      return res.status(400).json({ error: 'Valid Stripe Checkout Session ID is required.' });
+    }
+    const stripeKey = (process.env.STRIPE_SECRET_KEY || '').trim();
+    if (!stripeKey) {
+      return res.status(503).json({ error: 'Stripe is not configured on the server.' });
+    }
+
+    const stripeRes = await fetch(
+      `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${stripeKey}` },
+      }
+    );
+    const sessionData = (await stripeRes.json().catch(() => ({}))) as {
+      id?: string;
+      payment_status?: string;
+      status?: string;
+      amount_total?: number;
+      currency?: string;
+      metadata?: Record<string, string>;
+      error?: { message?: string };
+    };
+
+    if (!stripeRes.ok) {
+      return res.status(502).json({
+        error: sessionData.error?.message || 'Could not retrieve Stripe Checkout Session status.',
+      });
+    }
+
+    const metaKind = String(sessionData.metadata?.kind || '').trim();
+    const metaSubTxId = String(sessionData.metadata?.subTxId || '').trim();
+    const metaUserId = String(sessionData.metadata?.userId || '').trim();
+    const metaPlan = String(sessionData.metadata?.plan || '').trim() as PaidSubscriptionPlan;
+    const metaExpectedCentavos = Number(sessionData.metadata?.expectedCentavos || -1);
+    const metaPromoCode = String(sessionData.metadata?.promoCode || '').trim() || undefined;
+    const currencyOk = String(sessionData.currency || '').toLowerCase() === 'php';
+
+    if (
+      metaKind !== 'choy_subscription' ||
+      metaUserId !== user.id ||
+      !currencyOk ||
+      (requestedSubTxId && metaSubTxId !== requestedSubTxId) ||
+      (metaPlan !== 'starter' &&
+        metaPlan !== 'choy_pro_monthly' &&
+        metaPlan !== 'choy_pro_annual' &&
+        metaPlan !== 'vip_supporter')
+    ) {
+      return res.status(400).json({ error: 'Stripe Checkout Session does not match your subscription.' });
+    }
+
+    const pending = metaSubTxId ? pendingStripeSubscriptions.get(metaSubTxId) : undefined;
+    if (pending && (pending.userId !== user.id || pending.plan !== metaPlan)) {
+      return res.status(403).json({ error: 'Subscription verification mismatch.' });
+    }
+    const expectedCentavos = pending ? pending.expectedCentavos : metaExpectedCentavos;
+
+    if (
+      sessionData.payment_status === 'paid' &&
+      Number.isFinite(expectedCentavos) &&
+      expectedCentavos > 0 &&
+      Number(sessionData.amount_total) === expectedCentavos
+    ) {
+      const result = await applyStripeSubscriptionActivation({
+        userId: user.id,
+        plan: metaPlan,
+        sessionId: sessionData.id || sessionId,
+        paidCentavos: expectedCentavos,
+        promoCode: pending?.promoCode || metaPromoCode,
+        actorLabel: 'Stripe Checkout',
+      });
+      if (metaSubTxId) pendingStripeSubscriptions.delete(metaSubTxId);
+      return res.json({
+        ok: true,
+        paid: true,
+        alreadyProcessed: result.alreadyProcessed,
+        userDashboard: sanitizeUserDashboardForClient(result.dash),
+      });
+    }
+
+    return res.json({
+      ok: true,
+      paid: false,
+      paymentStatus: sessionData.payment_status || sessionData.status || 'unpaid',
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to verify Stripe subscription payment.',
+    });
+  }
+});
+
 app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
@@ -3138,11 +5166,435 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
     const makeTxId = () => `tx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
     const prependTx = (list: WalletTxItem[], item: WalletTxItem): WalletTxItem[] => [item, ...list].slice(0, 60);
 
+    if (
+      action === 'daily_claim' ||
+      action === 'claim_daily' ||
+      action === 'choy_wallet_daily' ||
+      action === 'choy_wallet_daily_claim' ||
+      action === 'claim_daily_coins' ||
+      action === 'free_daily_coins'
+    ) {
+      return res.status(400).json({ error: 'Daily free coins have been permanently removed.' });
+    }
+
     if (action === 'toggle_public_name') {
       dash.publicShowName = Boolean(req.body?.publicShowName);
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'toggle_bookmark_post') {
+      const mode = req.body?.mode === 'clear_all' ? 'clear_all' : req.body?.mode === 'remove' ? 'remove' : 'toggle';
+      const existing = Array.isArray(dash.bookmarkedPostIds) ? [...dash.bookmarkedPostIds] : [];
+
+      if (mode === 'clear_all') {
+        dash.bookmarkedPostIds = [];
+        const saved = await store.saveUserDashboard(dash);
+        return res.json({
+          ok: true,
+          bookmarked: false,
+          bookmarkedPostIds: [],
+          userDashboard: sanitizeUserDashboardForClient(saved),
+        });
+      }
+
+      const postId = typeof req.body?.postId === 'string' ? req.body.postId.trim().slice(0, 80) : '';
+      if (!postId) {
+        return res.status(400).json({ error: 'Valid post ID is required.' });
+      }
+
+      const alreadySaved = existing.includes(postId);
+      let nextList: string[];
+      let bookmarked: boolean;
+
+      if (alreadySaved || mode === 'remove') {
+        nextList = existing.filter((id) => id !== postId);
+        bookmarked = false;
+      } else {
+        const allPosts = await store.listPosts();
+        const targetPost = allPosts.find((p) => p.id === postId);
+        if (!targetPost) {
+          return res.status(404).json({ error: 'Post not found.' });
+        }
+        nextList = [postId, ...existing.filter((id) => id !== postId)].slice(0, 200);
+        bookmarked = true;
+      }
+
+      dash.bookmarkedPostIds = nextList;
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        bookmarked,
+        bookmarkedPostIds: saved.bookmarkedPostIds || [],
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'set_wallet_pin') {
+      const newPin = String(req.body?.walletPin || '').trim();
+      const currentPin = String(req.body?.currentWalletPin || '').trim();
+      if (!/^\d{4,6}$/.test(newPin)) {
+        return res.status(400).json({ error: 'Wallet PIN must be 4 to 6 numeric digits.' });
+      }
+      if (dash.walletPinHash) {
+        const lockCheck = checkWalletPinRateLimit(user.id);
+        if (!lockCheck.allowed) {
+          return res.status(429).json({
+            error: `Too many incorrect PIN attempts. Try again in ${lockCheck.retryAfterSec}s.`,
+            retryAfterSec: lockCheck.retryAfterSec,
+          });
+        }
+        if (!currentPin || !verifyPin(currentPin, dash.walletPinHash)) {
+          const failState = recordWalletPinFailure(user.id);
+          return res.status(403).json({
+            error:
+              failState.retryAfterSec > 0
+                ? `Too many incorrect PIN attempts. Try again in ${failState.retryAfterSec}s.`
+                : `Current Wallet PIN is incorrect. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+            retryAfterSec: failState.retryAfterSec,
+          });
+        }
+        clearWalletPinFailures(user.id);
+      }
+      dash.walletPinHash = hashPin(newPin);
+      dash.hasWalletPin = true;
+      dash.walletPinLockEnabled = true;
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        unlocked: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'verify_wallet_pin') {
+      const candidatePin = String(req.body?.walletPin || '').trim();
+      if (!dash.walletPinHash) {
+        return res.status(400).json({ error: 'No Wallet PIN has been set yet. Create a 4–6 digit PIN first.' });
+      }
+      const lockCheck = checkWalletPinRateLimit(user.id);
+      if (!lockCheck.allowed) {
+        return res.status(429).json({
+          error: `Too many incorrect PIN attempts. Please wait ${lockCheck.retryAfterSec}s before trying again.`,
+          retryAfterSec: lockCheck.retryAfterSec,
+        });
+      }
+      if (!/^\d{4,6}$/.test(candidatePin) || !verifyPin(candidatePin, dash.walletPinHash)) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error:
+            failState.retryAfterSec > 0
+              ? `Too many incorrect PIN attempts. Wallet locked for ${failState.retryAfterSec}s.`
+              : `Incorrect Wallet PIN. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+      clearWalletPinFailures(user.id);
+      return res.json({
+        ok: true,
+        unlocked: true,
+        userDashboard: sanitizeUserDashboardForClient(dash),
+      });
+    }
+
+    if (action === 'toggle_wallet_pin_lock') {
+      const nextEnabled = Boolean(req.body?.enabled);
+      const currentPin = String(req.body?.walletPin || '').trim();
+      if (!nextEnabled && dash.walletPinHash) {
+        const lockCheck = checkWalletPinRateLimit(user.id);
+        if (!lockCheck.allowed) {
+          return res.status(429).json({
+            error: `Too many incorrect PIN attempts. Try again in ${lockCheck.retryAfterSec}s.`,
+            retryAfterSec: lockCheck.retryAfterSec,
+          });
+        }
+        if (!currentPin || !verifyPin(currentPin, dash.walletPinHash)) {
+          const failState = recordWalletPinFailure(user.id);
+          return res.status(403).json({
+            error:
+              failState.retryAfterSec > 0
+                ? `Too many incorrect PIN attempts. Try again in ${failState.retryAfterSec}s.`
+                : `Enter your current Wallet PIN to disable Wallet PIN Lock.`,
+            retryAfterSec: failState.retryAfterSec,
+          });
+        }
+        clearWalletPinFailures(user.id);
+      }
+      dash.walletPinLockEnabled = nextEnabled;
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'wallet_biometric_challenge') {
+      const purpose = req.body?.purpose === 'register' ? 'register' : req.body?.purpose === 'unlock' ? 'unlock' : '';
+      if (!purpose) {
+        return res.status(400).json({ error: 'Invalid biometric challenge purpose.' });
+      }
+      if (!dash.walletPinHash) {
+        return res.status(400).json({ error: 'Set a 4–6 digit Wallet PIN first before using Biometric Unlock.' });
+      }
+      const lockCheck = checkWalletPinRateLimit(user.id);
+      if (!lockCheck.allowed) {
+        return res.status(429).json({
+          error: `Too many failed unlock attempts. Please wait ${lockCheck.retryAfterSec}s.`,
+          retryAfterSec: lockCheck.retryAfterSec,
+        });
+      }
+      if (purpose === 'register') {
+        const currentPin = String(req.body?.currentWalletPin || '').trim();
+        if (!/^\d{4,6}$/.test(currentPin) || !verifyPin(currentPin, dash.walletPinHash)) {
+          const failState = recordWalletPinFailure(user.id);
+          return res.status(403).json({
+            error:
+              failState.retryAfterSec > 0
+                ? `Too many incorrect PIN attempts. Try again in ${failState.retryAfterSec}s.`
+                : `Incorrect Wallet PIN. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+            retryAfterSec: failState.retryAfterSec,
+          });
+        }
+      }
+      if (
+        purpose === 'unlock' &&
+        (!dash.walletBiometricEnabled || !dash.walletBiometricCredentialId || !dash.walletBiometricPublicKeySpki)
+      ) {
+        return res.status(400).json({ error: 'Biometric Unlock is not currently enabled on this account.' });
+      }
+      const challenge = crypto.randomBytes(32).toString('base64url');
+      walletBiometricChallenges.set(user.id, {
+        challenge,
+        purpose,
+        expiresAtMs: Date.now() + WALLET_BIOMETRIC_CHALLENGE_TTL_MS,
+      });
+      return res.json({
+        ok: true,
+        challenge,
+        credentialId: purpose === 'unlock' ? dash.walletBiometricCredentialId : undefined,
+        user: { id: user.id, name: user.name },
+      });
+    }
+
+    if (action === 'wallet_biometric_register') {
+      if (!dash.walletPinHash) {
+        return res.status(400).json({ error: 'Create a 4–6 digit Wallet PIN before enabling Biometric Unlock.' });
+      }
+      const lockCheck = checkWalletPinRateLimit(user.id);
+      if (!lockCheck.allowed) {
+        return res.status(429).json({
+          error: `Too many incorrect attempts. Try again in ${lockCheck.retryAfterSec}s.`,
+          retryAfterSec: lockCheck.retryAfterSec,
+        });
+      }
+      const currentPin = String(req.body?.currentWalletPin || '').trim();
+      if (!/^\d{4,6}$/.test(currentPin) || !verifyPin(currentPin, dash.walletPinHash)) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error:
+            failState.retryAfterSec > 0
+              ? `Too many incorrect PIN attempts. Try again in ${failState.retryAfterSec}s.`
+              : `Enter your current Wallet PIN to enroll Biometric Unlock. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      const challengeCheck = consumeBiometricChallenge(user.id, 'register');
+      if (!challengeCheck.ok) {
+        return res.status(400).json({ error: challengeCheck.error });
+      }
+
+      const credentialId = typeof req.body?.credentialId === 'string' ? req.body.credentialId.trim() : '';
+      const clientDataBuf = fromBase64UrlStrict(req.body?.clientDataJSON, 8192);
+      const spkiBuf = fromBase64UrlStrict(req.body?.publicKeySpki, 2048);
+      const algorithm = Number(req.body?.algorithm);
+      const deviceLabel =
+        typeof req.body?.deviceLabel === 'string' && req.body.deviceLabel.trim()
+          ? req.body.deviceLabel.trim().slice(0, 60)
+          : 'Device Biometrics';
+
+      if (!credentialId || credentialId.length < 16 || credentialId.length > 512 || !/^[A-Za-z0-9_-]+$/.test(credentialId)) {
+        return res.status(400).json({ error: 'Invalid biometric credential identifier.' });
+      }
+      if (!clientDataBuf || !spkiBuf || (algorithm !== -7 && algorithm !== -257)) {
+        return res.status(400).json({ error: 'Unsupported or malformed biometric public key payload.' });
+      }
+
+      let clientData: { type?: string; challenge?: string; origin?: string };
+      try {
+        clientData = JSON.parse(clientDataBuf.toString('utf8')) as {
+          type?: string;
+          challenge?: string;
+          origin?: string;
+        };
+      } catch {
+        return res.status(400).json({ error: 'Invalid biometric clientDataJSON.' });
+      }
+
+      const originCheck = verifyWebAuthnOrigin(clientData.origin, req);
+      if (
+        clientData.type !== 'webauthn.create' ||
+        typeof clientData.challenge !== 'string' ||
+        !timingSafeStringEqual(clientData.challenge, challengeCheck.challenge) ||
+        !originCheck.ok
+      ) {
+        return res.status(403).json({ error: 'Biometric enrollment challenge or origin verification failed.' });
+      }
+
+      try {
+        const pubKey = crypto.createPublicKey({ key: spkiBuf, format: 'der', type: 'spki' });
+        if (algorithm === -7 && pubKey.asymmetricKeyType !== 'ec') {
+          return res.status(400).json({ error: 'Biometric key algorithm mismatch (expected EC key).' });
+        }
+        if (algorithm === -257 && pubKey.asymmetricKeyType !== 'rsa') {
+          return res.status(400).json({ error: 'Biometric key algorithm mismatch (expected RSA key).' });
+        }
+      } catch {
+        return res.status(400).json({ error: 'Could not validate biometric public key.' });
+      }
+
+      clearWalletPinFailures(user.id);
+      dash.walletBiometricCredentialId = credentialId;
+      dash.walletBiometricPublicKeySpki = spkiBuf.toString('base64url');
+      dash.walletBiometricAlgorithm = algorithm;
+      dash.walletBiometricDeviceLabel = deviceLabel;
+      dash.walletBiometricEnrolledAt = now;
+      dash.walletBiometricEnabled = true;
+      dash.hasWalletBiometric = true;
+      dash.walletPinLockEnabled = true;
+
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'wallet_biometric_verify') {
+      const lockCheck = checkWalletPinRateLimit(user.id);
+      if (!lockCheck.allowed) {
+        return res.status(429).json({
+          error: `Too many failed unlock attempts. Wallet locked for ${lockCheck.retryAfterSec}s.`,
+          retryAfterSec: lockCheck.retryAfterSec,
+        });
+      }
+      if (!dash.walletBiometricEnabled || !dash.walletBiometricCredentialId || !dash.walletBiometricPublicKeySpki) {
+        return res.status(400).json({ error: 'Biometric Unlock is not enabled. Use your Wallet PIN instead.' });
+      }
+
+      const challengeCheck = consumeBiometricChallenge(user.id, 'unlock');
+      if (!challengeCheck.ok) {
+        return res.status(400).json({ error: challengeCheck.error });
+      }
+
+      const credentialId = typeof req.body?.credentialId === 'string' ? req.body.credentialId.trim() : '';
+      const clientDataBuf = fromBase64UrlStrict(req.body?.clientDataJSON, 8192);
+      const authDataBuf = fromBase64UrlStrict(req.body?.authenticatorData, 4096);
+      const signatureBuf = fromBase64UrlStrict(req.body?.signature, 1024);
+
+      if (
+        !credentialId ||
+        !timingSafeStringEqual(credentialId, dash.walletBiometricCredentialId) ||
+        !clientDataBuf ||
+        !authDataBuf ||
+        !signatureBuf
+      ) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error: 'Biometric verification failed. Please try again or enter your Wallet PIN.',
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      let clientData: { type?: string; challenge?: string; origin?: string };
+      try {
+        clientData = JSON.parse(clientDataBuf.toString('utf8')) as {
+          type?: string;
+          challenge?: string;
+          origin?: string;
+        };
+      } catch {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error: 'Malformed biometric assertion data.',
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      const originCheck = verifyWebAuthnOrigin(clientData.origin, req);
+      if (
+        clientData.type !== 'webauthn.get' ||
+        typeof clientData.challenge !== 'string' ||
+        !timingSafeStringEqual(clientData.challenge, challengeCheck.challenge) ||
+        !originCheck.ok ||
+        !verifyWebAuthnAuthenticatorData(authDataBuf, originCheck.hostname)
+      ) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error: 'Biometric verification could not be confirmed on this device. Use your Wallet PIN instead.',
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      let signatureValid = false;
+      try {
+        const spkiBuf = fromBase64UrlStrict(dash.walletBiometricPublicKeySpki, 2048);
+        if (spkiBuf) {
+          const publicKey = crypto.createPublicKey({ key: spkiBuf, format: 'der', type: 'spki' });
+          const clientDataHash = crypto.createHash('sha256').update(clientDataBuf).digest();
+          const signedPayload = Buffer.concat([authDataBuf, clientDataHash]);
+          signatureValid = crypto.verify('sha256', signedPayload, publicKey, signatureBuf);
+        }
+      } catch {
+        signatureValid = false;
+      }
+
+      if (!signatureValid) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error:
+            failState.retryAfterSec > 0
+              ? `Too many failed unlock attempts. Wallet locked for ${failState.retryAfterSec}s.`
+              : 'Biometric signature verification failed. Enter your Wallet PIN to unlock.',
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+
+      clearWalletPinFailures(user.id);
+      return res.json({
+        ok: true,
+        unlocked: true,
+        userDashboard: sanitizeUserDashboardForClient(dash),
+      });
+    }
+
+    if (action === 'wallet_biometric_toggle') {
+      if (!dash.walletBiometricCredentialId || !dash.walletBiometricPublicKeySpki) {
+        return res.status(400).json({ error: 'Enroll Fingerprint or Face ID first before toggling Biometric Unlock.' });
+      }
+      dash.walletBiometricEnabled = Boolean(req.body?.enabled);
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'wallet_biometric_remove') {
+      dash.walletBiometricEnabled = false;
+      dash.hasWalletBiometric = false;
+      dash.walletBiometricCredentialId = undefined;
+      dash.walletBiometricPublicKeySpki = undefined;
+      dash.walletBiometricAlgorithm = undefined;
+      dash.walletBiometricDeviceLabel = undefined;
+      dash.walletBiometricEnrolledAt = undefined;
+      walletBiometricChallenges.delete(user.id);
+      const saved = await store.saveUserDashboard(dash);
+      return res.json({
+        ok: true,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
     }
 
     if (action === 'wallet_topup') {
@@ -3161,7 +5613,16 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
-      return res.json({ ok: true, userDashboard: saved });
+      await store.recordChoyBankFlow({
+        asset: 'wallet',
+        direction: 'user_in',
+        amount,
+        userId: user.id,
+        userName: user.name,
+        source: 'wallet_topup',
+        note: note || `User Choy Wallet Cash-In by ${user.name}`,
+      });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'set_withdrawal_pin') {
@@ -3172,8 +5633,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       dash.withdrawalPinHash = hashPin(newPin);
       dash.hasWithdrawalPin = true;
       const saved = await store.saveUserDashboard(dash);
-      const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-      return res.json({ ok: true, userDashboard: { ...safeDash, hasWithdrawalPin: true } });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'update_cover_photo') {
@@ -3182,8 +5642,17 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       dash.coverPhotoUrl = cleanCover || undefined;
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-      return res.json({ ok: true, userDashboard: safeDash });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'confirm_age_18') {
+      // Irreversible 18+ authorization lock: once confirmed, cannot be unchecked.
+      if (!dash.age18ConfirmedAt) {
+        dash.age18ConfirmedAt = now;
+        const saved = await store.saveUserDashboard(dash);
+        return res.json({ ok: true, age18ConfirmedAt: saved.age18ConfirmedAt, userDashboard: sanitizeUserDashboardForClient(saved) });
+      }
+      return res.json({ ok: true, age18ConfirmedAt: dash.age18ConfirmedAt, userDashboard: sanitizeUserDashboardForClient(dash) });
     }
 
     if (action === 'save_media_folders') {
@@ -3211,8 +5680,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       });
       dash.mediaFolders = sanitizedFolders;
       const saved = await store.saveUserDashboard(dash);
-      const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-      return res.json({ ok: true, userDashboard: safeDash });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'wallet_withdraw') {
@@ -3259,6 +5727,10 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       if (dash.walletBalance < amount) {
         return res.status(400).json({ error: 'Insufficient Wallet balance.' });
       }
+      const withdrawOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'withdrawal', req.body?.otpToken);
+      if (!withdrawOtpCheck.ok) {
+        return res.status(403).json({ error: withdrawOtpCheck.error });
+      }
       const balanceBefore = dash.walletBalance;
       dash.walletBalance = Math.round((dash.walletBalance - amount) * 100) / 100;
       const reqId = `wd_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
@@ -3286,9 +5758,17 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         createdAt: now,
       });
       const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'wallet',
+        direction: 'user_out',
+        amount,
+        userId: user.id,
+        userName: user.name,
+        source: 'wallet_withdraw',
+        note: `User Choy Wallet Cash-Out (${walletType} • ${accountNumber} • ${receiverName})`,
+      });
       broadcastSync('users');
-      const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-      return res.json({ ok: true, userDashboard: safeDash, withdrawalId: reqId });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved), withdrawalId: reqId });
     }
 
     if (action === 'wallet_transfer') {
@@ -3297,6 +5777,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       const recipientId = typeof req.body?.recipientId === 'string' ? req.body.recipientId.trim() : '';
       const amount = Math.round(Number(req.body?.amount) * 100) / 100;
       const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 120) : '';
+      const transactionPin = typeof req.body?.transactionPin === 'string' ? req.body.transactionPin.trim() : '';
       if (!recipientId || recipientId === user.id) {
         return res.status(400).json({ error: 'Select a valid member to transfer to.' });
       }
@@ -3308,49 +5789,124 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       if (!recipient) {
         return res.status(404).json({ error: 'Recipient user not found.' });
       }
-      if (walletType === 'wallet') {
-        if (dash.walletBalance < amount) {
-          return res.status(400).json({ error: 'Insufficient Wallet balance.' });
-        }
-        dash.walletBalance = Math.round((dash.walletBalance - amount) * 100) / 100;
-      } else {
-        const programsCfg = await store.getChoyProgramsConfig();
-        if (!programsCfg.choyWallet.allowTransfers && user.role !== 'admin') {
-          return res.status(403).json({ error: 'CHOY Coin transfers are currently paused by Admin.' });
-        }
-        if (dash.choyWalletBalance < amount) {
-          return res.status(400).json({ error: 'Insufficient Choy Wallet balance.' });
-        }
-        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - amount) * 100) / 100;
-      }
-      dash.transactions = prependTx(dash.transactions, {
-        id: makeTxId(),
-        walletType,
-        kind: 'transfer_out',
-        amount: -amount,
-        note: note || `Sent to ${recipient.name}`,
-        counterparty: recipient.name,
-        createdAt: now,
-      });
-      const saved = await store.saveUserDashboard(dash);
+      const senderRecord = await store.getUserById(user.id);
 
-      const recipientDash = await store.getUserDashboard(recipient.id);
-      if (walletType === 'wallet') {
-        recipientDash.walletBalance = Math.round((recipientDash.walletBalance + amount) * 100) / 100;
-      } else {
-        recipientDash.choyWalletBalance = Math.round((recipientDash.choyWalletBalance + amount) * 100) / 100;
-      }
-      recipientDash.transactions = prependTx(recipientDash.transactions, {
-        id: makeTxId(),
-        walletType,
-        kind: 'transfer_in',
-        amount,
-        note: note || `Received from ${user.name}`,
-        counterparty: user.name,
-        createdAt: now,
+      const transferOutcome = await runWithLock(`user:${user.id}`, async () => {
+        const freshDash = await store.getUserDashboard(user.id);
+        if (freshDash.walletPinLockEnabled !== false) {
+          if (!transactionPin) {
+            return {
+              error: 'Enter your 4-6 digit Wallet PIN (or Login PIN) to confirm this transfer.',
+              status: 403 as const,
+            };
+          }
+          const expectedHash = freshDash.walletPinHash || freshDash.withdrawalPinHash || senderRecord?.pinHash;
+          if (!expectedHash || !verifyPin(transactionPin, expectedHash)) {
+            return {
+              error: 'Incorrect Transaction PIN. Transfer cancelled to protect your wallet.',
+              status: 403 as const,
+            };
+          }
+        }
+        const vipPerkApplied = isVipCrownActive(freshDash);
+        const feeApplied = calcTransferFee(amount, walletType, vipPerkApplied);
+        const totalDebit = Math.round((amount + feeApplied) * 100) / 100;
+
+        if (walletType === 'wallet') {
+          if (freshDash.walletBalance < totalDebit) {
+            return {
+              error: feeApplied > 0
+                ? `Insufficient Cash Wallet balance (Need ₱${totalDebit.toFixed(2)} including ₱${feeApplied.toFixed(2)} fee).`
+                : 'Insufficient Wallet balance.',
+              status: 400 as const,
+            };
+          }
+          freshDash.walletBalance = Math.round((freshDash.walletBalance - totalDebit) * 100) / 100;
+        } else {
+          const programsCfg = await store.getChoyProgramsConfig();
+          if (!programsCfg.choyWallet.allowTransfers && user.role !== 'admin') {
+            return { error: 'CHOY Coin transfers are currently paused by Admin.', status: 403 as const };
+          }
+          if (freshDash.choyWalletBalance < totalDebit) {
+            return {
+              error: feeApplied > 0
+                ? `Insufficient Choy Wallet balance (Need ${totalDebit.toLocaleString()} CHOY including ${feeApplied} CHOY fee).`
+                : 'Insufficient Choy Wallet balance.',
+              status: 400 as const,
+            };
+          }
+          freshDash.choyWalletBalance = Math.round((freshDash.choyWalletBalance - totalDebit) * 100) / 100;
+        }
+        const feeLabel =
+          feeApplied > 0
+            ? ` (incl. ${walletType === 'wallet' ? `₱${feeApplied.toFixed(2)}` : `${feeApplied} CHOY`} transfer fee)`
+            : vipPerkApplied
+            ? ' (VIP Crown ₱0 Fee ✓)'
+            : '';
+        const txId = makeTxId();
+        freshDash.transactions = prependTx(freshDash.transactions, {
+          id: txId,
+          walletType,
+          kind: 'transfer_out',
+          amount: -totalDebit,
+          note: `${note || `Sent to ${recipient.name}`}${feeLabel}`,
+          counterparty: recipient.name,
+          createdAt: now,
+        });
+        const saved = await store.saveUserDashboard(freshDash);
+        return { saved, feeApplied, vipPerkApplied, totalDebit, txId };
       });
-      await store.saveUserDashboard(recipientDash);
-      return res.json({ ok: true, userDashboard: saved });
+
+      if ('error' in transferOutcome) {
+        return res.status(transferOutcome.status ?? 400).json({ error: transferOutcome.error });
+      }
+
+      await runWithLock(`user:${recipient.id}`, async () => {
+        const recipientDash = await store.getUserDashboard(recipient.id);
+        if (walletType === 'wallet') {
+          recipientDash.walletBalance = Math.round((recipientDash.walletBalance + amount) * 100) / 100;
+        } else {
+          recipientDash.choyWalletBalance = Math.round((recipientDash.choyWalletBalance + amount) * 100) / 100;
+        }
+        recipientDash.transactions = prependTx(recipientDash.transactions, {
+          id: makeTxId(),
+          walletType,
+          kind: 'transfer_in',
+          amount,
+          note: note || `Received from ${user.name}`,
+          counterparty: user.name,
+          createdAt: now,
+        });
+        await store.saveUserDashboard(recipientDash);
+      });
+      void store.addUserNotification(recipient.id, {
+        title: walletType === 'choy_wallet' ? 'Choy Coins Received' : 'Cash Received',
+        message: `${user.name} sent you ${
+          walletType === 'choy_wallet' ? `${amount.toLocaleString()} CHOY` : `₱${amount.toFixed(2)}`
+        }${note ? ` — "${note}"` : ''}.`,
+        category: 'wallet',
+        linkTab: 'dashboard',
+      });
+      broadcastSync('users');
+      return res.json({
+        ok: true,
+        feeApplied: transferOutcome.feeApplied,
+        vipPerkApplied: transferOutcome.vipPerkApplied,
+        receipt: {
+          id: transferOutcome.txId,
+          createdAt: now,
+          walletType,
+          kind: 'transfer_out',
+          amount,
+          feeApplied: transferOutcome.feeApplied,
+          totalAmount: transferOutcome.totalDebit,
+          vipPerkApplied: transferOutcome.vipPerkApplied,
+          senderName: user.name,
+          counterparty: recipient.name,
+          note: note || `Transfer to ${recipient.name}`,
+        },
+        userDashboard: sanitizeUserDashboardForClient(transferOutcome.saved),
+      });
     }
 
     if (action === 'choy_wallet_convert') {
@@ -3395,47 +5951,183 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         ...dash.transactions,
       ].slice(0, 60);
       const saved = await store.saveUserDashboard(dash);
-      return res.json({ ok: true, userDashboard: saved });
+      await store.recordChoyBankFlow({
+        asset: 'wallet',
+        direction: 'user_out',
+        amount: phpAmount,
+        userId: user.id,
+        userName: user.name,
+        source: 'convert_to_coins',
+        note: `Converted ₱${phpAmount.toFixed(2)} Choy Wallet → ${choyCoins} Choy Coins`,
+      });
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: choyCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'convert_to_coins',
+        note: `Issued ${choyCoins} Choy Coins from ₱${phpAmount.toFixed(2)} Choy Wallet`,
+      });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
-    const resolvePromoDiscount = (
-      promos: Array<{
-        code: string;
-        discountType: 'percent' | 'fixed';
-        discountValue: number;
-        appliesTo: 'all' | 'marketplace' | 'subscription';
-        minSpend: number;
-        active: boolean;
-        expiresAt?: string;
-      }>,
-      rawCode: unknown,
-      scope: 'marketplace' | 'subscription',
-      baseAmount: number
-    ): { code?: string; discount: number; finalAmount: number; error?: string } => {
-      const code = typeof rawCode === 'string' ? rawCode.trim().toUpperCase() : '';
-      if (!code) return { discount: 0, finalAmount: baseAmount };
-      const promo = promos.find((p) => p.code.toUpperCase() === code && p.active);
-      if (!promo) return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" is invalid or inactive.` };
-      if (promo.appliesTo !== 'all' && promo.appliesTo !== scope) {
-        return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" does not apply to ${scope}.` };
-      }
-      if (promo.expiresAt) {
-        const expMs = Date.parse(promo.expiresAt);
-        if (Number.isFinite(expMs) && expMs < Date.now()) {
-          return { discount: 0, finalAmount: baseAmount, error: `Promo code "${code}" has expired.` };
+    if (action === 'choy_wallet_redeem') {
+      const programsCfg = await store.getChoyProgramsConfig();
+      const rate = programsCfg.choyWallet.conversionRate || 10;
+      const mode = req.body?.mode === 'catalog' ? 'catalog' : 'to_wallet';
+
+      if (mode === 'to_wallet') {
+        if (!programsCfg.choyWallet.allowConvert && user.role !== 'admin') {
+          return res.status(403).json({ error: 'CHOY Wallet conversion/redemption is currently paused by Admin.' });
         }
+        const choyAmount = Math.round(Number(req.body?.choyAmount ?? req.body?.amount) * 100) / 100;
+        if (!Number.isFinite(choyAmount) || choyAmount <= 0) {
+          return res.status(400).json({ error: 'Enter a valid CHOY Coin amount to redeem.' });
+        }
+        const phpAmount = Math.round((choyAmount / rate) * 100) / 100;
+        if (!Number.isFinite(phpAmount) || phpAmount < 1) {
+          return res.status(400).json({ error: `Minimum redemption is ${rate} CHOY (₱1.00).` });
+        }
+        if (phpAmount > programsCfg.choyWallet.maxConvertPhp) {
+          return res.status(400).json({ error: `Maximum single redemption is ₱${programsCfg.choyWallet.maxConvertPhp.toLocaleString()} (${(programsCfg.choyWallet.maxConvertPhp * rate).toLocaleString()} CHOY).` });
+        }
+        if (dash.choyWalletBalance < choyAmount) {
+          return res.status(400).json({ error: `Insufficient Choy Wallet balance (Need ${choyAmount.toLocaleString()} CHOY).` });
+        }
+        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - choyAmount) * 100) / 100;
+        dash.walletBalance = Math.round((dash.walletBalance + phpAmount) * 100) / 100;
+        dash.transactions = [
+          {
+            id: makeTxId(),
+            walletType: 'choy_wallet' as const,
+            kind: 'convert' as const,
+            amount: -choyAmount,
+            note: `Redeemed ${choyAmount} CHOY → ₱${phpAmount.toFixed(2)} Cash Wallet (${rate} CHOY = ₱1)`,
+            createdAt: now,
+          },
+          {
+            id: makeTxId(),
+            walletType: 'wallet' as const,
+            kind: 'convert' as const,
+            amount: phpAmount,
+            note: `Redeemed from ${choyAmount} CHOY Coins`,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        const saved = await store.saveUserDashboard(dash);
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_out',
+          amount: choyAmount,
+          userId: user.id,
+          userName: user.name,
+          source: 'redeem_coins',
+          note: `Redeemed ${choyAmount} Choy Coins → ₱${phpAmount.toFixed(2)} Choy Wallet`,
+        });
+        await store.recordChoyBankFlow({
+          asset: 'wallet',
+          direction: 'user_in',
+          amount: phpAmount,
+          userId: user.id,
+          userName: user.name,
+          source: 'redeem_coins',
+          note: `Credited ₱${phpAmount.toFixed(2)} Choy Wallet from ${choyAmount} Choy Coins`,
+        });
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
-      if (baseAmount < promo.minSpend) {
-        return { discount: 0, finalAmount: baseAmount, error: `Promo "${code}" requires minimum spend of ${promo.minSpend}.` };
+
+      const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId.trim() : '';
+      const redeemCatalog: Record<
+        string,
+        | { kind: 'wallet_credit'; title: string; costChoy: number; creditPhp: number }
+        | { kind: 'plan_pass'; title: string; costChoy: number; plan: 'starter' | 'choy_pro_monthly' | 'vip_supporter' }
+      > = {
+        voucher_50: {
+          kind: 'wallet_credit',
+          title: '₱50 GCash / Wallet Reload Voucher',
+          costChoy: Math.round(50 * rate),
+          creditPhp: 50,
+        },
+        voucher_100: {
+          kind: 'wallet_credit',
+          title: '₱100 Shopping Store Voucher',
+          costChoy: Math.round(100 * rate),
+          creditPhp: 100,
+        },
+        pass_starter: {
+          kind: 'plan_pass',
+          title: 'Starter Plan Pass (30 Days)',
+          costChoy: programsCfg.choyPro.starterChoy,
+          plan: 'starter',
+        },
+        pass_pro: {
+          kind: 'plan_pass',
+          title: 'Pro Plan Pass (30 Days)',
+          costChoy: programsCfg.choyPro.monthlyChoy,
+          plan: 'choy_pro_monthly',
+        },
+        pass_enterprise: {
+          kind: 'plan_pass',
+          title: 'Enterprise VIP Pass (30 Days)',
+          costChoy: programsCfg.choyPro.vipChoy,
+          plan: 'vip_supporter',
+        },
+        voucher_500: {
+          kind: 'wallet_credit',
+          title: '₱500 Cash Wallet Bonus Voucher',
+          costChoy: Math.round(500 * rate),
+          creditPhp: 500,
+        },
+      };
+
+      const rewardItem = redeemCatalog[itemId];
+      if (!rewardItem) {
+        return res.status(400).json({ error: 'Invalid redemption catalog reward selected.' });
       }
-      const rawDiscount =
-        promo.discountType === 'percent'
-          ? (baseAmount * promo.discountValue) / 100
-          : promo.discountValue;
-      const discount = Math.min(baseAmount, Math.max(0, Math.round(rawDiscount * 100) / 100));
-      const finalAmount = Math.max(0, Math.round((baseAmount - discount) * 100) / 100);
-      return { code: promo.code, discount, finalAmount };
-    };
+      if (dash.choyWalletBalance < rewardItem.costChoy) {
+        return res.status(400).json({
+          error: `Insufficient CHOY Wallet balance (Need ${rewardItem.costChoy.toLocaleString()} CHOY for ${rewardItem.title}).`,
+        });
+      }
+
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance - rewardItem.costChoy) * 100) / 100;
+      const newTxs: WalletTxItem[] = [
+        {
+          id: makeTxId(),
+          walletType: 'choy_wallet',
+          kind: 'reward',
+          amount: -rewardItem.costChoy,
+          note: `Redeemed: ${rewardItem.title} (-${rewardItem.costChoy.toLocaleString()} CHOY)`,
+          createdAt: now,
+        },
+      ];
+
+      if (rewardItem.kind === 'wallet_credit') {
+        dash.walletBalance = Math.round((dash.walletBalance + rewardItem.creditPhp) * 100) / 100;
+        newTxs.unshift({
+          id: makeTxId(),
+          walletType: 'wallet',
+          kind: 'reward',
+          amount: rewardItem.creditPhp,
+          note: `Redeemed Voucher Credit: ${rewardItem.title} (+₱${rewardItem.creditPhp.toFixed(2)})`,
+          createdAt: now,
+        });
+      } else {
+        dash.choyProActive = true;
+        if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
+        dash.subscriptionPlan = rewardItem.plan;
+        dash.subscriptionStatus = 'active';
+        dash.subscriptionAutoRenew = false;
+        dash.subscriptionRenewAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+      }
+
+      dash.transactions = [...newTxs, ...dash.transactions].slice(0, 60);
+      const saved = await store.saveUserDashboard(dash);
+      broadcastSync('users');
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
 
     if (action === 'activate_choy_pro') {
       const programsCfg = await store.getChoyProgramsConfig();
@@ -3445,7 +6137,11 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       const paymentMethod: 'wallet' | 'choy_wallet' =
         req.body?.paymentMethod === 'choy_wallet' ? 'choy_wallet' : 'wallet';
       if (dash.choyProActive) {
-        return res.json({ ok: true, userDashboard: dash });
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(dash) });
+      }
+      const proOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
+      if (!proOtpCheck.ok) {
+        return res.status(400).json({ error: proOtpCheck.error });
       }
       if (paymentMethod === 'wallet') {
         const baseFee = programsCfg.choyPro.monthlyPhp;
@@ -3495,7 +6191,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       }
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'update_subscription') {
@@ -3503,19 +6199,22 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       if (subAction === 'toggle_renew') {
         dash.subscriptionAutoRenew = !dash.subscriptionAutoRenew;
         const saved = await store.saveUserDashboard(dash);
-        return res.json({ ok: true, userDashboard: saved });
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
       if (subAction === 'cancel') {
         dash.subscriptionStatus = 'cancelled';
         dash.subscriptionAutoRenew = false;
+        dash.choyProActive = false;
         const saved = await store.saveUserDashboard(dash);
-        const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-        return res.json({ ok: true, userDashboard: safeDash });
+        broadcastSync('users');
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
       if (subAction === 'start_trial') {
         const rawTrialPlan = req.body?.plan;
-        const trialPlan: 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter' =
-          rawTrialPlan === 'choy_pro_annual' || rawTrialPlan === 'vip_supporter'
+        const trialPlan: 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter' =
+          rawTrialPlan === 'starter' ||
+          rawTrialPlan === 'choy_pro_annual' ||
+          rawTrialPlan === 'vip_supporter'
             ? rawTrialPlan
             : 'choy_pro_monthly';
         const pm: 'stripe_card' | 'gcash' = req.body?.paymentMethod === 'gcash' ? 'gcash' : 'stripe_card';
@@ -3525,7 +6224,11 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
             error: 'Please enter your Stripe Card holder/last-4 or GCash number to start your free trial.',
           });
         }
-        const trialEndIso = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const trialOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
+        if (!trialOtpCheck.ok) {
+          return res.status(403).json({ error: trialOtpCheck.error });
+        }
+        const trialEndIso = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
         dash.subscriptionPlan = trialPlan;
         dash.subscriptionStatus = 'trialing';
         dash.subscriptionAutoRenew = true;
@@ -3540,18 +6243,18 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
           walletType: 'wallet',
           kind: 'subscription',
           amount: 0,
-          note: `Started 30-Day Free Trial (${trialPlan}, Due Today ₱0, Auto-Deduct via ${pm === 'gcash' ? 'GCash' : 'Stripe Card'})`,
+          note: `Started 14-Day Free Trial (${trialPlan}, Due Today ₱0, Auto-Deduct via ${pm === 'gcash' ? 'GCash' : 'Stripe Card'})`,
           createdAt: now,
         });
         const saved = await store.saveUserDashboard(dash);
         broadcastSync('users');
-        const { withdrawalPinHash: _hidden, ...safeDash } = saved;
-        return res.json({ ok: true, userDashboard: safeDash });
+        return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
       }
       const programsCfg = await store.getChoyProgramsConfig();
-      type SubPlan = 'free' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
+      type SubPlan = 'free' | 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
       const rawPlan = req.body?.plan;
       const plan: SubPlan =
+        rawPlan === 'starter' ||
         rawPlan === 'choy_pro_monthly' ||
         rawPlan === 'choy_pro_annual' ||
         rawPlan === 'vip_supporter'
@@ -3562,15 +6265,14 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       }
       const paymentMethod: 'wallet' | 'choy_wallet' =
         req.body?.paymentMethod === 'choy_wallet' ? 'choy_wallet' : 'wallet';
-      const planTable: Record<SubPlan, { php: number; choy: number; days: number; label: string }> = {
-        free: { php: 0, choy: 0, days: 0, label: 'Free Starter Plan' },
-        choy_pro_monthly: { php: programsCfg.choyPro.monthlyPhp, choy: programsCfg.choyPro.monthlyChoy, days: 30, label: 'Choy Pro Monthly' },
-        choy_pro_annual: { php: programsCfg.choyPro.annualPhp, choy: programsCfg.choyPro.annualChoy, days: 365, label: 'Choy Pro Annual' },
-        vip_supporter: { php: programsCfg.choyPro.vipPhp, choy: programsCfg.choyPro.vipChoy, days: 30, label: 'VIP Supporter Pass' },
-      };
+      const planTable = getSubscriptionPlanCatalog(programsCfg);
       const planMeta = planTable[plan];
 
       if (plan !== 'free') {
+        const subOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'subscription', req.body?.otpToken);
+        if (!subOtpCheck.ok) {
+          return res.status(403).json({ error: subOtpCheck.error });
+        }
         if (paymentMethod === 'wallet') {
           const promoRes = resolvePromoDiscount(programsCfg.promos, req.body?.promoCode, 'subscription', planMeta.php);
           if (promoRes.error) return res.status(400).json({ error: promoRes.error });
@@ -3612,6 +6314,7 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
         if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
         dash.subscriptionRenewAt = new Date(Date.now() + planMeta.days * 24 * 60 * 60 * 1000).toISOString();
       } else {
+        dash.choyProActive = false;
         dash.subscriptionRenewAt = undefined;
       }
 
@@ -3620,13 +6323,13 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       dash.subscriptionAutoRenew = plan !== 'free';
       const saved = await store.saveUserDashboard(dash);
       broadcastSync('users');
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'accept_rules') {
       dash.rulesAcceptedAt = now;
       const saved = await store.saveUserDashboard(dash);
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     if (action === 'sign_acknowledgment') {
@@ -3637,12 +6340,898 @@ app.post('/api/choy/user-dashboard/action', requireAuth, async (req: AuthedReque
       dash.acknowledgmentSignedName = signedName;
       dash.acknowledgmentSignedAt = now;
       const saved = await store.saveUserDashboard(dash);
-      return res.json({ ok: true, userDashboard: saved });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'claim_daily_checkin') {
+      const checkinDate = new Date().toISOString().slice(0, 10);
+      if (dash.lastCheckinDate === checkinDate) {
+        return res.status(400).json({ error: 'Already claimed today!' });
+      }
+      const DAILY_REWARD_SCHEDULE = [10, 5, 10, 5, 20, 15, 50];
+      const currentDay = Math.max(1, Math.min(7, Number(dash.dailyCheckinDay) || 1));
+      const baseCoins = DAILY_REWARD_SCHEDULE[currentDay - 1] ?? 10;
+      const vipDoubled = isVipCrownActive(dash);
+      const addCoins = vipDoubled ? baseCoins * 2 : baseCoins;
+      const nextDay = currentDay >= 7 ? 1 : currentDay + 1;
+      const newSymbols = Array.isArray(req.body?.claimedSymbols) ? req.body.claimedSymbols.filter((s: unknown) => typeof s === 'string').slice(0, 12) : [];
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.dailyCheckinDay = nextDay;
+      dash.lastCheckinDate = checkinDate;
+      dash.claimedSymbols = newSymbols;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: `Daily Login Streak Day ${currentDay} (+${addCoins} Choy Coins${vipDoubled ? ' · 2× VIP Crown' : ''})`,
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'daily_checkin',
+        note: `Daily Check-in Reward (+${addCoins} Choy Coins${vipDoubled ? ' VIP 2x' : ''})`,
+      });
+      broadcastSync('users');
+      return res.json({
+        ok: true,
+        coinsAwarded: addCoins,
+        vipDoubled,
+        userDashboard: sanitizeUserDashboardForClient(saved),
+      });
+    }
+
+    if (action === 'claim_mystery_bonus') {
+      if (dash.mysteryBonusClaimed) {
+        return res.status(400).json({ error: 'Mystery bonus already claimed.' });
+      }
+      const symbols = Array.isArray(dash.claimedSymbols) ? dash.claimedSymbols : [];
+      if (symbols.length < 7) {
+        return res.status(400).json({ error: 'You must collect all 7 daily mystery symbols first.' });
+      }
+      const addCoins = 500;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.mysteryBonusClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: '7-Day Mystery Code Puzzle Bonus (+500 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'mystery_bonus',
+        note: '7-Day Mystery Code Bonus (+500 Choy Coins)',
+      });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'claim_profile_reward') {
+      if (dash.profileRewardClaimed) {
+        return res.status(400).json({ error: 'Profile reward already claimed.' });
+      }
+      const isFilled = Boolean(dash.kycCompleteName && dash.kycAddress && dash.kycValidIdType);
+      if (!isFilled) {
+        return res.status(400).json({ error: 'Please complete your profile info first.' });
+      }
+      const addCoins = 75;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.profileRewardClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'Profile Information Completion Reward (+75 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'profile_reward',
+        note: 'Profile Completion Reward (+75 Choy Coins)',
+      });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'claim_level_pass') {
+      const LEVEL_PASS_REWARDS_MAP: Record<number, number> = {
+        1: 25,
+        2: 50,
+        3: 75,
+        4: 100,
+        5: 125,
+        6: 150,
+        7: 200,
+        8: 250,
+        9: 350,
+        10: 450,
+        11: 500,
+        12: 750,
+        13: 10000,
+      };
+      const levelNum = Math.round(Number(req.body?.level) || 1);
+      const addCoins = LEVEL_PASS_REWARDS_MAP[levelNum];
+      if (!addCoins) {
+        return res.status(400).json({ error: 'Invalid level pass tier.' });
+      }
+      const claimedList = Array.isArray(dash.claimedLevelPasses) ? dash.claimedLevelPasses : [];
+      if (claimedList.includes(levelNum)) {
+        return res.status(400).json({ error: 'Level pass reward already claimed.' });
+      }
+      // Compute user level using exact 1:L (Cash) & 1:10L (Coins) progression starting from 0 each level
+      const txs = Array.isArray(dash.transactions) ? dash.transactions : [];
+      let cashReceivedFromTxs = 0;
+      let coinsReceivedFromTxs = 0;
+      for (const tx of txs) {
+        const amt = Number(tx.amount || 0);
+        if (amt <= 0) continue;
+        if (tx.walletType === 'wallet' && ['topup', 'transfer_in', 'reward', 'convert'].includes(tx.kind)) {
+          cashReceivedFromTxs += amt;
+        } else if (tx.walletType === 'choy_wallet' && ['topup', 'transfer_in', 'reward', 'convert'].includes(tx.kind)) {
+          coinsReceivedFromTxs += amt;
+        }
+      }
+      const effectiveCashReceived = Math.max(cashReceivedFromTxs, Number(dash.walletBalance || 0));
+      const effectiveCoinsReceived = Math.max(coinsReceivedFromTxs, Number(dash.choyWalletBalance || 0));
+      let remainingCashEquiv = effectiveCashReceived + effectiveCoinsReceived / 10;
+      let unlockedLevel = 1;
+      while (unlockedLevel < 13) {
+        const needed = unlockedLevel * 100;
+        if (remainingCashEquiv >= needed) {
+          remainingCashEquiv -= needed;
+          unlockedLevel += 1;
+        } else {
+          break;
+        }
+      }
+      if (unlockedLevel < levelNum) {
+        return res.status(400).json({ error: `Reach Level ${levelNum} first before claiming this Level Pass.` });
+      }
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.claimedLevelPasses = [...claimedList, levelNum];
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: `Level ${levelNum} Pass Reward (+${addCoins} Choy Coins)`,
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'level_pass',
+        note: `Level ${levelNum} Pass Reward (+${addCoins} Choy Coins)`,
+      });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'first_food_order') {
+      if (dash.firstFoodOrderClaimed) {
+        return res.status(400).json({ error: 'First food order bonus already claimed.' });
+      }
+      const orders = await store.listMarketplaceOrders();
+      const hasOrder = orders.some((o) => o.userId === user.id && o.status !== 'cancelled');
+      if (!hasOrder) {
+        return res.status(400).json({ error: 'Place your first food order in Marketplace first to claim +250 Choy Coins.' });
+      }
+      const addCoins = 250;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.firstFoodOrderClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'First Food Order Milestone Bonus (+250 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'first_food_order',
+        note: 'First Food Order Bonus (+250 Choy Coins)',
+      });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'first_invest') {
+      if (dash.firstInvestClaimed) {
+        return res.status(400).json({ error: 'First investment bonus already claimed.' });
+      }
+      const investments = await store.listUserInvestments();
+      const hasInvest = investments.some((inv) => inv.userId === user.id);
+      if (!hasInvest) {
+        return res.status(400).json({ error: 'Make your first investment in Invest Hub first to claim +350 Choy Coins.' });
+      }
+      const addCoins = 350;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.firstInvestClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'First Investment Milestone Bonus (+350 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'first_invest',
+        note: 'First Investment Bonus (+350 Choy Coins)',
+      });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'first_loan') {
+      if (dash.firstLoanClaimed) {
+        return res.status(400).json({ error: 'First loan bonus already claimed.' });
+      }
+      const loans = await store.listLoanApplications();
+      const hasLoan = loans.some((l) => l.userId === user.id);
+      if (!hasLoan) {
+        return res.status(400).json({ error: 'Submit your first community loan application first to claim +200 Choy Coins.' });
+      }
+      const addCoins = 200;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.firstLoanClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'First Community Loan Milestone Bonus (+200 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'first_loan',
+        note: 'First Loan Bonus (+200 Choy Coins)',
+      });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
+    }
+
+    if (action === 'first_add_music') {
+      if (dash.firstAddMusicClaimed) {
+        return res.status(400).json({ error: 'First add music reward already claimed.' });
+      }
+      const tracks = await store.listMusicTracks();
+      const hasTrack = tracks.some((t) => t.uploadedById === user.id);
+      if (!hasTrack) {
+        return res.status(400).json({ error: 'Add or upload your first MP3 music track first to claim +20 Choy Coins.' });
+      }
+      const addCoins = 20;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance + addCoins) * 100) / 100;
+      dash.firstAddMusicClaimed = true;
+      dash.transactions = prependTx(dash.transactions, {
+        id: makeTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: addCoins,
+        note: 'First Add Music Milestone Bonus (+20 Choy Coins)',
+        createdAt: now,
+      });
+      const saved = await store.saveUserDashboard(dash);
+      await store.recordChoyBankFlow({
+        asset: 'coins',
+        direction: 'user_in',
+        amount: addCoins,
+        userId: user.id,
+        userName: user.name,
+        source: 'first_add_music',
+        note: 'First Add Music Bonus (+20 Choy Coins)',
+      });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(saved) });
     }
 
     return res.status(400).json({ error: 'Unknown dashboard action.' });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update user dashboard' });
+  }
+});
+
+// ---- 5-STAR APP RATING (30-MIN AUTO PROMPT & ADMIN ANALYTICS) ----
+app.get('/api/choy/app-rating/my', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const allRatings = await store.listAppRatings();
+    const myRating = allRatings.find((r) => r.userId === user.id) || null;
+    return res.json({ ok: true, myRating });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to check rating status' });
+  }
+});
+
+app.post('/api/choy/app-rating', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin rating request blocked' });
+    }
+    const user = req.choyUser!;
+    const rawRating = Math.round(Number(req.body?.rating));
+    if (!Number.isInteger(rawRating) || rawRating < 1 || rawRating > 5) {
+      return res.status(400).json({ error: 'Please select a star rating between 1 and 5.' });
+    }
+    const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0, 400) : '';
+    const sessionMinutes = Math.max(0, Math.min(1440, Math.round(Number(req.body?.sessionMinutes) || 0)));
+    const allRatings = await store.listAppRatings();
+    const prev = allRatings.find((r) => r.userId === user.id);
+    const now = new Date().toISOString();
+    const entry: StoredAppStarRating = {
+      id: prev?.id || `rate_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+      userId: user.id,
+      userName: user.name,
+      userRole: user.role,
+      rating: rawRating as 1 | 2 | 3 | 4 | 5,
+      comment,
+      sessionMinutes,
+      createdAt: prev?.createdAt || now,
+      updatedAt: now,
+    };
+    await store.saveAppRating(entry);
+    await store.appendActivityLog({
+      category: 'system',
+      actor: user.name,
+      message: `Submitted ${rawRating}-star app rating${comment ? `: "${comment.slice(0, 80)}"` : ''}`,
+    });
+    return res.json({ ok: true, myRating: entry });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save app rating' });
+  }
+});
+
+// ---- 24-HOUR EXPIRING PROFILE ICON NOTES (SAME AS MY DAY) ----
+app.post('/api/choy/profile-note', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 100) : '';
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 12) : '';
+    if (!text) {
+      return res.status(400).json({ error: 'Please write a short note for your profile icon.' });
+    }
+    const createdAt = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const note: StoredProfileNote = {
+      userId: user.id,
+      userName: user.name,
+      text,
+      emoji: emoji || '💬',
+      createdAt,
+      expiresAt,
+    };
+    const profileNotes = await store.setUserProfileNote(note);
+    broadcastSync('users');
+    return res.json({ ok: true, note, profileNotes });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save profile note' });
+  }
+});
+
+app.delete('/api/choy/profile-note', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const profileNotes = await store.clearUserProfileNote(user.id);
+    broadcastSync('users');
+    return res.json({ ok: true, profileNotes });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to clear profile note' });
+  }
+});
+
+// ---- USER DIARY & OFFICE SUITE (BACKEND + CLOUDFLARE R2 CLOUD SYNC) ----
+const DIARY_LOCAL_DIR = path.resolve(LOCAL_MEDIA_ROOT, 'diary_files');
+const DIARY_UNLOCK_SECRET = crypto.randomBytes(32);
+
+function createDiaryUnlockToken(userId: string, pinHash: string): string {
+  const exp = Date.now() + 2 * 60 * 60 * 1000;
+  const ver = pinHash.slice(0, 12);
+  const payload = `${userId}.${ver}.${exp}`;
+  const sig = crypto.createHmac('sha256', DIARY_UNLOCK_SECRET).update(payload, 'utf8').digest('hex');
+  return Buffer.from(`${payload}.${sig}`, 'utf8').toString('base64url');
+}
+
+function verifyDiaryUnlockToken(token: string | undefined, userId: string, pinHash?: string): boolean {
+  if (!pinHash) return true;
+  if (!token || typeof token !== 'string') return false;
+  try {
+    const decoded = Buffer.from(token.trim(), 'base64url').toString('utf8');
+    const parts = decoded.split('.');
+    if (parts.length !== 4) return false;
+    const [tokUid, tokVer, tokExpStr, tokSig] = parts;
+    if (tokUid !== userId || tokVer !== pinHash.slice(0, 12)) return false;
+    const exp = Number(tokExpStr);
+    if (!Number.isFinite(exp) || Date.now() > exp) return false;
+    const payload = `${tokUid}.${tokVer}.${tokExpStr}`;
+    const expectedSig = crypto.createHmac('sha256', DIARY_UNLOCK_SECRET).update(payload, 'utf8').digest('hex');
+    return timingSafeStringEqual(tokSig, expectedSig);
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeDiaryForClient(diary: StoredUserDiary) {
+  const { pinHash, ...rest } = diary;
+  return {
+    ...rest,
+    hasPin: Boolean(pinHash),
+    r2Configured: isR2DiaryConfigured(),
+    bucketName: getR2DiaryBucket(),
+  };
+}
+
+function resolveConfinedLocalDiaryFilePath(userId: string, fileName: string): string | null {
+  const safeUserDir = userId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140);
+  if (!safeUserDir || !safeName || safeName.includes('..')) return null;
+  const userBase = path.resolve(DIARY_LOCAL_DIR, safeUserDir);
+  if (!userBase.startsWith(DIARY_LOCAL_DIR + path.sep)) return null;
+  const resolved = path.resolve(userBase, safeName);
+  if (!resolved.startsWith(userBase + path.sep)) return null;
+  return resolved;
+}
+
+async function persistDiaryWithOptionalR2Sync(diary: StoredUserDiary): Promise<{
+  diary: StoredUserDiary;
+  r2Error?: string;
+}> {
+  let working = store.normalizeUserDiary(diary.userId, diary);
+  let r2Error: string | undefined;
+  if (isR2DiaryConfigured()) {
+    try {
+      const r2Res = await saveEncryptedDiaryToR2(working.userId, working);
+      working = {
+        ...working,
+        lastR2SyncedAt: r2Res.savedAt,
+        r2Bucket: r2Res.bucket,
+      };
+    } catch (err: unknown) {
+      r2Error = err instanceof Error ? err.message : 'Cloudflare R2 sync failed';
+    }
+  }
+  const saved = await store.saveUserDiary(working);
+  return { diary: saved, r2Error };
+}
+
+async function hydrateDiaryFromR2IfNeeded(userId: string): Promise<StoredUserDiary> {
+  let localDiary = await store.getUserDiary(userId);
+  if (isR2DiaryConfigured()) {
+    try {
+      const r2Loaded = await loadEncryptedDiaryFromR2<StoredUserDiary>(userId);
+      if (r2Loaded && r2Loaded.snapshot) {
+        const remote = store.normalizeUserDiary(userId, r2Loaded.snapshot);
+        const localTs = Date.parse(localDiary.updatedAt || '') || 0;
+        const remoteTs = Date.parse(remote.updatedAt || '') || 0;
+        const isLocalFreshEmpty =
+          !localDiary.pinHash &&
+          localDiary.files.length === 0 &&
+          localDiary.keyValuePairs.length === 0 &&
+          localDiary.notes.length <= 1;
+        if (isLocalFreshEmpty || remoteTs > localTs) {
+          localDiary = await store.saveUserDiary({
+            ...remote,
+            lastR2SyncedAt: r2Loaded.savedAt,
+            r2Bucket: r2Loaded.bucket,
+          });
+        }
+      }
+    } catch {
+      // Keep local/DB copy if R2 read temporarily fails
+    }
+  }
+  return localDiary;
+}
+
+app.get('/api/choy/diary', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const diary = await hydrateDiaryFromR2IfNeeded(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    const unlocked = verifyDiaryUnlockToken(diaryToken, user.id, diary.pinHash);
+    if (!unlocked) {
+      return res.json({
+        ok: true,
+        locked: true,
+        hasPin: true,
+        r2Configured: isR2DiaryConfigured(),
+        bucketName: getR2DiaryBucket(),
+        lastR2SyncedAt: diary.lastR2SyncedAt || null,
+      });
+    }
+    return res.json({
+      ok: true,
+      locked: false,
+      diary: sanitizeDiaryForClient(diary),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load diary' });
+  }
+});
+
+app.post('/api/choy/diary/verify-pin', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const diary = await hydrateDiaryFromR2IfNeeded(user.id);
+    if (!diary.pinHash) {
+      return res.json({ ok: true, unlocked: true, diary: sanitizeDiaryForClient(diary) });
+    }
+    const rateKey = `diary_pin:${user.id}`;
+    const lockCheck = checkWalletPinRateLimit(rateKey);
+    if (!lockCheck.allowed) {
+      return res.status(429).json({
+        error: `Too many incorrect Diary PIN attempts. Try again in ${lockCheck.retryAfterSec}s.`,
+      });
+    }
+    const candidate = String(req.body?.pin || '').trim();
+    if (!candidate || !verifyPin(candidate, diary.pinHash)) {
+      const failState = recordWalletPinFailure(rateKey);
+      return res.status(403).json({
+        error:
+          failState.retryAfterSec > 0
+            ? `Too many incorrect PIN attempts. Locked for ${failState.retryAfterSec}s.`
+            : `Incorrect Diary PIN. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+      });
+    }
+    clearWalletPinFailures(rateKey);
+    const diaryToken = createDiaryUnlockToken(user.id, diary.pinHash);
+    return res.json({
+      ok: true,
+      unlocked: true,
+      diaryToken,
+      diary: sanitizeDiaryForClient(diary),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'PIN verification failed' });
+  }
+});
+
+app.post('/api/choy/diary/pin', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const diary = await store.getUserDiary(user.id);
+    const newPin = String(req.body?.newPin || '').trim();
+    const removePin = Boolean(req.body?.removePin);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    const currentPin = String(req.body?.currentPin || '').trim();
+
+    if (diary.pinHash) {
+      const hasToken = verifyDiaryUnlockToken(diaryToken, user.id, diary.pinHash);
+      const hasValidCurrentPin = Boolean(currentPin && verifyPin(currentPin, diary.pinHash));
+      if (!hasToken && !hasValidCurrentPin) {
+        return res.status(403).json({ error: 'Unlock your diary or provide your current PIN first.' });
+      }
+    }
+
+    let nextPinHash: string | undefined;
+    if (!removePin) {
+      if (newPin.length < 4 || newPin.length > 12) {
+        return res.status(400).json({ error: 'Diary PIN must be 4 to 12 characters.' });
+      }
+      nextPinHash = hashPin(newPin);
+    }
+
+    const updated = { ...diary, pinHash: nextPinHash };
+    const { diary: saved, r2Error } = await persistDiaryWithOptionalR2Sync(updated);
+    const nextToken = saved.pinHash ? createDiaryUnlockToken(user.id, saved.pinHash) : undefined;
+    return res.json({
+      ok: true,
+      diaryToken: nextToken,
+      diary: sanitizeDiaryForClient(saved),
+      r2Warning: r2Error,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update Diary PIN' });
+  }
+});
+
+app.post('/api/choy/diary/save', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const current = await store.getUserDiary(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    if (!verifyDiaryUnlockToken(diaryToken, user.id, current.pinHash)) {
+      return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+    }
+
+    const nextDiary = store.normalizeUserDiary(user.id, {
+      ...current,
+      notes: req.body?.notes !== undefined ? req.body.notes : current.notes,
+      keyValuePairs: req.body?.keyValuePairs !== undefined ? req.body.keyValuePairs : current.keyValuePairs,
+      officeDocs: req.body?.officeDocs !== undefined ? req.body.officeDocs : current.officeDocs,
+      pinHash: current.pinHash,
+      files: current.files,
+    });
+
+    const { diary: saved, r2Error } = await persistDiaryWithOptionalR2Sync(nextDiary);
+    return res.json({
+      ok: true,
+      diary: sanitizeDiaryForClient(saved),
+      r2Synced: !r2Error && isR2DiaryConfigured(),
+      r2Warning: r2Error,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save diary' });
+  }
+});
+
+app.post('/api/choy/diary/sync-r2', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+    const user = req.choyUser!;
+    const current = await store.getUserDiary(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    if (!verifyDiaryUnlockToken(diaryToken, user.id, current.pinHash)) {
+      return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+    }
+    if (!isR2DiaryConfigured()) {
+      return res.status(400).json({ error: 'Cloudflare R2 credentials are not configured on the server yet.' });
+    }
+    const r2Res = await saveEncryptedDiaryToR2(user.id, current);
+    const saved = await store.saveUserDiary({
+      ...current,
+      lastR2SyncedAt: r2Res.savedAt,
+      r2Bucket: r2Res.bucket,
+    });
+    return res.json({
+      ok: true,
+      syncedAt: r2Res.savedAt,
+      bucket: r2Res.bucket,
+      sizeBytes: r2Res.sizeBytes,
+      diary: sanitizeDiaryForClient(saved),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to sync diary to R2' });
+  }
+});
+
+app.post(
+  '/api/choy/diary/files',
+  requireAuth,
+  express.raw({ type: () => true, limit: '26mb' }),
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!isAdminMutationCsrfSafe(req)) {
+        return res.status(403).json({ error: 'Cross-origin upload blocked' });
+      }
+      const user = req.choyUser!;
+      const current = await store.getUserDiary(user.id);
+      const diaryToken = String(req.headers['x-diary-token'] || '');
+      if (!verifyDiaryUnlockToken(diaryToken, user.id, current.pinHash)) {
+        return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+      }
+
+      const contentTypeHeader = String(req.headers['content-type'] || '');
+      let fileBuffer: Buffer;
+      let originalFileName: string;
+      let fileMimeType: string;
+      let category: StoredDiaryFileItem['category'] = 'upload';
+
+      if (contentTypeHeader.includes('application/json') && Buffer.isBuffer(req.body)) {
+        const parsed = JSON.parse(req.body.toString('utf8')) as {
+          fileName?: string;
+          content?: string;
+          mimeType?: string;
+          category?: StoredDiaryFileItem['category'];
+        };
+        const rawText = typeof parsed.content === 'string' ? parsed.content : '';
+        if (!rawText) {
+          return res.status(400).json({ error: 'Document content cannot be empty.' });
+        }
+        originalFileName = sanitizeDownloadFileName(parsed.fileName, 'diary-document.txt');
+        fileMimeType = String(parsed.mimeType || 'text/plain; charset=utf-8');
+        if (parsed.category && ['word', 'sheet', 'excel', 'ppt', 'note', 'upload'].includes(parsed.category)) {
+          category = parsed.category;
+        }
+        fileBuffer = Buffer.from(rawText, 'utf8');
+      } else {
+        if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+          return res.status(400).json({ error: 'No diary file data received.' });
+        }
+        fileBuffer = req.body;
+        const rawHeaderName = req.headers['x-diary-filename']
+          ? decodeURIComponent(String(req.headers['x-diary-filename']))
+          : 'diary-file';
+        originalFileName = sanitizeDownloadFileName(rawHeaderName, 'diary-file');
+        fileMimeType = contentTypeHeader || 'application/octet-stream';
+        const rawCat = String(req.headers['x-diary-category'] || 'upload');
+        if (['word', 'sheet', 'excel', 'ppt', 'note', 'upload'].includes(rawCat)) {
+          category = rawCat as StoredDiaryFileItem['category'];
+        }
+      }
+
+      const spec = resolveDiaryFileSpec(fileMimeType, originalFileName);
+      if (!spec) {
+        return res.status(400).json({
+          error:
+            'Unsupported diary file format. Allowed: TXT, MD, CSV, JSON, HTML, PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, RTF, ZIP, images, audio, and MP4/WebM.',
+        });
+      }
+      if (!originalFileName.includes('.')) {
+        originalFileName = `${originalFileName}${spec.ext}`;
+      }
+
+      let newFileEntry: StoredDiaryFileItem;
+      if (isR2DiaryConfigured()) {
+        const uploaded = await uploadDiaryFileToR2(user.id, fileBuffer, fileMimeType, originalFileName);
+        newFileEntry = {
+          id: uploaded.fileId,
+          userId: user.id,
+          fileName: originalFileName,
+          category,
+          mimeType: uploaded.mimeType,
+          sizeBytes: uploaded.sizeBytes,
+          storageProvider: 'r2',
+          storageKey: uploaded.objectKey,
+          r2Bucket: uploaded.bucket,
+          createdAt: new Date().toISOString(),
+        };
+      } else {
+        const fileId = `df_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+        const localName = `${fileId}${spec.ext}`;
+        const localPath = resolveConfinedLocalDiaryFilePath(user.id, localName);
+        if (!localPath) {
+          return res.status(400).json({ error: 'Invalid diary storage path.' });
+        }
+        await fs.promises.mkdir(path.dirname(localPath), { recursive: true });
+        await fs.promises.writeFile(localPath, fileBuffer);
+        newFileEntry = {
+          id: fileId,
+          userId: user.id,
+          fileName: originalFileName,
+          category,
+          mimeType: spec.mime,
+          sizeBytes: fileBuffer.length,
+          storageProvider: 'local',
+          storageKey: localName,
+          createdAt: new Date().toISOString(),
+        };
+      }
+
+      const updated = {
+        ...current,
+        files: [newFileEntry, ...current.files].slice(0, 300),
+      };
+      const { diary: saved, r2Error } = await persistDiaryWithOptionalR2Sync(updated);
+      return res.status(201).json({
+        ok: true,
+        file: newFileEntry,
+        diary: sanitizeDiaryForClient(saved),
+        r2Warning: r2Error,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to save diary file';
+      return res.status(500).json({ error: msg });
+    }
+  }
+);
+
+app.get('/api/choy/diary/files/:fileId', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const fileId = String(req.params.fileId || '').trim();
+    const diary = await hydrateDiaryFromR2IfNeeded(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || req.query.dt || '');
+    if (!verifyDiaryUnlockToken(diaryToken, user.id, diary.pinHash)) {
+      return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+    }
+
+    const fileEntry = diary.files.find((f) => f.id === fileId && f.userId === user.id);
+    if (!fileEntry) {
+      return res.status(404).json({ error: 'Diary file not found.' });
+    }
+
+    const downloadName = sanitizeDownloadFileName(fileEntry.fileName, 'diary-file');
+    res.setHeader('Content-Type', fileEntry.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${downloadName}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    if (fileEntry.storageProvider === 'r2') {
+      const upstream = await fetchDiaryFileFromR2(fileEntry.storageKey);
+      if (!upstream || !upstream.ok || !upstream.body) {
+        return res.status(404).json({ error: 'Diary file could not be fetched from Cloudflare R2.' });
+      }
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as Parameters<typeof Readable.fromWeb>[0]);
+      nodeStream.pipe(res);
+      return;
+    }
+
+    const localPath = resolveConfinedLocalDiaryFilePath(user.id, fileEntry.storageKey);
+    if (!localPath || !fs.existsSync(localPath)) {
+      return res.status(404).json({ error: 'Local diary file not found.' });
+    }
+    return res.sendFile(localPath);
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to download diary file' });
+  }
+});
+
+app.delete('/api/choy/diary/files/:fileId', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin delete blocked' });
+    }
+    const user = req.choyUser!;
+    const fileId = String(req.params.fileId || '').trim();
+    const current = await store.getUserDiary(user.id);
+    const diaryToken = String(req.headers['x-diary-token'] || '');
+    if (!verifyDiaryUnlockToken(diaryToken, user.id, current.pinHash)) {
+      return res.status(403).json({ error: 'Diary is locked. Unlock with your PIN first.' });
+    }
+
+    const target = current.files.find((f) => f.id === fileId && f.userId === user.id);
+    if (!target) {
+      return res.status(404).json({ error: 'Diary file not found.' });
+    }
+
+    if (target.storageProvider === 'r2') {
+      await deleteDiaryFileFromR2(target.storageKey).catch(() => false);
+    } else {
+      const localPath = resolveConfinedLocalDiaryFilePath(user.id, target.storageKey);
+      if (localPath && fs.existsSync(localPath)) {
+        await fs.promises.unlink(localPath).catch(() => undefined);
+      }
+    }
+
+    const updated = {
+      ...current,
+      files: current.files.filter((f) => f.id !== fileId),
+    };
+    const { diary: saved, r2Error } = await persistDiaryWithOptionalR2Sync(updated);
+    return res.json({
+      ok: true,
+      diary: sanitizeDiaryForClient(saved),
+      r2Warning: r2Error,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete diary file' });
   }
 });
 
@@ -3658,6 +7247,10 @@ app.get('/api/choy/programs-config', requireAuth, async (_req: AuthedRequest, re
 app.put('/api/choy/programs-config', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
   try {
     const saved = await store.saveChoyProgramsConfig(req.body || {});
+    if (saved.featureToggles && typeof saved.featureToggles.loan === 'boolean') {
+      await store.saveLoanConfig({ enabled: saved.featureToggles.loan });
+      broadcastSync('loan');
+    }
     broadcastSync('settings');
     return res.json({ ok: true, choyProgramsConfig: saved });
   } catch (err: unknown) {
@@ -3713,16 +7306,96 @@ app.post('/api/choy/admin/wallet-topup', requireAuth, requireAdmin, async (req: 
     };
     targetDash.transactions = [tx, ...targetDash.transactions].slice(0, 60);
     const savedTarget = await store.saveUserDashboard(targetDash);
+    await store.recordChoyBankFlow({
+      asset: walletType === 'choy_wallet' ? 'coins' : 'wallet',
+      direction: mode === 'debit' ? 'user_out' : 'user_in',
+      amount,
+      userId: targetUser.id,
+      userName: targetUser.name,
+      source: mode === 'debit' ? 'admin_member_debit' : 'admin_member_credit',
+      note:
+        note ||
+        (mode === 'debit'
+          ? `Admin ${adminUser.name} deducted ${amount} from ${targetUser.name}`
+          : `Admin ${adminUser.name} issued ${amount} to ${targetUser.name}`),
+    });
     broadcastSync('users');
 
+    const safeTarget = sanitizeUserDashboardForClient(savedTarget);
     return res.json({
       ok: true,
       targetUserName: targetUser.name,
-      targetDashboard: savedTarget,
-      ...(targetUser.id === adminUser.id ? { userDashboard: savedTarget } : {}),
+      targetDashboard: safeTarget,
+      ...(targetUser.id === adminUser.id ? { userDashboard: safeTarget } : {}),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to adjust member wallet.' });
+  }
+});
+
+app.get('/api/choy/admin/member-balances', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [allUsers, allDashboards] = await Promise.all([
+      store.listUsers(true),
+      store.listAllUserDashboards(),
+    ]);
+    const dashByUserId = new Map(allDashboards.map((d) => [d.userId, d]));
+    const members = allUsers.map((u) => {
+      const dash = dashByUserId.get(u.id);
+      return {
+        id: u.id,
+        name: u.name,
+        phone: u.phone,
+        role: u.role,
+        status: u.status,
+        walletBalance: Math.max(0, Number(dash?.walletBalance || 0)),
+        choyWalletBalance: Math.max(0, Number(dash?.choyWalletBalance || 0)),
+        updatedAt: dash?.updatedAt || new Date().toISOString(),
+      };
+    });
+    const totalChoyCoins = Math.round(members.reduce((sum, m) => sum + m.choyWalletBalance, 0) * 100) / 100;
+    const totalWalletPhp = Math.round(members.reduce((sum, m) => sum + m.walletBalance, 0) * 100) / 100;
+    const nonZeroCoinUsers = members.filter((m) => m.choyWalletBalance > 0).length;
+    const nonZeroWalletUsers = members.filter((m) => m.walletBalance > 0).length;
+
+    return res.json({
+      ok: true,
+      members,
+      summary: {
+        totalUsers: members.length,
+        totalChoyCoins,
+        totalWalletPhp,
+        nonZeroCoinUsers,
+        nonZeroWalletUsers,
+      },
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load member balances.' });
+  }
+});
+
+app.post('/api/choy/admin/reset-all-coins', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const adminUser = req.choyUser!;
+    const includeCashWallet = req.body?.includeCashWallet !== false;
+    const result = await store.resetAllUserCoinsAndBalances({ includeCashWallet });
+    await store.appendActivityLog({
+      category: 'payment',
+      actor: adminUser.name,
+      message: includeCashWallet
+        ? `Reset ALL users' CHOY Coins (${result.totalChoyCleared} CHOY) and Cash Wallet (₱${result.totalWalletCleared.toFixed(2)}) to 0 across ${result.affectedUsers} account(s).`
+        : `Reset ALL users' CHOY Coins (${result.totalChoyCleared} CHOY) to 0 across ${result.affectedUsers} account(s).`,
+    });
+    const ownDashboard = await store.getUserDashboard(adminUser.id);
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      ...result,
+      includeCashWallet,
+      userDashboard: sanitizeUserDashboardForClient(ownDashboard),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to reset user coin balances.' });
   }
 });
 
@@ -3750,6 +7423,7 @@ app.patch('/api/admin/users/:id/newsfeed', requireAuth, requireAdmin, async (req
         blockedUsers: updated.blockedUsers,
         avatar: updated.avatar,
         newsfeed: updated.newsfeed,
+        readReceiptsEnabled: updated.readReceiptsEnabled !== false,
       },
     });
   } catch (err: unknown) {
@@ -4113,12 +7787,21 @@ app.post('/api/admin/r2-vault/restore', requireAuth, requireAdmin, async (req: A
       ledger: Array.isArray(s.ledger) ? s.ledger : undefined,
       knowledge: Array.isArray(s.knowledge) ? s.knowledge : undefined,
       announcements: Array.isArray(s.announcements) ? s.announcements : undefined,
+      chatGroups: Array.isArray(s.chatGroups) ? s.chatGroups : undefined,
+      userDashboards: Array.isArray(s.userDashboards) ? s.userDashboards : undefined,
+      marketplaceItems: Array.isArray(s.marketplaceItems) ? s.marketplaceItems : undefined,
+      marketplaceOrders: Array.isArray(s.marketplaceOrders) ? s.marketplaceOrders : undefined,
+      chatAngpaos: Array.isArray(s.chatAngpaos) ? s.chatAngpaos : undefined,
+      chatSplitBills: Array.isArray(s.chatSplitBills) ? s.chatSplitBills : undefined,
+      pinnedMessages: s.pinnedMessages && typeof s.pinnedMessages === 'object' ? s.pinnedMessages : undefined,
     });
     if (
       result.restoredUsersCount > 0 ||
       result.restoredLedgerCount > 0 ||
       result.restoredKnowledgeCount > 0 ||
-      result.restoredAnnouncementsCount > 0
+      result.restoredAnnouncementsCount > 0 ||
+      result.restoredDashboardsCount > 0 ||
+      result.restoredOrdersCount > 0
     ) {
       broadcastSync('all');
     }
@@ -4133,20 +7816,87 @@ app.post('/api/admin/r2-vault/restore', requireAuth, requireAdmin, async (req: A
   }
 });
 
-// Initialize GoogleGenAI client server-side
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY || '',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
+app.get('/api/admin/full-backup/export', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const snapshot = await store.exportCloudBackup();
+    return res.json({
+      ok: true,
+      app: 'ChoyChat',
+      storageMode: store.storageMode,
+      r2Configured: isR2VaultConfigured(),
+      snapshot,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to export backup' });
+  }
 });
+
+app.post('/api/admin/full-backup/import', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin backup import blocked' });
+    }
+    const raw = (req.body?.snapshot && typeof req.body.snapshot === 'object' ? req.body.snapshot : req.body) as Partial<
+      Awaited<ReturnType<typeof store.exportCloudBackup>>
+    >;
+    if (!raw || typeof raw !== 'object' || (!Array.isArray(raw.users) && !Array.isArray(raw.userDashboards))) {
+      return res.status(400).json({ error: 'Invalid ChoyChat backup JSON payload.' });
+    }
+    const result = await store.restoreCloudBackup({
+      users: Array.isArray(raw.users) ? raw.users : undefined,
+      settings: raw.settings && typeof raw.settings === 'object' ? raw.settings : undefined,
+      newsfeedConfig: raw.newsfeedConfig && typeof raw.newsfeedConfig === 'object' ? raw.newsfeedConfig : undefined,
+      ledger: Array.isArray(raw.ledger) ? raw.ledger : undefined,
+      knowledge: Array.isArray(raw.knowledge) ? raw.knowledge : undefined,
+      announcements: Array.isArray(raw.announcements) ? raw.announcements : undefined,
+      chatGroups: Array.isArray(raw.chatGroups) ? raw.chatGroups : undefined,
+      userDashboards: Array.isArray(raw.userDashboards) ? raw.userDashboards : undefined,
+      marketplaceItems: Array.isArray(raw.marketplaceItems) ? raw.marketplaceItems : undefined,
+      marketplaceOrders: Array.isArray(raw.marketplaceOrders) ? raw.marketplaceOrders : undefined,
+      chatAngpaos: Array.isArray(raw.chatAngpaos) ? raw.chatAngpaos : undefined,
+      chatSplitBills: Array.isArray(raw.chatSplitBills) ? raw.chatSplitBills : undefined,
+      pinnedMessages: raw.pinnedMessages && typeof raw.pinnedMessages === 'object' ? raw.pinnedMessages : undefined,
+    });
+    broadcastSync('all');
+    return res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to import backup JSON' });
+  }
+});
+
+// Initialize GoogleGenAI client server-side with live env lookup helper
+function getGeminiApiKey(): string {
+  return (process.env.GEMINI_API_KEY || process.env.API_KEY || '').trim();
+}
+
+function createGeminiClient(apiKey: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
+let cachedGeminiClient: GoogleGenAI | null = null;
+let cachedGeminiClientKey = '';
+
+function getGeminiClient(): GoogleGenAI {
+  const apiKey = getGeminiApiKey();
+  if (!cachedGeminiClient || cachedGeminiClientKey !== apiKey) {
+    cachedGeminiClient = createGeminiClient(apiKey);
+    cachedGeminiClientKey = apiKey;
+  }
+  return cachedGeminiClient;
+}
 
 const CHOY_APP_USAGE_GUIDE = `
 CHOY CHAT APP FEATURES & HOW TO USE GUIDE:
 1. Messages & Chats (Messages tab):
    - Send text messages, photos (tap the Camera/Photo button or attach image), videos, and voice messages in VIP Group or 1-on-1 direct chats with any user.
+   - Read Receipts & Privacy: Messages show a "Seen" / "Sent" indicator when opened; users can toggle Read Receipts on or off in the Messages toolbar or inside Settings for extra privacy.
    - Voice-to-Text Transcription: Record a voice message using the Mic button; spoken words are transcribed automatically below the audio player.
    - Reactions & Forward: Tap emoji reactions (❤️ 👍 🔥 😄) or tap the "Forward" button under any message to open the Forward dialog, search a user or room, and re-send the message content.
    - Photo Editor & Zoom: Tap any sent photo to zoom in/out; draw or crop attached images before sending.
@@ -4155,20 +7905,18 @@ CHOY CHAT APP FEATURES & HOW TO USE GUIDE:
    - Open a chat with a user (or VIP Group) and tap the Video Call button to start a real live WebRTC video call.
    - Controls during a call: Mute/unmute mic, turn camera on/off, flip front/back camera, and Hang Up.
    - Incoming calls ring continuously with an audible ringtone, vibration, and caller profile picture banner until accepted or declined.
-3. Home-Screen Push Notifications (Background Alerts):
-   - Tap "Enable Alerts" in Messages or inside the 3-dots (⋮) Menu Drawer to allow background push notifications.
-   - Once enabled (and installed to Home Screen as a PWA), you receive message popups and incoming video call alerts with caller profile icons even when the app is closed, as long as mobile data/Wi-Fi is on.
-4. Profile Picture & Change Name (Account / Profile tab or your own Profile Modal):
-   - Open Account (My Account) to tap "Add Profile Pic" / "Change Profile Pic" (or the Camera badge) to upload a photo, or "Reset Photo" to restore the default icon.
-   - Tap "Change Name" to update your display name (2–60 characters). Your updated name and photo sync automatically across posts, chats, search, and calls.
-5. Newsfeed, Videos & People:
-   - Newsfeed tab: Share text, photo, or video posts (Feed, My Day, or Video) and view posts from the community.
-   - People tab & top Search bar: Find members, view public profiles, start a message, or Block/Unblock a user.
-   - Videos tab: Watch shared chat videos with sound enabled.
-6. 3-Dots (⋮) Menu Drawer & Settings:
-   - Tap the 3-dots (⋮) button at the top right for Theme (Light / Dark / System), Font Size, Reduce Motion, Push Notification toggle, Account Delete setup, and Logout.
-7. Install as App (PWA):
-   - Tap the Install App button or browser "Add to Home Screen" for full-screen mobile app experience and reliable background alerts.
+3. Choy Loan & Loan Payment History (Loan tab):
+   - Apply for flexible community loans (30–60 days) and open "Loan Payment History" to inspect interactive Recharts visualizations of Loan Balance Paydown and Principal vs. Interest Breakdown Over Time (Stacked Area, Stacked Bar, Grouped Bar, Line, Composition Donut, Daily/Weekly/Monthly grouping, and PDF receipts).
+4. Payment Terminal & Wallet (Wallet / Payments):
+   - Supports Biometric Wallet Unlock (Fingerprint / Face ID) and Camera QR Scanner with high-contrast frame markers, flashlight toggle, 3-second auto-focus, haptic vibration, and audio chime feedback.
+5. Philippines Live PCSO Lotto Results (Games & Newsfeed):
+   - Displays live PCSO 3D Swertres, 2D EZ2, Major Lotto (6/58, 6/55, 6/49, 6/45, 6/42, 6D, 4D), and the last 5 days of dated results.
+6. GitHub Intelligence (GitHub tab):
+   - Inspect repositories, run Gemini AI security/performance reviews, sync organization repos, and use the Clone button for HTTPS/SSH/GitHub CLI commands, ZIP downloads, or cloning into your GitHub account.
+7. Home-Screen Push Notifications & PWA:
+   - Tap "Enable Alerts" in Messages or inside the 3-dots (⋮) Menu Drawer for background push notifications and install as a PWA via "Add to Home Screen".
+8. Profile Picture, Change Name & Settings:
+   - Open Account (My Account) to update your profile photo or display name, or tap the 3-dots (⋮) menu for Theme (Light / Dark / System), Font Size, Reduce Motion, Read Receipts privacy, and Logout.
 `.trim();
 
 app.post('/api/choy/ai/chat', requireAuth, async (req: AuthedRequest, res: Response) => {
@@ -4179,10 +7927,10 @@ app.post('/api/choy/ai/chat', requireAuth, async (req: AuthedRequest, res: Respo
       return res.status(400).json({ error: 'Please enter a question (max 1500 characters).' });
     }
 
-    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    const apiKey = getGeminiApiKey();
     if (!apiKey) {
       return res.status(503).json({
-        error: 'Choy AI requires GEMINI_API_KEY to be configured on the server.',
+        error: 'Choy AI is missing GEMINI_API_KEY on the server. Please add your Gemini API key in Settings > Secrets and restart.',
       });
     }
 
@@ -4191,7 +7939,8 @@ app.post('/api/choy/ai/chat', requireAuth, async (req: AuthedRequest, res: Respo
     const safeHistoryText = rawHistory
       .map((item: unknown) => {
         if (!item || typeof item !== 'object') return '';
-        const rec = item as { sender?: unknown; text?: unknown };
+        const rec = item as { sender?: unknown; text?: unknown; isError?: unknown };
+        if (rec.isError) return '';
         const role = rec.sender === 'user' ? 'User' : 'Choy AI';
         const txt = typeof rec.text === 'string' ? rec.text.trim().slice(0, 400) : '';
         return txt ? `${role}: ${txt}` : '';
@@ -4236,12 +7985,12 @@ app.post('/api/choy/ai/chat', requireAuth, async (req: AuthedRequest, res: Respo
           : 'No milestone ledger rows yet.';
 
       const recentMessages = allMessages
-        .slice(-150)
+        .slice(-80)
         .map((m) => {
           const ts = m.createdAt.slice(0, 16).replace('T', ' ');
           const mediaTag = m.mediaType !== 'text' ? ` [${m.mediaType.toUpperCase()}]` : '';
-          const transcriptTag = m.transcript ? ` (Transcript: "${m.transcript.slice(0, 160)}")` : '';
-          const body = m.text ? m.text.slice(0, 260) : '(media only)';
+          const transcriptTag = m.transcript ? ` (Transcript: "${m.transcript.slice(0, 140)}")` : '';
+          const body = m.text ? m.text.slice(0, 220) : '(media only)';
           return `[${ts}] Room="${m.roomId}" | From="${m.senderName}"${mediaTag}: ${body}${transcriptTag}`;
         })
         .join('\n');
@@ -4276,7 +8025,7 @@ ${ledgerSummary}
 --- REGISTERED USERS (${allUsers.length}) ---
 ${usersSummary}
 
---- ALL USERS' RECENT MESSAGES (ADMIN-ONLY MODERATION SYNC, ${Math.min(allMessages.length, 150)} of ${allMessages.length}) ---
+--- ALL USERS' RECENT MESSAGES (ADMIN-ONLY MODERATION SYNC, ${Math.min(allMessages.length, 80)} of ${allMessages.length}) ---
 ${recentMessages || 'No messages yet.'}
 
 --- SYNCED AI BRAIN Q&A ---
@@ -4293,7 +8042,7 @@ LANGUAGE RULE (CRITICAL):
 
 STRICT ACCESS & PRIVACY RULES (NON-NEGOTIABLE):
 1. ALLOWED ONLY:
-   - Explaining HOW TO USE the Choy Chat app and what buttons/features to use (messaging, forwarding, voice transcription, video calls, notifications/ringtones, profile picture upload, changing display name, Newsfeed posts, People/blocking, theme/menu settings, PWA install).
+   - Explaining HOW TO USE the Choy Chat app and what buttons/features to use (messaging, read receipts, forwarding, voice transcription, video calls, notifications/ringtones, profile picture upload, changing display name, Loan Payment History charts, Payment Terminal QR scanner, PCSO Lotto results, GitHub Intelligence, Newsfeed posts, People/blocking, theme/menu settings, PWA install).
    - Answering general public questions from the Synced AI Brain Q&A below.
 2. STRICTLY NOT ALLOWED (MUST POLITELY REFUSE IN THE USER'S LANGUAGE):
    - Private Messages / Chats: You do NOT have access to any user's messages or chat history. If asked to read, check, summarize, or search anyone's messages, politely explain that messages are private and only accessible to the Admin.
@@ -4313,32 +8062,56 @@ ${CHOY_APP_USAGE_GUIDE}`;
       ? `Recent conversation:\n${safeHistoryText}\n\nLatest question from ${isAdminUser ? 'Admin' : 'Member'}:\n${question}`
       : question;
 
+    const gemini = createGeminiClient(apiKey);
     let responseText = '';
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const response = await ai.models.generateContent({
+        const response = await gemini.models.generateContent({
           model: 'gemini-4-hydrogen',
           contents: promptContents,
           config: {
             systemInstruction,
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW,
+            },
           },
         });
         responseText = (response.text || '').trim();
-        break;
+        if (responseText) break;
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('400') || msg.includes('403') || msg.includes('404') || msg.includes('429')) {
+        if (
+          msg.includes('API_KEY_INVALID') ||
+          msg.includes('PERMISSION_DENIED') ||
+          msg.includes('RESOURCE_EXHAUSTED') ||
+          msg.includes('400') ||
+          msg.includes('403') ||
+          msg.includes('404') ||
+          msg.includes('429')
+        ) {
           break;
         }
-        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
       }
     }
 
     if (!responseText) {
-      const errMsg = lastErr instanceof Error ? lastErr.message : 'Choy AI could not generate a response right now.';
-      return res.status(502).json({ error: errMsg });
+      const rawMsg = lastErr instanceof Error ? lastErr.message : '';
+      if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED') || rawMsg.includes('403')) {
+        return res.status(403).json({
+          error: 'Gemini API authentication failed. Please check your GEMINI_API_KEY in Settings > Secrets.',
+        });
+      }
+      if (rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
+        return res.status(429).json({
+          error: 'Gemini API quota limit reached. Please wait a moment and try again, or select a billing-enabled API key in Settings > Secrets.',
+        });
+      }
+      return res.status(502).json({
+        error: rawMsg || 'Choy AI could not generate a response right now. Please try again.',
+      });
     }
 
     return res.json({
@@ -4402,7 +8175,7 @@ async function summarizeAndOrganizeStudioNote(
       .map((e, i) => `Note #${i + 1} (${e.createdAt.slice(0, 16).replace('T', ' ')}):\n${e.rawText}`)
       .join('\n\n---\n\n');
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: `Feature File Title: ${title}\nCategory: ${category}\n\nAll Connected Notes (chronological order):\n${entriesText}`,
       config: {
@@ -5728,7 +9501,7 @@ Numbered File Contents:
 ${numberedLines}
 \`\`\``;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -5896,7 +9669,7 @@ Provide a comprehensive, professional code review in JSON format with the follow
 }
 `;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
       config: {
@@ -5925,7 +9698,7 @@ User Question: ${question}
 
 Provide a clear, concise, and highly accurate technical answer with code examples if helpful.`;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
     });
@@ -5945,7 +9718,7 @@ app.post('/api/github/generate-docs', async (req, res) => {
       ? `Generate a professional, production-grade GitHub README.md markdown for repository "${repoName}". Description: "${description}". Include badges, installation instructions, quick start, features, and license section.`
       : `Generate professional GitHub release notes / changelog for repository "${repoName}". Recent Context: "${recentCommits || description}". Group into Features, Bug Fixes, and Performance Improvements with clean Markdown.`;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
     });
@@ -5975,7 +9748,7 @@ Format using clean Markdown with bullet points.
 README Content:
 ${String(readmeContent).slice(0, 40000)}`;
 
-    const response = await ai.models.generateContent({
+    const response = await getGeminiClient().models.generateContent({
       model: 'gemini-4-hydrogen',
       contents: prompt,
     });
@@ -5987,13 +9760,15 @@ ${String(readmeContent).slice(0, 40000)}`;
 });
 
 
-async function startServer() {
+async function hydrateStoreAndVaultInBackground() {
   try {
     await store.ready();
     if (store.storageMode !== 'postgres' && isR2VaultConfigured()) {
       const current = await store.exportCloudBackup();
       if (current.users.length <= 1) {
-        const loaded = await loadEncryptedVaultFromR2<Awaited<ReturnType<typeof store.exportCloudBackup>>>();
+        const loaded = await loadEncryptedVaultFromR2<Awaited<ReturnType<typeof store.exportCloudBackup>>>({
+          silentOnAuthError: true,
+        });
         if (loaded?.snapshot && Array.isArray(loaded.snapshot.users) && loaded.snapshot.users.length > 0) {
           const restored = await store.restoreCloudBackup({
             users: loaded.snapshot.users,
@@ -6002,17 +9777,58 @@ async function startServer() {
             ledger: loaded.snapshot.ledger,
             knowledge: loaded.snapshot.knowledge,
             announcements: loaded.snapshot.announcements,
+            chatGroups: loaded.snapshot.chatGroups,
+            userDashboards: loaded.snapshot.userDashboards,
+            marketplaceItems: loaded.snapshot.marketplaceItems,
+            marketplaceOrders: loaded.snapshot.marketplaceOrders,
+            chatAngpaos: loaded.snapshot.chatAngpaos,
+            chatSplitBills: loaded.snapshot.chatSplitBills,
+            pinnedMessages: loaded.snapshot.pinnedMessages,
           });
           console.log(
-            `[R2Vault] Auto-restored ${restored.restoredUsersCount} user account(s) from encrypted Cloudflare R2 vault (saved ${loaded.savedAt}).`
+            `[R2Vault] Auto-restored ${restored.restoredUsersCount} user account(s), ${restored.restoredDashboardsCount} wallets, ${restored.restoredOrdersCount} orders from encrypted Cloudflare R2 vault (saved ${loaded.savedAt}).`
+          );
+        } else if (isR2VaultAuthSuspended()) {
+          console.log(
+            '[R2Vault] Cloud auto-restore paused (R2 credentials not accepted by endpoint); continuing with local storage.'
           );
         }
       }
     }
   } catch (err: unknown) {
-    console.warn('[R2Vault] Startup auto-restore check skipped:', err instanceof Error ? err.message : err);
+    console.log('[R2Vault] Startup auto-restore check skipped:', err instanceof Error ? err.message : err);
   }
+}
 
+function resolveListenPortAndHost(isDevMode: boolean): { port: number; host: string } {
+  let cliPort: number | null = null;
+  let cliHost: string | null = null;
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--port' || arg === '-p') {
+      const nextVal = Number(argv[i + 1]);
+      if (Number.isFinite(nextVal) && nextVal > 0) cliPort = nextVal;
+    } else if (arg.startsWith('--port=')) {
+      const nextVal = Number(arg.slice('--port='.length));
+      if (Number.isFinite(nextVal) && nextVal > 0) cliPort = nextVal;
+    } else if (arg === '--host') {
+      const nextHost = argv[i + 1];
+      if (nextHost && !nextHost.startsWith('-')) cliHost = nextHost;
+    } else if (arg.startsWith('--host=')) {
+      const nextHost = arg.slice('--host='.length).trim();
+      if (nextHost) cliHost = nextHost;
+    }
+  }
+  const envPort = Number(process.env.PORT);
+  const port =
+    cliPort ??
+    (Number.isFinite(envPort) && envPort > 0 ? envPort : isDevMode ? 3000 : 3000);
+  const host = cliHost || process.env.HOST || '0.0.0.0';
+  return { port, host };
+}
+
+async function startServer() {
   const candidateDistPaths = [
     path.resolve(process.cwd(), 'dist'),
     path.resolve(__dirname, 'dist'),
@@ -6020,7 +9836,14 @@ async function startServer() {
     path.resolve(__dirname),
   ];
   const distPath = candidateDistPaths.find((p) => fs.existsSync(path.join(p, 'index.html'))) || candidateDistPaths[0];
-  const isProd = process.env.NODE_ENV === 'production';
+  const hasBuiltDist = fs.existsSync(path.join(distPath, 'index.html'));
+  const isDevMode =
+    process.env.NODE_ENV === 'development' ||
+    process.env.npm_lifecycle_event === 'dev' ||
+    process.argv.some((a) => a === '--port' || a.startsWith('--port='));
+  const isProd =
+    process.env.NODE_ENV === 'production' ||
+    (!isDevMode && hasBuiltDist);
 
   if (isProd) {
     app.use(
@@ -6048,44 +9871,84 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false, ws: false },
-      appType: 'spa',
-      plugins: [
-        {
-          name: 'disable-hmr-websocket-connect',
-          transform(code, id) {
-            if (id.includes('vite/dist/client/client.mjs')) {
-              return code
-                .replace(
-                  'transport.connect(createHMRHandler(handleMessage));',
-                  '/* HMR WebSocket disabled in middleware mode */'
-                )
-                .replace(
-                  'throw new SendBeforeConnectError("send was called before connect");',
-                  'return;'
-                )
-                .replace(
-                  'throw new SendBeforeConnectError("invoke was called before connect");',
-                  'return;'
-                );
-            }
-          },
-        },
-      ],
+    let vitePromise: Promise<import('vite').ViteDevServer> | null = null;
+    const getVite = () => {
+      if (!vitePromise) {
+        vitePromise = import('vite').then(({ createServer: createViteServer }) =>
+          createViteServer({
+            server: { middlewareMode: true, hmr: false, ws: false },
+            appType: 'spa',
+            plugins: [
+              {
+                name: 'disable-hmr-websocket-connect',
+                transform(code, id) {
+                  if (id.includes('vite/dist/client/client.mjs')) {
+                    return code
+                      .replace(
+                        'transport.connect(createHMRHandler(handleMessage));',
+                        '/* HMR WebSocket disabled in middleware mode */'
+                      )
+                      .replace(
+                        'throw new SendBeforeConnectError("send was called before connect");',
+                        'return;'
+                      )
+                      .replace(
+                        'throw new SendBeforeConnectError("invoke was called before connect");',
+                        'return;'
+                      );
+                  }
+                },
+              },
+            ],
+          })
+        );
+      }
+      return vitePromise;
+    };
+
+    // Start preparing Vite immediately without blocking TCP port binding
+    void getVite().catch((err) => {
+      console.error('[Vite] Failed to initialize dev middleware:', err);
     });
 
-    app.use(vite.middlewares);
+    app.use((req, res, next) => {
+      getVite()
+        .then((vite) => vite.middlewares(req, res, next))
+        .catch(next);
+    });
   }
 
-  const PORT = Number(process.env.PORT || 3000);
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://localhost:${PORT}`);
+  // Bind HTTP port immediately so dev server & Cloud Run startup health probes succeed without waiting on Vite/DB/R2
+  const { port: PORT, host: HOST } = resolveListenPortAndHost(isDevMode);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(`Server running on http://localhost:${PORT} (mode=${isProd ? 'production' : 'development'})`);
   });
   // Prevent Cloud Run / reverse-proxy 5s keep-alive race causing ERR_CONNECTION_RESET / Failed to fetch
   server.keepAliveTimeout = 65000;
   server.headersTimeout = 66000;
+
+  process.on('unhandledRejection', (reason) => {
+    console.error('[Server] Unhandled promise rejection:', reason instanceof Error ? reason.message : reason);
+  });
+
+  const gracefulShutdown = () => {
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.on('SIGTERM', gracefulShutdown);
+  process.on('SIGINT', gracefulShutdown);
+
+  void hydrateStoreAndVaultInBackground();
+
+  // Automated Loan Due Push Reminder Scheduler (initial check 20s after boot, then every 15 minutes)
+  setTimeout(() => {
+    void runAutomatedLoanDuePushSweep();
+  }, 20_000);
+  setInterval(() => {
+    void runAutomatedLoanDuePushSweep();
+  }, 15 * 60 * 1000);
 }
 
 // 5d. Sync all repositories from a GitHub organization or user
@@ -6258,6 +10121,1070 @@ app.post('/api/github/export-issue', requireAuth, async (req: AuthedRequest, res
   }
 });
 
+// 5f. Clone / Fork a GitHub repository into the authenticated user's GitHub account
+app.post('/api/github/fork', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+    if (!hasBearer) {
+      const origin = req.headers.origin;
+      const expectedHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+      const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
+      let originMatches = false;
+      if (typeof origin === 'string' && expectedHost) {
+        try {
+          originMatches = new URL(origin).host === expectedHost;
+        } catch {
+          originMatches = false;
+        }
+      }
+      if (!originMatches && !hasRequestedWith) {
+        return res.status(403).json({ error: 'Cross-origin request blocked' });
+      }
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const rawNewName = typeof req.body?.newRepoName === 'string' ? req.body.newRepoName.trim() : '';
+    const defaultBranchOnly = Boolean(req.body?.defaultBranchOnly);
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    if (rawNewName && !/^[a-zA-Z0-9._-]{1,100}$/.test(rawNewName)) {
+      return res.status(400).json({ error: 'Invalid repository name. Use letters, numbers, dots, underscores, or hyphens.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    if (!effectiveToken) {
+      return res.status(401).json({
+        error: 'A GitHub Personal Access Token with "repo" or "public_repo" scope is required to clone a repository to your GitHub account.',
+      });
+    }
+
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${effectiveToken}`,
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+    };
+
+    const forkPayload: Record<string, unknown> = {
+      default_branch_only: defaultBranchOnly,
+    };
+    if (rawNewName) {
+      forkPayload.name = rawNewName;
+    }
+
+    const forkApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}/forks`;
+    const forkRes = await fetch(forkApi, {
+      method: 'POST',
+      headers: ghHeaders,
+      body: JSON.stringify(forkPayload),
+    });
+
+    const forkJson: any = await forkRes.json().catch(() => ({}));
+    if (!forkRes.ok) {
+      const ghMsg = typeof forkJson?.message === 'string' ? forkJson.message : 'GitHub API error';
+      if (forkRes.status === 401 || forkRes.status === 403) {
+        return res.status(403).json({
+          error: 'GitHub denied repository cloning. Ensure your Personal Access Token has "public_repo" or "repo" scope.',
+        });
+      }
+      if (forkRes.status === 404) {
+        return res.status(404).json({ error: 'Repository not found or inaccessible with the provided token.' });
+      }
+      return res.status(forkRes.status).json({ error: ghMsg });
+    }
+
+    const clonedFullName = typeof forkJson?.full_name === 'string' ? forkJson.full_name : `${parsedRepo.owner}/${parsedRepo.repo}`;
+    return res.json({
+      success: true,
+      fullName: clonedFullName,
+      htmlUrl: safeGitHubExternalUrl(forkJson?.html_url) || `https://github.com/${clonedFullName}`,
+      cloneUrl: typeof forkJson?.clone_url === 'string' ? forkJson.clone_url : `https://github.com/${clonedFullName}.git`,
+      sshUrl: typeof forkJson?.ssh_url === 'string' ? forkJson.ssh_url : `git@github.com:${clonedFullName}.git`,
+      defaultBranch: typeof forkJson?.default_branch === 'string' ? forkJson.default_branch : 'main',
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to clone repository on GitHub',
+    });
+  }
+});
+
+// 5g. Download repository ZIP archive securely via backend proxy (supports private repos with PAT)
+app.post('/api/github/archive', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+    if (!hasBearer) {
+      const origin = req.headers.origin;
+      const expectedHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+      const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
+      let originMatches = false;
+      if (typeof origin === 'string' && expectedHost) {
+        try {
+          originMatches = new URL(origin).host === expectedHost;
+        } catch {
+          originMatches = false;
+        }
+      }
+      if (!originMatches && !hasRequestedWith) {
+        return res.status(403).json({ error: 'Cross-origin request blocked' });
+      }
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const rawBranch = typeof req.body?.branch === 'string' ? req.body.branch.trim() : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    if (rawBranch && !/^[a-zA-Z0-9._\/-]{1,120}$/.test(rawBranch)) {
+      return res.status(400).json({ error: 'Invalid branch or ref name.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (effectiveToken) {
+      ghHeaders.Authorization = `Bearer ${effectiveToken}`;
+    }
+
+    const refSegment = rawBranch ? `/${encodeURIComponent(rawBranch)}` : '';
+    const archiveUrl = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}/zipball${refSegment}`;
+    const archiveRes = await fetch(archiveUrl, {
+      method: 'GET',
+      headers: ghHeaders,
+      redirect: 'follow',
+    });
+
+    if (!archiveRes.ok) {
+      if (archiveRes.status === 401 || archiveRes.status === 403) {
+        return res.status(403).json({
+          error: 'Access denied downloading archive. Provide a valid Personal Access Token for private repositories.',
+        });
+      }
+      if (archiveRes.status === 404) {
+        return res.status(404).json({ error: 'Repository or branch archive not found on GitHub.' });
+      }
+      return res.status(archiveRes.status).json({ error: `GitHub archive download failed (${archiveRes.status}).` });
+    }
+
+    const arrayBuf = await archiveRes.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
+    const safeRepo = parsedRepo.repo.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeRef = (rawBranch || 'default').replace(/[^a-zA-Z0-9._-]/g, '_');
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeRepo}-${safeRef}.zip"`);
+    res.setHeader('Content-Length', String(buffer.length));
+    return res.send(buffer);
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to download repository archive',
+    });
+  }
+});
+
+// Shared helpers for AI Draft PR automation routes
+const DRAFT_PR_BINARY_EXTENSIONS = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff',
+  '.pdf', '.zip', '.tar', '.gz', '.7z', '.rar',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg',
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.wasm', '.pyc', '.class', '.jar',
+]);
+
+function isSafeRepoFilePath(rawPath: string): boolean {
+  const cleaned = rawPath.trim().replace(/^\/+/, '');
+  if (!cleaned || cleaned.length > 500 || cleaned.includes('\0') || cleaned.includes('\\')) {
+    return false;
+  }
+  const segments = cleaned.split('/');
+  if (segments.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+    return false;
+  }
+  const fileName = segments[segments.length - 1] || cleaned;
+  const dotIdx = fileName.lastIndexOf('.');
+  const ext = dotIdx > 0 ? fileName.slice(dotIdx).toLowerCase() : '';
+  return !DRAFT_PR_BINARY_EXTENSIONS.has(ext);
+}
+
+function isSafeGitBranchName(branch: string): boolean {
+  const trimmed = branch.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  if (!/^[A-Za-z0-9._/-]+$/.test(trimmed)) return false;
+  if (trimmed.startsWith('/') || trimmed.endsWith('/') || trimmed.startsWith('.') || trimmed.endsWith('.')) return false;
+  if (trimmed.includes('..') || trimmed.includes('//') || trimmed.endsWith('.lock')) return false;
+  return true;
+}
+
+function verifyGitHubCsrf(req: AuthedRequest): boolean {
+  const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
+  if (hasBearer) return true;
+  const origin = req.headers.origin;
+  const expectedHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  const hasRequestedWith = req.headers['x-requested-with'] === 'XMLHttpRequest';
+  let originMatches = false;
+  if (typeof origin === 'string' && expectedHost) {
+    try {
+      originMatches = new URL(origin).host === expectedHost;
+    } catch {
+      originMatches = false;
+    }
+  }
+  return originMatches || hasRequestedWith;
+}
+
+// 5h. AI Code Analysis & Draft PR Proposal Generator (analyzes up to 4 repo files and proposes edits + PR metadata)
+app.post('/api/github/analyze-for-pr', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!geminiApiKey) {
+      return res.status(503).json({
+        error: 'Gemini API key is not configured. Please add GEMINI_API_KEY in Settings > Secrets to run AI PR analysis.',
+      });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const requestedBranch = typeof req.body?.branch === 'string' ? req.body.branch.trim() : '';
+    const mode =
+      req.body?.mode === 'feature'
+        ? 'feature'
+        : req.body?.mode === 'review_findings'
+          ? 'review_findings'
+          : 'issues';
+    const goalPrompt = typeof req.body?.goalPrompt === 'string' ? req.body.goalPrompt.trim().slice(0, 3000) : '';
+    const rawFilePaths: unknown[] = Array.isArray(req.body?.filePaths) ? req.body.filePaths : [];
+    const reviewFindingsContext =
+      typeof req.body?.reviewFindings === 'string' ? req.body.reviewFindings.trim().slice(0, 6000) : '';
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    if (requestedBranch && !isSafeGitBranchName(requestedBranch)) {
+      return res.status(400).json({ error: 'Invalid branch name.' });
+    }
+
+    const uniqueFilePaths = Array.from(
+      new Set(
+        rawFilePaths
+          .filter((p): p is string => typeof p === 'string')
+          .map((p) => p.trim().replace(/^\/+/, ''))
+          .filter((p) => isSafeRepoFilePath(p))
+      )
+    ).slice(0, 4);
+
+    if (uniqueFilePaths.length === 0) {
+      return res.status(400).json({ error: 'Select 1 to 4 text source files from the repository to analyze.' });
+    }
+
+    if (mode === 'feature' && goalPrompt.length < 6) {
+      return res.status(400).json({ error: 'Describe the feature or enhancement you want the AI to implement.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (effectiveToken) {
+      ghHeaders.Authorization = `Bearer ${effectiveToken}`;
+    }
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+    const queryRef = requestedBranch ? `?ref=${encodeURIComponent(requestedBranch)}` : '';
+
+    const fetchedFiles: Array<{ path: string; content: string; sha: string }> = [];
+    let totalChars = 0;
+    const MAX_TOTAL_CHARS = 65_000;
+
+    for (const filePath of uniqueFilePaths) {
+      const encodedFilePath = filePath
+        .split('/')
+        .map((segment) => encodeURIComponent(segment))
+        .join('/');
+      const fileRes = await fetch(`${baseApi}/contents/${encodedFilePath}${queryRef}`, { headers: ghHeaders });
+      const fileJson: any = await fileRes.json().catch(() => ({}));
+      if (!fileRes.ok) {
+        const ghMsg = typeof fileJson?.message === 'string' ? fileJson.message : 'GitHub API error';
+        if (fileRes.status === 401) {
+          return res.status(401).json({ error: 'GitHub rejected the Personal Access Token.' });
+        }
+        if (fileRes.status === 404) {
+          return res.status(404).json({ error: `File not found on branch: ${filePath}` });
+        }
+        if (fileRes.status === 403 && ghMsg.toLowerCase().includes('rate limit')) {
+          return res.status(403).json({
+            error: 'GitHub API rate limit reached. Add a Personal Access Token to continue.',
+          });
+        }
+        return res.status(fileRes.status).json({ error: `Failed to fetch ${filePath}: ${ghMsg}` });
+      }
+      if (Array.isArray(fileJson) || fileJson?.type !== 'file' || typeof fileJson.content !== 'string') {
+        return res.status(400).json({ error: `Path is not a readable source file: ${filePath}` });
+      }
+      const fileSize = typeof fileJson.size === 'number' ? fileJson.size : 0;
+      if (fileSize > 256 * 1024) {
+        return res.status(400).json({ error: `File exceeds 256 KB limit for automated PR generation: ${filePath}` });
+      }
+      const rawBuffer =
+        fileJson.encoding === 'base64'
+          ? Buffer.from(fileJson.content.replace(/\s+/g, ''), 'base64')
+          : Buffer.from(fileJson.content, 'utf8');
+      if (rawBuffer.subarray(0, Math.min(rawBuffer.length, 4096)).includes(0)) {
+        return res.status(400).json({ error: `Binary file cannot be edited in automated PR workflow: ${filePath}` });
+      }
+      const textContent = rawBuffer.toString('utf8');
+      if (totalChars + textContent.length > MAX_TOTAL_CHARS) {
+        return res.status(400).json({
+          error: `Selected files exceed ${MAX_TOTAL_CHARS.toLocaleString()} characters combined. Select fewer or smaller files.`,
+        });
+      }
+      totalChars += textContent.length;
+      fetchedFiles.push({
+        path: filePath,
+        content: textContent,
+        sha: typeof fileJson.sha === 'string' ? fileJson.sha : '',
+      });
+    }
+
+    const fileBundlePrompt = fetchedFiles
+      .map(
+        (f) =>
+          `=== FILE: ${f.path} ===\n\`\`\`\n${f.content}\n\`\`\``
+      )
+      .join('\n\n');
+
+    const modeDirective =
+      mode === 'feature'
+        ? `MODE: FEATURE IMPLEMENTATION
+Requested Feature:
+${goalPrompt}
+Implement this feature cleanly inside the provided files (and optionally propose at most 1 new helper file if truly required) while preserving existing behavior, types, imports, and code style.`
+        : mode === 'review_findings'
+          ? `MODE: RESOLVE CODE REVIEW FINDINGS
+Address the verified security/performance findings below cleanly and conservatively without breaking existing behavior:
+${reviewFindingsContext || goalPrompt || 'Fix the highest-priority bugs, security issues, and performance issues in the provided files.'}`
+          : `MODE: AUTOMATED ISSUE DETECTION & FIX
+Analyze the provided files for real bugs, security flaws, edge-case crashes, race conditions, or performance bottlenecks.${goalPrompt ? `\nAdditional Focus from Developer:\n${goalPrompt}` : ''}
+Fix the highest-impact verified issues cleanly without rewriting unrelated working code.`;
+
+    const systemInstruction = `You are a Staff Software Engineer preparing an automated GitHub Draft Pull Request.
+${modeDirective}
+
+STRICT RULES:
+1. Return the COMPLETE, valid, ready-to-commit file contents for every modified or created file in "fileChanges". NEVER use placeholder comments like "// ... rest of file unchanged" or "... existing code ...".
+2. Only include files in "fileChanges" that actually have concrete, meaningful changes.
+3. Preserve existing formatting, imports, exports, and TypeScript/language validity.
+4. Keep "branchSlug" lowercase kebab-case starting with "ai/" (e.g., "ai/fix-input-validation" or "ai/feat-rate-limit"), max 48 characters.
+5. Write a clear, concise GitHub Markdown "prBody" with sections: ## Summary, ## Issues / Feature Scope, ## Key Changes, and ## Verification Checklist.`;
+
+    const response = await getGeminiClient().models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Repository: ${parsedRepo.owner}/${parsedRepo.repo}\nBase Branch: ${requestedBranch || 'default'}\n\n${fileBundlePrompt}`,
+      config: {
+        systemInstruction,
+        thinkingConfig: { thinkingLevel: ThinkingLevel.HIGH },
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            branchSlug: {
+              type: Type.STRING,
+              description: 'Lowercase kebab-case git branch name starting with ai/',
+            },
+            prTitle: {
+              type: Type.STRING,
+              description: 'Conventional Pull Request title under 80 characters',
+            },
+            prSummary: {
+              type: Type.STRING,
+              description: '2-3 sentence overview of the analysis and proposed PR',
+            },
+            prBody: {
+              type: Type.STRING,
+              description: 'Markdown pull request description',
+            },
+            commitMessage: {
+              type: Type.STRING,
+              description: 'Single-line conventional git commit message',
+            },
+            identifiedIssues: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  severity: {
+                    type: Type.STRING,
+                    description: 'One of: critical, high, medium, low, feature',
+                  },
+                  filePath: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  description: { type: Type.STRING },
+                },
+                required: ['severity', 'filePath', 'title', 'description'],
+              },
+            },
+            fileChanges: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  path: { type: Type.STRING },
+                  action: {
+                    type: Type.STRING,
+                    description: 'Either "update" or "create"',
+                  },
+                  changeSummary: { type: Type.STRING },
+                  newContent: {
+                    type: Type.STRING,
+                    description: 'Complete updated file content with zero omissions',
+                  },
+                },
+                required: ['path', 'action', 'changeSummary', 'newContent'],
+              },
+            },
+          },
+          required: ['branchSlug', 'prTitle', 'prSummary', 'prBody', 'commitMessage', 'identifiedIssues', 'fileChanges'],
+        },
+      },
+    });
+
+    const rawText = (response.text ?? '{}').trim();
+    const parsed = JSON.parse(rawText);
+
+    const originalMap = new Map(fetchedFiles.map((f) => [f.path, f.content]));
+
+    const rawSlug = typeof parsed?.branchSlug === 'string' ? parsed.branchSlug.toLowerCase() : 'ai/automated-update';
+    const cleanedSlugBody = rawSlug
+      .replace(/^ai\//, '')
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 44);
+    const branchSlug = `ai/${cleanedSlugBody || 'automated-update'}`;
+
+    const sanitizedChanges = (Array.isArray(parsed?.fileChanges) ? parsed.fileChanges : [])
+      .filter((item: any) => item && typeof item.path === 'string' && typeof item.newContent === 'string')
+      .map((item: any) => {
+        const cleanPath = item.path.trim().replace(/^\/+/, '');
+        return {
+          path: cleanPath,
+          action: originalMap.has(cleanPath) ? ('update' as const) : ('create' as const),
+          changeSummary: typeof item.changeSummary === 'string' ? item.changeSummary.trim() : 'Automated update',
+          originalContent: originalMap.get(cleanPath) ?? '',
+          newContent: item.newContent,
+        };
+      })
+      .filter((item: any) => isSafeRepoFilePath(item.path) && item.newContent !== item.originalContent)
+      .slice(0, 5)
+      .map((item: any) => {
+        const oldLines = item.originalContent ? item.originalContent.split(/\r?\n/) : [];
+        const newLines = item.newContent ? item.newContent.split(/\r?\n/) : [];
+        const oldSet = new Map<string, number>();
+        for (const l of oldLines) oldSet.set(l, (oldSet.get(l) || 0) + 1);
+        let additions = 0;
+        for (const l of newLines) {
+          const count = oldSet.get(l) || 0;
+          if (count > 0) {
+            oldSet.set(l, count - 1);
+          } else {
+            additions += 1;
+          }
+        }
+        let deletions = 0;
+        for (const rem of oldSet.values()) deletions += rem;
+        return {
+          ...item,
+          additions,
+          deletions,
+        };
+      });
+
+    const identifiedIssues = (Array.isArray(parsed?.identifiedIssues) ? parsed.identifiedIssues : [])
+      .filter((it: any) => it && typeof it.title === 'string')
+      .slice(0, 12)
+      .map((it: any) => ({
+        severity: ['critical', 'high', 'medium', 'low', 'feature'].includes(String(it.severity).toLowerCase())
+          ? String(it.severity).toLowerCase()
+          : 'medium',
+        filePath: typeof it.filePath === 'string' ? it.filePath : uniqueFilePaths[0],
+        title: String(it.title).slice(0, 140),
+        description: typeof it.description === 'string' ? it.description.slice(0, 400) : '',
+      }));
+
+    return res.json({
+      ok: true,
+      repoFullName: `${parsedRepo.owner}/${parsedRepo.repo}`,
+      baseBranch: requestedBranch || 'main',
+      mode,
+      model: 'gemini-4-hydrogen',
+      generatedAt: new Date().toISOString(),
+      branchSlug,
+      prTitle: typeof parsed?.prTitle === 'string' && parsed.prTitle.trim() ? parsed.prTitle.trim().slice(0, 120) : 'chore: automated AI code improvements',
+      prSummary: typeof parsed?.prSummary === 'string' ? parsed.prSummary.trim() : '',
+      prBody: typeof parsed?.prBody === 'string' ? parsed.prBody.trim() : '',
+      commitMessage:
+        typeof parsed?.commitMessage === 'string' && parsed.commitMessage.trim()
+          ? parsed.commitMessage.trim().slice(0, 120)
+          : 'chore: apply AI-generated code improvements',
+      identifiedIssues,
+      fileChanges: sanitizedChanges,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to analyze repository files for Draft PR',
+    });
+  }
+});
+
+// 5i. Create Branch, Commit AI Changes, and Open a Draft Pull Request on GitHub
+app.post('/api/github/create-draft-pr', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const requestedBaseBranch = typeof req.body?.baseBranch === 'string' ? req.body.baseBranch.trim() : '';
+    const requestedBranchName = typeof req.body?.branchName === 'string' ? req.body.branchName.trim() : '';
+    const prTitle = typeof req.body?.prTitle === 'string' ? req.body.prTitle.trim().slice(0, 140) : '';
+    const prBody = typeof req.body?.prBody === 'string' ? req.body.prBody.trim().slice(0, 15000) : '';
+    const commitMessage =
+      typeof req.body?.commitMessage === 'string' && req.body.commitMessage.trim()
+        ? req.body.commitMessage.trim().slice(0, 160)
+        : prTitle || 'chore: automated AI changes';
+    const isDraft = req.body?.draft !== false;
+    const rawFileChanges: unknown[] = Array.isArray(req.body?.fileChanges) ? req.body.fileChanges : [];
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    if (!prTitle) {
+      return res.status(400).json({ error: 'Pull request title is required.' });
+    }
+
+    if (requestedBaseBranch && !isSafeGitBranchName(requestedBaseBranch)) {
+      return res.status(400).json({ error: 'Invalid base branch name.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    if (!effectiveToken) {
+      return res.status(401).json({
+        error: 'A GitHub Personal Access Token with Contents (read/write) and Pull Requests (write) access is required to create a Draft PR.',
+      });
+    }
+
+    const fileChanges = rawFileChanges
+      .filter(
+        (f): f is { path: string; newContent: string } =>
+          Boolean(f && typeof f === 'object' && typeof (f as any).path === 'string' && typeof (f as any).newContent === 'string')
+      )
+      .map((f) => ({
+        path: f.path.trim().replace(/^\/+/, ''),
+        newContent: f.newContent,
+      }))
+      .filter((f) => isSafeRepoFilePath(f.path) && f.newContent.length <= 350_000)
+      .slice(0, 6);
+
+    if (fileChanges.length === 0) {
+      return res.status(400).json({ error: 'At least one valid file change is required to create a Draft PR.' });
+    }
+
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${effectiveToken}`,
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+    };
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+
+    // 1. Resolve base branch and check repo info
+    let baseBranch = requestedBaseBranch;
+    if (!baseBranch) {
+      const repoRes = await fetch(baseApi, { headers: ghHeaders });
+      const repoJson: any = await repoRes.json().catch(() => ({}));
+      if (!repoRes.ok) {
+        return res.status(repoRes.status).json({
+          error: typeof repoJson?.message === 'string' ? repoJson.message : 'Unable to access repository metadata on GitHub.',
+        });
+      }
+      baseBranch = typeof repoJson?.default_branch === 'string' ? repoJson.default_branch : 'main';
+    }
+
+    // 2. Get base branch tip SHA
+    const encodedBaseRef = baseBranch.split('/').map(encodeURIComponent).join('/');
+    const baseRefRes = await fetch(`${baseApi}/git/ref/heads/${encodedBaseRef}`, { headers: ghHeaders });
+    const baseRefJson: any = await baseRefRes.json().catch(() => ({}));
+    if (!baseRefRes.ok || typeof baseRefJson?.object?.sha !== 'string') {
+      const ghMsg = typeof baseRefJson?.message === 'string' ? baseRefJson.message : 'Base branch not found';
+      return res.status(baseRefRes.status === 404 ? 404 : 400).json({
+        error: `Could not resolve base branch "${baseBranch}": ${ghMsg}`,
+      });
+    }
+    const baseSha: string = baseRefJson.object.sha;
+
+    // 3. Create unique feature branch from base SHA
+    let candidateBranch = requestedBranchName
+      .toLowerCase()
+      .replace(/[^a-z0-9/_-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^\/+|\/+$/g, '')
+      .slice(0, 64);
+    if (!candidateBranch || !isSafeGitBranchName(candidateBranch) || candidateBranch === baseBranch) {
+      candidateBranch = `ai/draft-pr-${Date.now().toString(36)}`;
+    }
+
+    let createdBranchName = candidateBranch;
+    let createRefRes = await fetch(`${baseApi}/git/refs`, {
+      method: 'POST',
+      headers: ghHeaders,
+      body: JSON.stringify({
+        ref: `refs/heads/${createdBranchName}`,
+        sha: baseSha,
+      }),
+    });
+    let createRefJson: any = await createRefRes.json().catch(() => ({}));
+
+    // Retry once with unique suffix if branch already exists (HTTP 422 Reference already exists)
+    if (createRefRes.status === 422) {
+      createdBranchName = `${candidateBranch.slice(0, 52)}-${Date.now().toString(36).slice(-4)}`;
+      createRefRes = await fetch(`${baseApi}/git/refs`, {
+        method: 'POST',
+        headers: ghHeaders,
+        body: JSON.stringify({
+          ref: `refs/heads/${createdBranchName}`,
+          sha: baseSha,
+        }),
+      });
+      createRefJson = await createRefRes.json().catch(() => ({}));
+    }
+
+    if (!createRefRes.ok) {
+      const ghMsg = typeof createRefJson?.message === 'string' ? createRefJson.message : 'GitHub refused branch creation';
+      if (createRefRes.status === 401 || createRefRes.status === 403) {
+        return res.status(403).json({
+          error: 'GitHub denied creating a branch. Ensure your Personal Access Token has "repo" (or fine-grained Contents: Read & Write + Pull requests: Read & Write) permission.',
+        });
+      }
+      return res.status(createRefRes.status).json({ error: `Branch creation failed: ${ghMsg}` });
+    }
+
+    // 4. Commit each file change to the newly created branch
+    const committedFiles: Array<{ path: string; commitSha: string }> = [];
+    for (const change of fileChanges) {
+      const encodedPath = change.path.split('/').map(encodeURIComponent).join('/');
+      let existingSha: string | undefined;
+      const existingRes = await fetch(
+        `${baseApi}/contents/${encodedPath}?ref=${encodeURIComponent(createdBranchName)}`,
+        { headers: ghHeaders }
+      );
+      if (existingRes.ok) {
+        const existingJson: any = await existingRes.json().catch(() => ({}));
+        if (!Array.isArray(existingJson) && typeof existingJson?.sha === 'string') {
+          existingSha = existingJson.sha;
+        }
+      }
+
+      const putBody: Record<string, unknown> = {
+        message: `${commitMessage} (${change.path})`,
+        content: Buffer.from(change.newContent, 'utf8').toString('base64'),
+        branch: createdBranchName,
+      };
+      if (existingSha) {
+        putBody.sha = existingSha;
+      }
+
+      const putRes = await fetch(`${baseApi}/contents/${encodedPath}`, {
+        method: 'PUT',
+        headers: ghHeaders,
+        body: JSON.stringify(putBody),
+      });
+      const putJson: any = await putRes.json().catch(() => ({}));
+      if (!putRes.ok) {
+        const ghMsg = typeof putJson?.message === 'string' ? putJson.message : 'Commit failed';
+        return res.status(putRes.status).json({
+          error: `Failed to commit ${change.path} on branch ${createdBranchName}: ${ghMsg}`,
+        });
+      }
+      committedFiles.push({
+        path: change.path,
+        commitSha: typeof putJson?.commit?.sha === 'string' ? putJson.commit.sha : '',
+      });
+    }
+
+    // 5. Open the Draft Pull Request
+    const prRes = await fetch(`${baseApi}/pulls`, {
+      method: 'POST',
+      headers: ghHeaders,
+      body: JSON.stringify({
+        title: prTitle,
+        head: createdBranchName,
+        base: baseBranch,
+        body: prBody || 'Automated Draft Pull Request generated via AI Code Analysis.',
+        draft: isDraft,
+      }),
+    });
+    const prJson: any = await prRes.json().catch(() => ({}));
+    if (!prRes.ok) {
+      const ghMsg = typeof prJson?.message === 'string' ? prJson.message : 'Pull Request creation failed';
+      return res.status(prRes.status).json({
+        error: `Branch "${createdBranchName}" was committed, but opening the Draft PR failed: ${ghMsg}`,
+        branchName: createdBranchName,
+      });
+    }
+
+    return res.json({
+      ok: true,
+      success: true,
+      prNumber: Number(prJson?.number) || 0,
+      prUrl:
+        safeGitHubExternalUrl(prJson?.html_url) ||
+        `https://github.com/${parsedRepo.owner}/${parsedRepo.repo}/pulls`,
+      branchName: createdBranchName,
+      baseBranch,
+      draft: Boolean(prJson?.draft ?? isDraft),
+      committedFiles,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to create Draft Pull Request on GitHub',
+    });
+  }
+});
+
+// 5j. List open Pull Requests (including Draft PRs) for the linked repository
+app.post('/api/github/draft-prs', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (effectiveToken) {
+      ghHeaders.Authorization = `Bearer ${effectiveToken}`;
+    }
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+    const prsRes = await fetch(`${baseApi}/pulls?state=open&sort=updated&direction=desc&per_page=20`, {
+      headers: ghHeaders,
+    });
+    const prsJson: any = await prsRes.json().catch(() => []);
+    if (!prsRes.ok) {
+      const ghMsg = typeof prsJson?.message === 'string' ? prsJson.message : 'Failed to fetch pull requests';
+      return res.status(prsRes.status).json({ error: ghMsg });
+    }
+
+    const pulls = (Array.isArray(prsJson) ? prsJson : []).map((pr: any) => ({
+      number: Number(pr?.number) || 0,
+      title: typeof pr?.title === 'string' ? pr.title : 'Untitled PR',
+      draft: Boolean(pr?.draft),
+      headBranch: typeof pr?.head?.ref === 'string' ? pr.head.ref : '',
+      baseBranch: typeof pr?.base?.ref === 'string' ? pr.base.ref : '',
+      htmlUrl:
+        safeGitHubExternalUrl(pr?.html_url) ||
+        `https://github.com/${parsedRepo.owner}/${parsedRepo.repo}/pulls`,
+      createdAt: typeof pr?.created_at === 'string' ? pr.created_at : null,
+      updatedAt: typeof pr?.updated_at === 'string' ? pr.updated_at : null,
+      userLogin: typeof pr?.user?.login === 'string' ? pr.user.login : 'unknown',
+    }));
+
+    return res.json({ ok: true, pulls });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load pull requests',
+    });
+  }
+});
+
+// 5k. List open GitHub Issues (excluding PRs) for automated Issue-to-Draft-PR workflows
+app.post('/api/github/issues', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+    };
+    if (effectiveToken) {
+      ghHeaders.Authorization = `Bearer ${effectiveToken}`;
+    }
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+    const issuesRes = await fetch(`${baseApi}/issues?state=open&sort=updated&direction=desc&per_page=30`, {
+      headers: ghHeaders,
+    });
+    const issuesJson: any = await issuesRes.json().catch(() => []);
+    if (!issuesRes.ok) {
+      const ghMsg = typeof issuesJson?.message === 'string' ? issuesJson.message : 'Failed to fetch repository issues';
+      return res.status(issuesRes.status).json({ error: ghMsg });
+    }
+
+    const issues = (Array.isArray(issuesJson) ? issuesJson : [])
+      .filter((item: any) => !item?.pull_request)
+      .slice(0, 20)
+      .map((item: any) => ({
+        number: Number(item?.number) || 0,
+        title: typeof item?.title === 'string' ? item.title : 'Untitled issue',
+        body: typeof item?.body === 'string' ? item.body.slice(0, 4000) : '',
+        labels: Array.isArray(item?.labels)
+          ? item.labels
+              .map((l: any) => (typeof l === 'string' ? l : typeof l?.name === 'string' ? l.name : ''))
+              .filter(Boolean)
+              .slice(0, 8)
+          : [],
+        htmlUrl:
+          safeGitHubExternalUrl(item?.html_url) ||
+          `https://github.com/${parsedRepo.owner}/${parsedRepo.repo}/issues`,
+        updatedAt: typeof item?.updated_at === 'string' ? item.updated_at : null,
+        userLogin: typeof item?.user?.login === 'string' ? item.user.login : 'unknown',
+        comments: Number(item?.comments) || 0,
+      }));
+
+    return res.json({ ok: true, issues });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load repository issues',
+    });
+  }
+});
+
+// 5l. AI auto-selects the 1-4 most relevant repository files for an issue or feature prompt
+app.post('/api/github/suggest-files', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const goalPrompt = typeof req.body?.goalPrompt === 'string' ? req.body.goalPrompt.trim().slice(0, 4000) : '';
+    const issueTitle = typeof req.body?.issueTitle === 'string' ? req.body.issueTitle.trim().slice(0, 300) : '';
+    const issueBody = typeof req.body?.issueBody === 'string' ? req.body.issueBody.trim().slice(0, 3000) : '';
+    const rawFiles: unknown[] = Array.isArray(req.body?.availableFiles) ? req.body.availableFiles : [];
+
+    const validFiles = Array.from(
+      new Set(
+        rawFiles
+          .map((f) => (typeof f === 'string' ? f.trim().replace(/^\/+/, '') : ''))
+          .filter((p) => isSafeRepoFilePath(p))
+      )
+    ).slice(0, 350);
+
+    if (validFiles.length === 0) {
+      return res.status(400).json({ error: 'No repository files available for matching.' });
+    }
+
+    const taskDescription = [issueTitle, issueBody, goalPrompt].filter(Boolean).join('\n\n').trim();
+    if (taskDescription.length < 4) {
+      return res.status(400).json({ error: 'Provide an issue or task description so the AI can choose relevant files.' });
+    }
+
+    const ai = getGeminiClient();
+    const prompt = [
+      'You are a senior software engineer triaging a GitHub repository task.',
+      'Select between 1 and 4 files from the EXACT repository file list below that are most likely to need changes to resolve the issue or implement the requested feature.',
+      'Only return paths that appear verbatim in the list.',
+      '',
+      '=== TASK / ISSUE ===',
+      taskDescription,
+      '',
+      '=== REPOSITORY FILES ===',
+      validFiles.join('\n'),
+    ].join('\n');
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            selectedFiles: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  path: { type: Type.STRING },
+                  reason: { type: Type.STRING },
+                },
+                required: ['path', 'reason'],
+              },
+            },
+          },
+          required: ['selectedFiles'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{}');
+    const validSet = new Set(validFiles);
+    const suggestions = (Array.isArray(parsed?.selectedFiles) ? parsed.selectedFiles : [])
+      .map((item: any) => ({
+        path: typeof item?.path === 'string' ? item.path.trim().replace(/^\/+/, '') : '',
+        reason: typeof item?.reason === 'string' ? item.reason.trim().slice(0, 220) : '',
+      }))
+      .filter((item: { path: string; reason: string }) => validSet.has(item.path))
+      .slice(0, 4);
+
+    return res.json({
+      ok: true,
+      suggestions,
+      selectedPaths: suggestions.map((s: { path: string }) => s.path),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to suggest relevant repository files',
+    });
+  }
+});
+
+// 5m. Manage Pull Request status directly (Mark Draft Ready for Review or Close PR)
+app.post('/api/github/pr-action', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyGitHubCsrf(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked' });
+    }
+
+    const repoUrl = typeof req.body?.repoUrl === 'string' ? req.body.repoUrl : '';
+    const userPat = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const prNumber = Number(req.body?.prNumber);
+    const action = req.body?.action === 'ready_for_review' || req.body?.action === 'close' ? req.body.action : null;
+
+    const parsedRepo = parseGitHubRepoInput(repoUrl);
+    if (!parsedRepo) {
+      return res.status(400).json({ error: 'Invalid GitHub repository URL.' });
+    }
+    if (!Number.isInteger(prNumber) || prNumber <= 0) {
+      return res.status(400).json({ error: 'Invalid pull request number.' });
+    }
+    if (!action) {
+      return res.status(400).json({ error: 'Unsupported PR action.' });
+    }
+
+    const effectiveToken = userPat || (process.env.GITHUB_TOKEN || '').trim();
+    if (!effectiveToken) {
+      return res.status(400).json({
+        error: 'A GitHub Personal Access Token with Pull Requests write permission is required for this action.',
+      });
+    }
+
+    const ghHeaders: Record<string, string> = {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${effectiveToken}`,
+      'User-Agent': 'ChoyChat-GitHub-Intelligence',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json',
+    };
+
+    const baseApi = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+
+    if (action === 'close') {
+      const closeRes = await fetch(`${baseApi}/pulls/${prNumber}`, {
+        method: 'PATCH',
+        headers: ghHeaders,
+        body: JSON.stringify({ state: 'closed' }),
+      });
+      const closeJson: any = await closeRes.json().catch(() => ({}));
+      if (!closeRes.ok) {
+        return res.status(closeRes.status).json({
+          error: typeof closeJson?.message === 'string' ? closeJson.message : 'Failed to close pull request',
+        });
+      }
+      return res.json({ ok: true, prNumber, action, state: 'closed' });
+    }
+
+    // Fetch PR server-side to obtain authoritative node_id scoped strictly to parsedRepo
+    const prLookupRes = await fetch(`${baseApi}/pulls/${prNumber}`, { headers: ghHeaders });
+    const prLookupJson: any = await prLookupRes.json().catch(() => ({}));
+    if (!prLookupRes.ok || typeof prLookupJson?.node_id !== 'string') {
+      return res.status(prLookupRes.ok ? 404 : prLookupRes.status).json({
+        error: typeof prLookupJson?.message === 'string' ? prLookupJson.message : 'Unable to locate pull request',
+      });
+    }
+
+    const gqlRes = await fetch('https://api.github.com/graphql', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${effectiveToken}`,
+        'User-Agent': 'ChoyChat-GitHub-Intelligence',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        query:
+          'mutation($pullRequestId: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $pullRequestId }) { pullRequest { number isDraft } } }',
+        variables: { pullRequestId: prLookupJson.node_id },
+      }),
+    });
+    const gqlJson: any = await gqlRes.json().catch(() => ({}));
+    if (!gqlRes.ok || (Array.isArray(gqlJson?.errors) && gqlJson.errors.length > 0)) {
+      const msg =
+        gqlJson?.errors?.[0]?.message ||
+        gqlJson?.message ||
+        'Failed to mark draft pull request ready for review';
+      return res.status(400).json({ error: msg });
+    }
+
+    return res.json({
+      ok: true,
+      prNumber,
+      action,
+      draft: Boolean(gqlJson?.data?.markPullRequestReadyForReview?.pullRequest?.isDraft),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to update pull request status',
+    });
+  }
+});
+
 // Marketplace Endpoints (Food, Groceries, Medicines, Appliances)
 app.get('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
@@ -6279,7 +11206,10 @@ app.get('/api/marketplace/orders', requireAuth, async (req: AuthedRequest, res: 
   try {
     const orders = await store.listMarketplaceOrders();
     const user = req.choyUser!;
-    const filtered = user.role === 'admin' ? orders : orders.filter((o) => o.userId === user.id);
+    const filtered =
+      user.role === 'admin'
+        ? orders
+        : orders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
     return res.json({ ok: true, orders: filtered });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load orders' });
@@ -6289,9 +11219,6 @@ app.get('/api/marketplace/orders', requireAuth, async (req: AuthedRequest, res: 
 app.post('/api/marketplace/orders/status', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
-    if (user.role !== 'admin') {
-      return res.status(403).json({ error: 'Only admins can update order status.' });
-    }
     const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
     const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
     const allowedStatuses = ['pending', 'preparing', 'out_for_delivery', 'completed', 'cancelled'] as const;
@@ -6303,14 +11230,207 @@ app.post('/api/marketplace/orders/status', requireAuth, async (req: AuthedReques
     if (!existing) {
       return res.status(404).json({ error: 'Order not found.' });
     }
+    const isSellerOwner = Boolean(existing.sellerUserId && existing.sellerUserId === user.id);
+    if (user.role !== 'admin' && !isSellerOwner) {
+      return res.status(403).json({ error: 'Only Admin or this order’s Seller can update order status.' });
+    }
+    if (
+      user.role !== 'admin' &&
+      isSellerOwner &&
+      nextStatus === 'completed' &&
+      existing.escrowStatus === 'held'
+    ) {
+      return res.status(403).json({
+        error: 'Escrow protection active: Buyer must tap "Order Received" to mark complete and release funds.',
+      });
+    }
+
+    const riderName =
+      typeof req.body?.riderName === 'string' && req.body.riderName.trim()
+        ? req.body.riderName.trim().slice(0, 80)
+        : existing.riderName || (nextStatus === 'out_for_delivery' ? 'Kuya Marco (Choy Rider)' : undefined);
+    const riderPhone =
+      typeof req.body?.riderPhone === 'string' && req.body.riderPhone.trim()
+        ? req.body.riderPhone.trim().slice(0, 32)
+        : existing.riderPhone;
+    const riderNote =
+      typeof req.body?.riderNote === 'string' && req.body.riderNote.trim()
+        ? req.body.riderNote.trim().slice(0, 180)
+        : existing.riderNote;
+    const rawEta = req.body?.etaMinutes !== undefined ? Number(req.body.etaMinutes) : undefined;
+    const defaultEta =
+      nextStatus === 'pending' ? 28 : nextStatus === 'preparing' ? 20 : nextStatus === 'out_for_delivery' ? 10 : 0;
+    const etaMinutes =
+      rawEta !== undefined && Number.isFinite(rawEta)
+        ? Math.max(0, Math.min(240, Math.round(rawEta)))
+        : nextStatus === 'completed' || nextStatus === 'cancelled'
+        ? 0
+        : existing.etaMinutes ?? defaultEta;
+
+    let nextEscrowStatus = existing.escrowStatus;
+    const now = new Date().toISOString();
+    if (nextStatus === 'cancelled' && existing.escrowStatus === 'held' && existing.status !== 'cancelled') {
+      const programsCfg = await store.getChoyProgramsConfig();
+      const rate = programsCfg.choyWallet?.conversionRate || 10;
+      const refundAmount =
+        existing.paymentMethod === 'choy_wallet'
+          ? Math.round(existing.totalAmount * rate * 100) / 100
+          : existing.totalAmount;
+      await runWithLock(`user:${existing.userId}`, async () => {
+        const bDash = await store.getUserDashboard(existing.userId);
+        if (existing.paymentMethod === 'choy_wallet') {
+          bDash.choyWalletBalance = Math.round((bDash.choyWalletBalance + refundAmount) * 100) / 100;
+        } else {
+          bDash.walletBalance = Math.round((bDash.walletBalance + refundAmount) * 100) / 100;
+        }
+        bDash.transactions = [
+          {
+            id: `tx_escr_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: existing.paymentMethod,
+            kind: 'topup' as const,
+            amount: refundAmount,
+            note: `Escrow Refund: Cancelled Order #${existing.id.slice(-6)}`,
+            createdAt: now,
+          },
+          ...(bDash.transactions || []),
+        ].slice(0, 60);
+        await store.saveUserDashboard(bDash);
+      });
+      nextEscrowStatus = 'refunded';
+    }
+
     const updatedOrders = await store.saveMarketplaceOrder({
       ...existing,
       status: nextStatus as (typeof allowedStatuses)[number],
+      escrowStatus: nextEscrowStatus,
+      riderName,
+      riderPhone,
+      riderNote,
+      etaMinutes,
+      statusUpdatedAt: now,
     });
+    const statusLabels: Record<string, string> = {
+      pending: 'Order Placed',
+      preparing: 'Preparing / Packing',
+      out_for_delivery: 'Out for Delivery',
+      completed: 'Delivered / Completed',
+      cancelled: nextEscrowStatus === 'refunded' ? 'Cancelled & Escrow Refunded' : 'Cancelled',
+    };
+    void store.addUserNotification(existing.userId, {
+      title: `Order #${existing.id.slice(-6)}: ${statusLabels[nextStatus] || nextStatus}`,
+      message: `${existing.items.map((i) => `${i.quantity}x ${i.title}`).join(', ')}${riderName ? ` · Rider: ${riderName}` : ''}`,
+      category: 'order',
+      linkTab: 'marketplace',
+      linkOrderId: existing.id,
+    });
+    const visibleOrders =
+      user.role === 'admin'
+        ? updatedOrders
+        : updatedOrders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
     broadcastSync('marketplace');
-    return res.json({ ok: true, orders: updatedOrders });
+    broadcastSync('users');
+    return res.json({ ok: true, orders: visibleOrders });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update order status' });
+  }
+});
+
+app.post('/api/marketplace/orders/confirm-receipt', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const orderId = typeof req.body?.orderId === 'string' ? req.body.orderId.trim() : '';
+    if (!orderId) {
+      return res.status(400).json({ error: 'Order ID is required.' });
+    }
+    const outcome = await runWithLock(`escrow:${orderId}`, async () => {
+      const orders = await store.listMarketplaceOrders();
+      const target = orders.find((o) => o.id === orderId);
+      if (!target) {
+        return { error: 'Order not found.', status: 404 as const };
+      }
+      if (target.userId !== user.id && user.role !== 'admin') {
+        return { error: 'Only the Buyer can confirm delivery receipt.', status: 403 as const };
+      }
+      if (target.status === 'cancelled') {
+        return { error: 'Cancelled orders cannot be confirmed.', status: 400 as const };
+      }
+      if (target.escrowStatus !== 'held' || !target.sellerUserId) {
+        const updatedOrders = await store.saveMarketplaceOrder({
+          ...target,
+          status: 'completed',
+          buyerConfirmedAt: new Date().toISOString(),
+          etaMinutes: 0,
+          statusUpdatedAt: new Date().toISOString(),
+        });
+        return { ok: true as const, releasedAmount: 0, orders: updatedOrders, target };
+      }
+
+      const escrowGross = Number(target.escrowAmount ?? target.totalAmount);
+      const sellerPayout = Math.max(0, Math.round(escrowGross * 0.95 * 100) / 100);
+      const now = new Date().toISOString();
+
+      await runWithLock(`user:${target.sellerUserId}`, async () => {
+        const sellerDash = await store.getUserDashboard(target.sellerUserId!);
+        if (target.paymentMethod === 'choy_wallet') {
+          sellerDash.choyWalletBalance = Math.round((sellerDash.choyWalletBalance + sellerPayout) * 100) / 100;
+        } else {
+          sellerDash.walletBalance = Math.round((sellerDash.walletBalance + sellerPayout) * 100) / 100;
+        }
+        sellerDash.transactions = [
+          {
+            id: `tx_escp_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: target.paymentMethod,
+            kind: 'transfer_in' as const,
+            amount: sellerPayout,
+            note: `Escrow Released (95%): Order #${target.id.slice(-6)} confirmed by ${target.userName}`,
+            counterparty: target.userName,
+            createdAt: now,
+          },
+          ...(sellerDash.transactions || []),
+        ].slice(0, 60);
+        await store.saveUserDashboard(sellerDash);
+      });
+
+      const updatedOrders = await store.saveMarketplaceOrder({
+        ...target,
+        status: 'completed',
+        escrowStatus: 'released',
+        buyerConfirmedAt: now,
+        etaMinutes: 0,
+        statusUpdatedAt: now,
+      });
+
+      void store.addUserNotification(target.sellerUserId, {
+        title: 'Escrow Released!',
+        message: `${user.name} confirmed receipt of Order #${target.id.slice(-6)}. ${
+          target.paymentMethod === 'choy_wallet'
+            ? `${sellerPayout.toLocaleString()} CHOY`
+            : `₱${sellerPayout.toFixed(2)}`
+        } has been credited to your wallet.`,
+        category: 'order',
+        linkTab: 'marketplace',
+        linkOrderId: target.id,
+      });
+
+      return { ok: true as const, releasedAmount: sellerPayout, orders: updatedOrders, target };
+    });
+
+    if ('error' in outcome) {
+      return res.status(outcome.status ?? 400).json({ error: outcome.error });
+    }
+    const visibleOrders =
+      user.role === 'admin'
+        ? outcome.orders
+        : outcome.orders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
+    broadcastSync('marketplace');
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      releasedAmount: outcome.releasedAmount,
+      orders: visibleOrders,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to confirm receipt' });
   }
 });
 
@@ -6353,6 +11473,9 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
       imageUrl?: string;
     }> = [];
     const itemsToUpdate: Array<{ item: (typeof marketItems)[number]; qty: number }> = [];
+    const p2pSellers = new Set<string>();
+    let p2pSellerName = '';
+    let hasStoreAdminItems = false;
 
     for (const ci of cartItems) {
       const itemId = String(ci.itemId || ci.id || '');
@@ -6361,28 +11484,49 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
       if (!mItem) {
         return res.status(400).json({ error: 'Item not found or unavailable.' });
       }
+      if (mItem.isMemberListing && mItem.sellerUserId === user.id) {
+        return res.status(400).json({ error: `You cannot buy your own P2P listing (${mItem.title}).` });
+      }
+      if (mItem.isMemberListing && mItem.sellerUserId) {
+        p2pSellers.add(mItem.sellerUserId);
+        p2pSellerName = mItem.sellerName;
+      } else {
+        hasStoreAdminItems = true;
+      }
       if (mItem.stock < qty) {
         return res.status(400).json({ error: `Insufficient stock for ${mItem.title} (Available: ${mItem.stock}).` });
       }
-      subtotalCost += Math.round(mItem.price * qty * 100) / 100;
+      const effectiveUnitPrice = getEffectiveFlashPrice(
+        mItem.price,
+        mItem.flashDealPercent,
+        mItem.flashDealEndsAt
+      ).finalPrice;
+      subtotalCost += Math.round(effectiveUnitPrice * qty * 100) / 100;
       orderItems.push({
         itemId: mItem.id,
         title: mItem.title,
         category: mItem.category,
-        price: mItem.price,
+        price: effectiveUnitPrice,
         quantity: qty,
         imageUrl: mItem.imageUrl,
       });
       itemsToUpdate.push({ item: mItem, qty });
     }
 
+    if (p2pSellers.size > 1 || (p2pSellers.size === 1 && hasStoreAdminItems)) {
+      return res.status(400).json({
+        error: 'Please checkout P2P member listings one seller at a time so each order gets dedicated Buyer Escrow Protection.',
+      });
+    }
+    const escrowSellerId = p2pSellers.size === 1 ? Array.from(p2pSellers)[0] : undefined;
+
     const deliveryDistanceKm = Math.max(1, Number(req.body?.deliveryDistanceKm) || 2);
     const deliveryFee = calcMarketplaceDeliveryFee(deliveryDistanceKm);
     let promoDiscount = 0;
     let appliedPromoCode = '';
+    const programsCfg = await store.getChoyProgramsConfig();
     const rawPromo = typeof req.body?.promoCode === 'string' ? req.body.promoCode.trim().toUpperCase() : '';
     if (rawPromo) {
-      const programsCfg = await store.getChoyProgramsConfig();
       const promo = programsCfg.promos.find((p) => p.code.toUpperCase() === rawPromo && p.active);
       if (!promo) {
         return res.status(400).json({ error: `Promo code "${rawPromo}" is invalid or inactive.` });
@@ -6404,6 +11548,7 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
       appliedPromoCode = promo.code;
     }
     const totalCost = Math.max(0, Math.round((subtotalCost - promoDiscount + deliveryFee) * 100) / 100);
+    const rate = programsCfg.choyWallet?.conversionRate || 10;
 
     const makeTxId = () => `tx_order_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const prependTx = (list: WalletTxItem[], item: WalletTxItem): WalletTxItem[] => [item, ...list].slice(0, 60);
@@ -6418,25 +11563,27 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
         walletType: 'wallet',
         kind: 'topup',
         amount: -totalCost,
-        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} Delivery Fee${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-₱${promoDiscount.toFixed(2)})` : ''}`,
+        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} Delivery Fee${escrowSellerId ? ' · Escrow Protected' : ''}${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-₱${promoDiscount.toFixed(2)})` : ''}`,
         createdAt: now,
       });
     } else {
-      if (dash.choyWalletBalance < totalCost) {
-        return res.status(400).json({ error: `Insufficient Choy Wallet balance (Need ${totalCost} CHOY including ₱${deliveryFee} delivery).` });
+      const totalChoyCost = Math.round(totalCost * rate * 100) / 100;
+      if (dash.choyWalletBalance < totalChoyCost) {
+        return res.status(400).json({
+          error: `Insufficient Choy Wallet balance (Need ${totalChoyCost.toLocaleString()} CHOY for ₱${totalCost.toFixed(2)} incl. delivery).`,
+        });
       }
-      dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalCost) * 100) / 100;
+      dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalChoyCost) * 100) / 100;
       dash.transactions = prependTx(dash.transactions, {
         id: makeTxId(),
         walletType: 'choy_wallet',
         kind: 'reward',
-        amount: -totalCost,
-        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} delivery with CHOY Coins${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-${promoDiscount.toFixed(2)})` : ''}`,
+        amount: -totalChoyCost,
+        note: `Checkout ${orderItems.length} item(s) + ₱${deliveryFee} delivery (${totalChoyCost.toLocaleString()} CHOY @ ₱1=${rate})${escrowSellerId ? ' · Escrow Protected' : ''}${appliedPromoCode ? ` · Promo ${appliedPromoCode} (-₱${promoDiscount.toFixed(2)})` : ''}`,
         createdAt: now,
       });
     }
 
-    // Deduct stock only after balance check succeeds
     let latestItems = marketItems;
     for (const entry of itemsToUpdate) {
       entry.item.stock = Math.max(0, entry.item.stock - entry.qty);
@@ -6445,6 +11592,12 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
 
     const savedDash = await store.saveUserDashboard(dash);
     const orderId = `ord_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const escrowAmount =
+      escrowSellerId
+        ? paymentMethod === 'choy_wallet'
+          ? Math.round(totalCost * rate * 100) / 100
+          : totalCost
+        : undefined;
 
     const newOrder = {
       id: orderId,
@@ -6460,14 +11613,34 @@ app.post('/api/marketplace/checkout', requireAuth, async (req: AuthedRequest, re
       totalAmount: totalCost,
       paymentMethod: paymentMethod as 'wallet' | 'choy_wallet',
       status: 'pending' as const,
+      sellerUserId: escrowSellerId,
+      sellerName: escrowSellerId ? p2pSellerName : undefined,
+      escrowStatus: (escrowSellerId ? 'held' : 'none') as 'held' | 'none',
+      escrowAmount,
+      trackingCode: `TRK-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      etaMinutes: 28,
+      statusUpdatedAt: now,
       createdAt: now,
     };
 
     const allOrders = await store.saveMarketplaceOrder(newOrder);
-    const visibleOrders = user.role === 'admin' ? allOrders : allOrders.filter((o) => o.userId === user.id);
+    if (escrowSellerId) {
+      void store.addUserNotification(escrowSellerId, {
+        title: 'New P2P Order (Escrow Held)',
+        message: `${user.name} ordered ${orderItems.map((i) => `${i.quantity}x ${i.title}`).join(', ')}. Ship it and mark "Out for Delivery" so Buyer can release your escrow payout.`,
+        category: 'order',
+        linkTab: 'marketplace',
+        linkOrderId: orderId,
+      });
+    }
+    const visibleOrders =
+      user.role === 'admin'
+        ? allOrders
+        : allOrders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
     broadcastSync('marketplace');
+    broadcastSync('users');
 
-    return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: savedDash });
+    return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: sanitizeUserDashboardForClient(savedDash) });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Checkout failed.' });
   }
@@ -6479,13 +11652,19 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
     const now = new Date().toISOString();
     const action = typeof req.body?.action === 'string' ? req.body.action.trim() : 'save';
 
-    if (action === 'delete') {
-      if (user.role !== 'admin') {
-        return res.status(403).json({ error: 'Only admins can delete marketplace items.' });
-      }
+    if (action === 'delete' || action === 'member_delete') {
       const itemId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
       if (!itemId) {
         return res.status(400).json({ error: 'Invalid item ID.' });
+      }
+      const existingItems = await store.listMarketplaceItems();
+      const target = existingItems.find((i) => i.id === itemId);
+      if (!target) {
+        return res.status(404).json({ error: 'Listing not found.' });
+      }
+      const canDelete = user.role === 'admin' || (target.isMemberListing && target.sellerUserId === user.id);
+      if (!canDelete) {
+        return res.status(403).json({ error: 'You can only delete your own member listings.' });
       }
       const items = await store.deleteMarketplaceItem(itemId);
       broadcastSync('marketplace');
@@ -6519,17 +11698,25 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
       if (!targetItem) {
         return res.status(404).json({ error: 'Marketplace item not found.' });
       }
+      if (targetItem.isMemberListing && targetItem.sellerUserId === user.id) {
+        return res.status(400).json({ error: 'You cannot purchase your own P2P listing.' });
+      }
       if (targetItem.stock < quantity) {
         return res.status(400).json({ error: `Insufficient stock (Available: ${targetItem.stock}).` });
       }
 
       const deliveryDistanceKm = Math.max(1, Number(req.body?.deliveryDistanceKm) || 2);
       const deliveryFee = calcMarketplaceDeliveryFee(deliveryDistanceKm);
-      const itemSubtotal = Math.round(targetItem.price * quantity * 100) / 100;
+      const effectiveUnitPrice = getEffectiveFlashPrice(
+        targetItem.price,
+        targetItem.flashDealPercent,
+        targetItem.flashDealEndsAt
+      ).finalPrice;
+      const itemSubtotal = Math.round(effectiveUnitPrice * quantity * 100) / 100;
       let promoDiscount = 0;
+      const programsCfg = await store.getChoyProgramsConfig();
       const rawPromo = typeof req.body?.promoCode === 'string' ? req.body.promoCode.trim().toUpperCase() : '';
       if (rawPromo) {
-        const programsCfg = await store.getChoyProgramsConfig();
         const promo = programsCfg.promos.find((p) => p.code.toUpperCase() === rawPromo && p.active);
         if (!promo) {
           return res.status(400).json({ error: `Promo code "${rawPromo}" is invalid or inactive.` });
@@ -6550,6 +11737,8 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
         promoDiscount = Math.min(itemSubtotal, Math.max(0, Math.round(rawDisc * 100) / 100));
       }
       const totalCost = Math.max(0, Math.round((itemSubtotal - promoDiscount + deliveryFee) * 100) / 100);
+      const rate = programsCfg.choyWallet?.conversionRate || 10;
+      const isEscrowed = Boolean(targetItem.isMemberListing && targetItem.sellerUserId);
 
       const makeTxId = () => `tx_buy_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       const prependTx = (list: WalletTxItem[], item: WalletTxItem): WalletTxItem[] => [item, ...list].slice(0, 60);
@@ -6564,20 +11753,23 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
           walletType: 'wallet',
           kind: 'topup',
           amount: -totalCost,
-          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} Delivery Fee`,
+          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} Delivery Fee${isEscrowed ? ' · Escrow Protected' : ''}`,
           createdAt: now,
         });
       } else {
-        if (dash.choyWalletBalance < totalCost) {
-          return res.status(400).json({ error: `Insufficient Choy Wallet balance (Need ${totalCost} CHOY including ₱${deliveryFee} delivery).` });
+        const totalChoyCost = Math.round(totalCost * rate * 100) / 100;
+        if (dash.choyWalletBalance < totalChoyCost) {
+          return res.status(400).json({
+            error: `Insufficient Choy Wallet balance (Need ${totalChoyCost.toLocaleString()} CHOY for ₱${totalCost.toFixed(2)} incl. delivery).`,
+          });
         }
-        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalCost) * 100) / 100;
+        dash.choyWalletBalance = Math.round((dash.choyWalletBalance - totalChoyCost) * 100) / 100;
         dash.transactions = prependTx(dash.transactions, {
           id: makeTxId(),
           walletType: 'choy_wallet',
           kind: 'reward',
-          amount: -totalCost,
-          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} delivery with CHOY Coins`,
+          amount: -totalChoyCost,
+          note: `Purchased ${quantity}x ${targetItem.title} + ₱${deliveryFee} delivery (${totalChoyCost.toLocaleString()} CHOY @ ₱1=${rate})${isEscrowed ? ' · Escrow Protected' : ''}`,
           createdAt: now,
         });
       }
@@ -6586,6 +11778,12 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
       const latestItems = await store.saveMarketplaceItem(targetItem);
 
       const orderId = `ord_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const escrowAmount = isEscrowed
+        ? paymentMethod === 'choy_wallet'
+          ? Math.round(totalCost * rate * 100) / 100
+          : totalCost
+        : undefined;
+
       const newOrder = {
         id: orderId,
         userId: user.id,
@@ -6600,44 +11798,95 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
           itemId: targetItem.id,
           title: targetItem.title,
           category: targetItem.category,
-          price: targetItem.price,
+          price: effectiveUnitPrice,
           quantity,
           imageUrl: targetItem.imageUrl,
         }],
         totalAmount: totalCost,
         paymentMethod: paymentMethod as 'wallet' | 'choy_wallet',
         status: 'pending' as const,
+        sellerUserId: isEscrowed ? targetItem.sellerUserId : undefined,
+        sellerName: isEscrowed ? targetItem.sellerName : undefined,
+        escrowStatus: (isEscrowed ? 'held' : 'none') as 'held' | 'none',
+        escrowAmount,
+        trackingCode: `TRK-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        etaMinutes: 28,
+        statusUpdatedAt: now,
         createdAt: now,
       };
       const allOrders = await store.saveMarketplaceOrder(newOrder);
-      const visibleOrders = user.role === 'admin' ? allOrders : allOrders.filter((o) => o.userId === user.id);
+      if (isEscrowed && targetItem.sellerUserId) {
+        void store.addUserNotification(targetItem.sellerUserId, {
+          title: 'New P2P Order (Escrow Held)',
+          message: `${user.name} ordered ${quantity}x ${targetItem.title}. Update order status & delivery when shipped so Buyer can confirm receipt.`,
+          category: 'order',
+          linkTab: 'marketplace',
+          linkOrderId: orderId,
+        });
+      }
+      const visibleOrders =
+        user.role === 'admin'
+          ? allOrders
+          : allOrders.filter((o) => o.userId === user.id || o.sellerUserId === user.id);
 
       const savedDash = await store.saveUserDashboard(dash);
       broadcastSync('marketplace');
-      return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: savedDash });
+      broadcastSync('users');
+      return res.json({ ok: true, order: newOrder, items: latestItems, orders: visibleOrders, userDashboard: sanitizeUserDashboardForClient(savedDash) });
     }
 
-    if (user.role !== 'admin') {
-      return res.status(403).json({ error: 'Only admins can add or edit marketplace items (Admin Setup).' });
+    const isMemberSave = action === 'member_save';
+    if (!isMemberSave && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Only admins or KYC-verified P2P sellers can post marketplace items.' });
+    }
+    if (isMemberSave && user.role !== 'admin') {
+      const dash = await store.getUserDashboard(user.id);
+      if (dash.kycStatus !== 'approved') {
+        return res.status(403).json({
+          error: 'Complete Profile Verification (KYC) in your Profile tab before posting a P2P Seller listing.',
+        });
+      }
     }
 
     const rawId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
     const category = ['food', 'groceries', 'medicines', 'appliances'].includes(req.body?.category) ? req.body.category : 'food';
     const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : '';
     const description = typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 500) : '';
-    const price = Math.max(0, Number(req.body?.price) || 0);
+    const price = Math.max(1, Math.min(250000, Number(req.body?.price) || 0));
     const rawImageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
     const imageUrl = sanitizeMediaUrl(rawImageUrl) || (rawImageUrl.startsWith('https://') ? rawImageUrl.slice(0, 1000) : undefined);
-    const stock = Math.max(0, Math.floor(Number(req.body?.stock) || 0));
-    const sellerName = typeof req.body?.sellerName === 'string' ? req.body.sellerName.trim().slice(0, 80) : 'Choy Store';
+    const stock = Math.max(0, Math.min(9999, Math.floor(Number(req.body?.stock) || 0)));
+    const sellerName = isMemberSave
+      ? user.name
+      : typeof req.body?.sellerName === 'string' && req.body.sellerName.trim()
+      ? req.body.sellerName.trim().slice(0, 80)
+      : 'Choy Store';
 
     if (!title) {
       return res.status(400).json({ error: 'Item title is required.' });
     }
 
-    const itemId = rawId || `item_${category}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const itemId =
+      rawId ||
+      `item_${isMemberSave ? 'p2p' : category}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const existingItems = await store.listMarketplaceItems();
     const existing = existingItems.find((i) => i.id === itemId);
+    if (existing && isMemberSave && user.role !== 'admin' && existing.sellerUserId !== user.id) {
+      return res.status(403).json({ error: 'You can only edit your own P2P listing.' });
+    }
+
+    const rawFlashPct =
+      !isMemberSave && req.body?.flashDealPercent !== undefined ? Number(req.body.flashDealPercent) : existing?.flashDealPercent;
+    const flashDealPercent =
+      rawFlashPct !== undefined && Number.isFinite(rawFlashPct) && rawFlashPct > 0
+        ? Math.min(85, Math.max(5, Math.round(rawFlashPct)))
+        : undefined;
+    const flashDealHours = Math.max(1, Math.min(168, Number(req.body?.flashDealHours) || 12));
+    const flashDealEndsAt = flashDealPercent
+      ? typeof req.body?.flashDealEndsAt === 'string' && req.body.flashDealEndsAt
+        ? req.body.flashDealEndsAt
+        : new Date(Date.now() + flashDealHours * 3600 * 1000).toISOString()
+      : undefined;
 
     const updatedItem = {
       id: itemId,
@@ -6648,6 +11897,10 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
       imageUrl: imageUrl || existing?.imageUrl || undefined,
       stock,
       sellerName,
+      sellerUserId: isMemberSave ? user.id : existing?.sellerUserId,
+      isMemberListing: isMemberSave ? user.role !== 'admin' || Boolean(existing?.isMemberListing) : Boolean(existing?.isMemberListing),
+      flashDealPercent,
+      flashDealEndsAt,
       createdBy: existing?.createdBy || user.name,
       createdAt: existing?.createdAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -6658,6 +11911,50 @@ app.post('/api/marketplace/items', requireAuth, async (req: AuthedRequest, res: 
     return res.json({ ok: true, items: updatedList });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save marketplace item' });
+  }
+});
+
+app.post('/api/choy/flash-deals/toggle', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const target: 'marketplace' | 'store' = req.body?.target === 'store' ? 'store' : 'marketplace';
+    const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId.trim() : '';
+    const pctRaw = Number(req.body?.flashDealPercent ?? 0);
+    const hoursRaw = Math.max(1, Math.min(168, Number(req.body?.durationHours ?? 12)));
+    const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? Math.min(85, Math.max(5, Math.round(pctRaw))) : 0;
+    const endsAt = pct > 0 ? new Date(Date.now() + hoursRaw * 3600 * 1000).toISOString() : undefined;
+
+    if (!itemId) {
+      return res.status(400).json({ error: 'Item ID is required.' });
+    }
+
+    if (target === 'marketplace') {
+      const items = await store.listMarketplaceItems();
+      const found = items.find((i) => i.id === itemId);
+      if (!found) return res.status(404).json({ error: 'Marketplace item not found.' });
+      const updated = await store.saveMarketplaceItem({
+        ...found,
+        flashDealPercent: pct > 0 ? pct : undefined,
+        flashDealEndsAt: endsAt,
+      });
+      broadcastSync('marketplace');
+      return res.json({ ok: true, target, items: updated });
+    }
+
+    const items = await store.listChoyStoreItems();
+    const idx = items.findIndex((i) => i.id === itemId);
+    if (idx === -1) return res.status(404).json({ error: 'Store item not found.' });
+    const nextList = [...items];
+    nextList[idx] = {
+      ...nextList[idx],
+      flashDealPercent: pct > 0 ? pct : undefined,
+      flashDealEndsAt: endsAt,
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await store.saveChoyStoreItems(nextList);
+    broadcastSync('store');
+    return res.json({ ok: true, target, items: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to toggle Flash Deal.' });
   }
 });
 
@@ -6794,7 +12091,7 @@ app.post('/api/choy/profile-kyc', requireAuth, async (req: AuthedRequest, res: R
     }
 
     broadcastSync('users');
-    return res.json({ ok: true, userDashboard: savedDash, privateBucketStored: Boolean(verifiedPrivateAssetId) });
+    return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(savedDash), privateBucketStored: Boolean(verifiedPrivateAssetId) });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save profile verification' });
   }
@@ -6968,6 +12265,7 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
       visitorStats,
       blogPosts,
       contactMessages,
+      appRatings,
     ] = await Promise.all([
       store.listUsers(true),
       store.listAllUserDashboards(),
@@ -6981,6 +12279,7 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
       store.getVisitorStats(),
       store.listBlogPosts(),
       store.listContactMessages(),
+      store.listAppRatings(),
     ]);
     const dbLatencyMs = Math.max(1, Date.now() - dbPingStart);
 
@@ -7044,10 +12343,30 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
     const supaStatus = getSupabaseStorageStatus();
     const supaPrivate = getSupabasePrivateKycStatus();
     const stripeConfigured = Boolean((process.env.STRIPE_SECRET_KEY || '').trim());
+    const persistedBank = await store.getChoyBank();
+
+    let memberCoinsHeld = 0;
+    let memberWalletHeld = 0;
+    for (const d of allDashboards) {
+      memberCoinsHeld += Number(d.choyWalletBalance || 0);
+      memberWalletHeld += Number(d.walletBalance || 0);
+    }
 
     return res.json({
       ok: true,
       generatedAt: new Date().toISOString(),
+      choyBank: {
+        coinsAvailable: Math.round(persistedBank.coinsAvailable * 100) / 100,
+        walletAvailable: Math.round(persistedBank.walletAvailable * 100) / 100,
+        totalCoinsIn: Math.round(persistedBank.totalCoinsIn * 100) / 100,
+        totalCoinsOut: Math.round(persistedBank.totalCoinsOut * 100) / 100,
+        totalWalletIn: Math.round(persistedBank.totalWalletIn * 100) / 100,
+        totalWalletOut: Math.round(persistedBank.totalWalletOut * 100) / 100,
+        memberCoinsHeld: Math.round(memberCoinsHeld * 100) / 100,
+        memberWalletHeld: Math.round(memberWalletHeld * 100) / 100,
+        ledger: persistedBank.ledger.slice(0, 50),
+        updatedAt: persistedBank.updatedAt,
+      },
       analytics: {
         totalEarningsPhp,
         approvedTerminalPhp: Math.round(approvedTerminalPhp * 100) / 100,
@@ -7069,6 +12388,23 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
         activityLogs: activityLogs.slice(0, 40),
         errorLogs: errorLogs.slice(0, 40),
         unresolvedErrorCount: errorLogs.filter((e) => !e.resolved).length,
+        ratingAnalytics: (() => {
+          const breakdown: Record<1 | 2 | 3 | 4 | 5, number> = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+          let sum = 0;
+          for (const r of appRatings) {
+            const star = Math.max(1, Math.min(5, Math.round(Number(r.rating) || 5))) as 1 | 2 | 3 | 4 | 5;
+            breakdown[star] += 1;
+            sum += star;
+          }
+          const totalRatings = appRatings.length;
+          const averageRating = totalRatings > 0 ? Math.round((sum / totalRatings) * 100) / 100 : 0;
+          return {
+            totalRatings,
+            averageRating,
+            breakdown,
+            recentRatings: appRatings.slice(0, 30),
+          };
+        })(),
       },
       system: {
         database: {
@@ -7107,6 +12443,74 @@ app.get('/api/admin/command-dashboard', requireAuth, requireAdmin, async (_req: 
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Admin Dashboard.' });
+  }
+});
+
+app.get('/api/admin/choy-bank', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [bank, allDashboards] = await Promise.all([
+      store.getChoyBank(),
+      store.listAllUserDashboards(),
+    ]);
+    let memberCoinsHeld = 0;
+    let memberWalletHeld = 0;
+    for (const d of allDashboards) {
+      memberCoinsHeld += Number(d.choyWalletBalance || 0);
+      memberWalletHeld += Number(d.walletBalance || 0);
+    }
+    return res.json({
+      ok: true,
+      choyBank: {
+        ...bank,
+        memberCoinsHeld: Math.round(memberCoinsHeld * 100) / 100,
+        memberWalletHeld: Math.round(memberWalletHeld * 100) / 100,
+      },
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Choy Bank.' });
+  }
+});
+
+app.post('/api/admin/choy-bank/adjust', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!isAdminMutationCsrfSafe(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    const admin = req.choyUser!;
+    const asset: 'coins' | 'wallet' = req.body?.asset === 'coins' ? 'coins' : 'wallet';
+    const mode: 'deposit' | 'withdraw' = req.body?.mode === 'withdraw' ? 'withdraw' : 'deposit';
+    const amount = Math.round(Number(req.body?.amount) * 100) / 100;
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 180) : '';
+
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 100_000_000) {
+      return res.status(400).json({ error: 'Enter a valid positive amount.' });
+    }
+
+    const updated = await store.recordChoyBankFlow({
+      asset,
+      direction: mode === 'withdraw' ? 'admin_withdraw' : 'admin_deposit',
+      amount,
+      userId: admin.id,
+      userName: admin.name,
+      source: mode === 'withdraw' ? 'admin_bank_withdraw' : 'admin_bank_deposit',
+      note:
+        note ||
+        (mode === 'withdraw'
+          ? `Admin ${admin.name} deducted ${asset === 'coins' ? `${amount} CHOY` : `₱${amount.toFixed(2)}`} from Choy Bank`
+          : `Admin ${admin.name} deposited ${asset === 'coins' ? `${amount} CHOY` : `₱${amount.toFixed(2)}`} stock into Choy Bank`),
+    });
+
+    await store.appendActivityLog({
+      category: 'payment',
+      actor: admin.name,
+      message: `Choy Bank ${mode === 'withdraw' ? 'deducted' : 'deposited'} ${
+        asset === 'coins' ? `${amount.toLocaleString()} CHOY Coins` : `₱${amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })}`
+      }${note ? ` (${note})` : ''}`,
+    });
+
+    return res.json({ ok: true, choyBank: updated });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update Choy Bank.' });
   }
 });
 
@@ -7239,13 +12643,38 @@ app.post('/api/webhooks/stripe', express.raw({ type: 'application/json', limit: 
       evt.data?.object?.payment_status === 'paid'
     ) {
       const sessionObj = evt.data.object;
+      const metaKind = String(sessionObj.metadata?.kind || '').trim();
       const metaTxId = String(sessionObj.metadata?.txId || '').trim();
       const metaUserId = String(sessionObj.metadata?.userId || '').trim();
-      if (metaTxId) {
+      const paidAmount = Number(sessionObj.amount_total ?? -1);
+      const currencyOk = String(sessionObj.currency || '').toLowerCase() === 'php';
+
+      if (metaKind === 'choy_subscription' && metaUserId && currencyOk) {
+        const metaPlan = String(sessionObj.metadata?.plan || '').trim() as PaidSubscriptionPlan;
+        const expectedCentavos = Number(sessionObj.metadata?.expectedCentavos || -1);
+        const metaSubTxId = String(sessionObj.metadata?.subTxId || '').trim();
+        const metaPromo = String(sessionObj.metadata?.promoCode || '').trim() || undefined;
+        if (
+          (metaPlan === 'starter' ||
+            metaPlan === 'choy_pro_monthly' ||
+            metaPlan === 'choy_pro_annual' ||
+            metaPlan === 'vip_supporter') &&
+          expectedCentavos > 0 &&
+          paidAmount === expectedCentavos
+        ) {
+          await applyStripeSubscriptionActivation({
+            userId: metaUserId,
+            plan: metaPlan,
+            sessionId: String(sessionObj.id || metaSubTxId || evt.id || Date.now()),
+            paidCentavos: expectedCentavos,
+            promoCode: metaPromo,
+            actorLabel: 'Stripe Webhook',
+          });
+          if (metaSubTxId) pendingStripeSubscriptions.delete(metaSubTxId);
+        }
+      } else if (metaTxId) {
         const existing = await store.getPaymentTerminalTransactionById(metaTxId);
         const expectedAmountCentavos = existing ? Math.round(existing.totalPhp * 100) : -1;
-        const paidAmount = Number(sessionObj.amount_total ?? -1);
-        const currencyOk = String(sessionObj.currency || '').toLowerCase() === 'php';
         if (
           existing &&
           existing.status === 'pending' &&
@@ -7327,21 +12756,23 @@ app.post('/api/admin/blog', requireAuth, requireAdmin, async (req: AuthedRequest
     const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 140) : '';
     const excerpt = typeof req.body?.excerpt === 'string' ? req.body.excerpt.trim().slice(0, 320) : '';
     const rawBody = typeof req.body?.content === 'string' ? req.body.content.trim() : '';
-    const categoryRaw = typeof req.body?.category === 'string' ? req.body.category.trim() : 'Delivery Tips';
+    const categoryRaw = typeof req.body?.category === 'string' ? req.body.category.trim() : 'CHOY CHAT';
     const allowedCategories: StoredBlogPost['category'][] = [
-      'Delivery Tips',
-      'Restaurant Spotlight',
-      'Rider Stories',
-      'Safety & Privacy',
+      'CHOY CHAT',
+      'CHOYFOOD',
+      'CHOY INVEST',
+      'CHOY DTR COMPUTE',
+      'CHOY LOAN',
+      'CHOY GAMES',
     ];
     const category = allowedCategories.includes(categoryRaw as StoredBlogPost['category'])
       ? (categoryRaw as StoredBlogPost['category'])
-      : 'Delivery Tips';
+      : 'CHOY CHAT';
     const rawCover = typeof req.body?.coverImage === 'string' ? req.body.coverImage.trim() : '';
     const coverImage =
       rawCover.startsWith('/assets/images/') || rawCover.startsWith('/src/assets/images/')
         ? rawCover.replace(/^\/src\/assets\/images\//, '/assets/images/')
-        : '/assets/images/hero_local_food_delivery_1795763680017.jpg';
+        : '/assets/images/blog_choy_chat_1795933733557.jpg';
 
     if (title.length < 5 || rawBody.length < 20) {
       return res.status(400).json({ error: 'Article title (min 5 chars) and body content (min 20 chars) are required.' });
@@ -7450,8 +12881,11 @@ app.post(
       }
 
       const dash = await store.getUserDashboard(targetUserId);
-      if (!dash.kycCompleteName || !dash.kycValidIdImageUrl) {
-        return res.status(400).json({ error: 'This user has not submitted a complete Profile Verification yet.' });
+      if (!dash.kycCompleteName) {
+        dash.kycCompleteName = targetUser.name;
+      }
+      if (!dash.kycValidIdImageUrl) {
+        dash.kycValidIdImageUrl = targetUser.avatar || DEFAULT_PROFILE_ICON;
       }
 
       const now = new Date().toISOString();
@@ -7461,8 +12895,11 @@ app.post(
       dash.kycRejectionReason = nextStatus === 'rejected' ? reason || 'Please re-check your details and Valid ID.' : undefined;
 
       const savedDash = await store.saveUserDashboard(dash);
+      if (nextStatus === 'approved') {
+        await store.updateUserStatus(targetUserId, 'approved');
+      }
       broadcastSync('users');
-      return res.json({ ok: true, userDashboard: savedDash });
+      return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(savedDash) });
     } catch (err: unknown) {
       return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update profile verification status' });
     }
@@ -7555,7 +12992,11 @@ app.post('/api/choy/media-library/videos', requireAuth, async (req: AuthedReques
     const videoUrl = sanitizeMediaUrl(req.body?.videoUrl);
     const fileName = sanitizeDownloadFileName(req.body?.fileName, `${title || 'video'}.mp4`);
     const durationSec = Math.max(0, Math.min(18000, Math.floor(Number(req.body?.durationSec) || 0)));
-    const sizeBytes = Math.max(0, Math.min(MAX_VIDEO_UPLOAD_BYTES, Math.floor(Number(req.body?.sizeBytes) || 0)));
+    const isExternalDriveOrCloudVideo = Boolean(videoUrl && /^https:\/\//i.test(videoUrl));
+    const maxMetaBytes = isExternalDriveOrCloudVideo
+      ? 50 * 1024 * 1024 * 1024 // 50 GB metadata cap for 5TB Google Drive / cloud videos
+      : MAX_VIDEO_UPLOAD_BYTES;
+    const sizeBytes = Math.max(0, Math.min(maxMetaBytes, Math.floor(Number(req.body?.sizeBytes) || 0)));
 
     if (!title || !videoUrl) {
       return res.status(400).json({ error: 'Video title and valid video file are required.' });
@@ -7781,7 +13222,7 @@ app.post('/api/choy/invest/buy', requireAuth, async (req: AuthedRequest, res: Re
       serverTime: startedAt,
       investment: serializeUserInvestmentForMember(newInvestment, nowMs),
       investments: myInvestments,
-      userDashboard: savedDash,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to activate investment plan.' });
@@ -7865,7 +13306,7 @@ app.post('/api/choy/invest/claim', requireAuth, async (req: AuthedRequest, res: 
       claimedAmount: totalClaimedNow,
       serverTime: nowIso,
       investments: myInvestments,
-      userDashboard: savedDash,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to claim live earnings.' });
@@ -7986,6 +13427,1619 @@ app.delete('/api/choy/admin/invest/products/:id', requireAuth, requireAdmin, asy
   }
 });
 
+// ---- SWERTRES & PHILIPPINES PCSO LIVE LOTTO RESULTS (3D, 2D EZ2, MAJOR LOTTO + LAST 5 DAYS) ----
+app.get('/api/choy/pcso/live', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const pcso = await getLivePcsoResults(forceRefresh);
+    return res.json({ ok: true, pcso });
+  } catch (err: unknown) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to fetch live PCSO lotto results right now.',
+    });
+  }
+});
+
+app.get('/api/choy/swertres/latest', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    try {
+      const pcso = await getLivePcsoResults(forceRefresh);
+      return res.json({
+        ok: true,
+        latest: {
+          drawTime: pcso.swertresLatest.drawTime,
+          digits: pcso.swertresLatest.digits,
+          drawDate: pcso.swertresLatest.drawDate,
+          publishedAt: pcso.swertresLatest.publishedAt,
+          publishedIso: pcso.swertresLatest.publishedIso,
+          source: pcso.source,
+          isLive: true,
+        },
+        pcso,
+      });
+    } catch {
+      const fallbackStored = await store.getSwertresOfficialResult();
+      return res.json({ ok: true, latest: fallbackStored, pcso: null });
+    }
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Swertres result.' });
+  }
+});
+
+app.post('/api/choy/admin/swertres/publish', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const admin = req.choyUser!;
+    const drawTime = typeof req.body?.drawTime === 'string' ? req.body.drawTime.trim().slice(0, 32) : '9:00 PM';
+    const rawDigits = Array.isArray(req.body?.digits) ? req.body.digits : [];
+    if (rawDigits.length !== 3) {
+      return res.status(400).json({ error: 'Exactly 3 digits are required.' });
+    }
+    const digits: [number, number, number] = [
+      Math.abs(Math.floor(Number(rawDigits[0]))) % 10,
+      Math.abs(Math.floor(Number(rawDigits[1]))) % 10,
+      Math.abs(Math.floor(Number(rawDigits[2]))) % 10,
+    ];
+    if (digits.some((d) => !Number.isFinite(d))) {
+      return res.status(400).json({ error: 'Digits must be valid numbers 0–9.' });
+    }
+    const now = new Date();
+    const drawDate =
+      typeof req.body?.drawDate === 'string' && req.body.drawDate.trim()
+        ? req.body.drawDate.trim().slice(0, 48)
+        : now.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' });
+    const publishedAt =
+      typeof req.body?.publishedAt === 'string' && req.body.publishedAt.trim()
+        ? req.body.publishedAt.trim().slice(0, 48)
+        : now.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' });
+    const saved = await store.saveSwertresOfficialResult({
+      drawTime,
+      digits,
+      drawDate,
+      publishedAt,
+      publishedIso: now.toISOString(),
+      publishedBy: admin.name,
+    });
+    broadcastSync('posts');
+    broadcastSync('swertres');
+    return res.status(201).json({ ok: true, latest: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to publish Swertres result.' });
+  }
+});
+
+// ---- CHOY LOAN & ADMIN LOAN SETUP ----
+const sanitizeLoanImageField = (val: unknown): string => {
+  if (typeof val !== 'string') return '';
+  const trimmed = val.trim();
+  if (!trimmed) return '';
+  if (trimmed.length > 2_800_000) return ''; // cap at ~2.8MB data URI/URL
+  if (
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/')
+  ) {
+    return trimmed;
+  }
+  return '';
+};
+
+app.get('/api/choy/loan/state', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [config, programs, allApps, allPayments, dash, pushSubs] = await Promise.all([
+      store.getLoanConfig(),
+      store.getChoyProgramsConfig(),
+      store.listLoanApplications(),
+      store.listLoanPayments(),
+      store.getUserDashboard(user.id),
+      store.listPushSubscriptionsForUserIds([user.id], ''),
+    ]);
+    const loanEnabled = programs.featureToggles?.loan !== false;
+    const syncedConfig = { ...config, enabled: loanEnabled };
+    const myApplications = allApps.filter((a) => a.userId === user.id);
+    const myLoanIds = new Set(myApplications.map((a) => a.id));
+    const myPayments = allPayments.filter((p) => p.userId === user.id || myLoanIds.has(p.loanId));
+    return res.json({
+      ok: true,
+      loanEnabled,
+      config: syncedConfig,
+      myApplications,
+      myPayments,
+      reminderPrefs: dash.loanReminderPrefs,
+      pushSubscriptionCount: pushSubs.length,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load loan state.' });
+  }
+});
+
+app.get('/api/choy/loan/reminder-settings', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [dash, pushSubs] = await Promise.all([
+      store.getUserDashboard(user.id),
+      store.listPushSubscriptionsForUserIds([user.id], ''),
+    ]);
+    return res.json({
+      ok: true,
+      reminderPrefs: dash.loanReminderPrefs,
+      pushSubscriptionCount: pushSubs.length,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load loan reminder settings.',
+    });
+  }
+});
+
+app.put('/api/choy/loan/reminder-settings', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const dash = await store.getUserDashboard(user.id);
+    const current = dash.loanReminderPrefs || {
+      enabled: false,
+      pushEnabled: true,
+      leadDays: 3,
+      repeatIntervalHours: 24 as const,
+      lastPushSentByLoan: {},
+    };
+
+    const nextEnabled = typeof body.enabled === 'boolean' ? body.enabled : current.enabled;
+    const nextPushEnabled =
+      typeof body.pushEnabled === 'boolean' ? body.pushEnabled : current.pushEnabled;
+
+    const rawLead = Number(body.leadDays);
+    const nextLeadDays =
+      Number.isFinite(rawLead) && rawLead >= 1 && rawLead <= 14
+        ? Math.round(rawLead)
+        : current.leadDays;
+
+    const rawRepeat = Number(body.repeatIntervalHours);
+    const nextRepeatHours: 6 | 12 | 24 =
+      rawRepeat === 6 || rawRepeat === 12 || rawRepeat === 24
+        ? rawRepeat
+        : current.repeatIntervalHours;
+
+    dash.loanReminderPrefs = {
+      enabled: nextEnabled,
+      pushEnabled: nextPushEnabled,
+      leadDays: nextLeadDays,
+      repeatIntervalHours: nextRepeatHours,
+      lastPushSentByLoan: { ...(current.lastPushSentByLoan || {}) },
+      updatedAt: new Date().toISOString(),
+    };
+
+    const saved = await store.saveUserDashboard(dash);
+    const pushSubs = await store.listPushSubscriptionsForUserIds([user.id], '');
+
+    let sentNowCount = 0;
+    if (saved.loanReminderPrefs?.enabled && saved.loanReminderPrefs?.pushEnabled && pushSubs.length > 0) {
+      const sweep = await runAutomatedLoanDuePushSweep(user.id);
+      sentNowCount = sweep.sentCount;
+    }
+
+    const latestDash = sentNowCount > 0 ? await store.getUserDashboard(user.id) : saved;
+
+    return res.json({
+      ok: true,
+      reminderPrefs: latestDash.loanReminderPrefs,
+      pushSubscriptionCount: pushSubs.length,
+      sentNowCount,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to save loan reminder settings.',
+    });
+  }
+});
+
+app.post('/api/choy/loan/reminder-test-push', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const now = Date.now();
+    const lastSent = testLoanPushCooldownByUser.get(user.id) || 0;
+    if (now - lastSent < 5000) {
+      return res.status(429).json({ error: 'Please wait a few seconds before sending another test push.' });
+    }
+    testLoanPushCooldownByUser.set(user.id, now);
+
+    const [dash, allApps, allPayments] = await Promise.all([
+      store.getUserDashboard(user.id),
+      store.listLoanApplications(),
+      store.listLoanPayments(),
+    ]);
+
+    const leadDays = dash.loanReminderPrefs?.leadDays || 3;
+    const activeLoans = allApps.filter(
+      (a) => a.userId === user.id && (a.status === 'approved' || a.status === 'disbursed')
+    );
+
+    let nextLoanInfo: { loanId: string; loanCode: string; remainingBalance: number; dueLabel: string } | null = null;
+    if (activeLoans.length > 0) {
+      const verifiedPaid = new Map<string, number>();
+      for (const p of allPayments) {
+        if (p.status === 'verified') {
+          verifiedPaid.set(p.loanId, (verifiedPaid.get(p.loanId) || 0) + Number(p.amountPhp || 0));
+        }
+      }
+      const candidates = activeLoans
+        .map((loan) => {
+          const paid = verifiedPaid.get(loan.id) || 0;
+          const remainingBalance = Math.max(0, Number((loan.totalPayablePhp - paid).toFixed(2)));
+          const createdMs = new Date(loan.createdAt).getTime();
+          const dueMs = (Number.isFinite(createdMs) ? createdMs : now) + Math.max(1, Number(loan.termDays) || 30) * LOAN_DAY_MS;
+          return {
+            loanId: loan.id,
+            loanCode: loan.id.slice(-6).toUpperCase(),
+            remainingBalance,
+            dueMs,
+          };
+        })
+        .filter((item) => item.remainingBalance > 0)
+        .sort((a, b) => a.dueMs - b.dueMs);
+
+      if (candidates[0]) {
+        nextLoanInfo = {
+          loanId: candidates[0].loanId,
+          loanCode: candidates[0].loanCode,
+          remainingBalance: candidates[0].remainingBalance,
+          dueLabel: new Date(candidates[0].dueMs).toLocaleDateString('en-PH', {
+            month: 'short',
+            day: 'numeric',
+            year: 'numeric',
+          }),
+        };
+      }
+    }
+
+    const title = nextLoanInfo
+      ? `Choy Loan Push Test · #${nextLoanInfo.loanCode}`
+      : `Choy Loan Automated Reminders (${leadDays}-Day Alert)`;
+    const body = nextLoanInfo
+      ? `Automated push alerts are connected! You will be reminded ${leadDays} day${leadDays === 1 ? '' : 's'} before Loan #${nextLoanInfo.loanCode} (${formatPhpForPush(nextLoanInfo.remainingBalance)}) is due on ${nextLoanInfo.dueLabel}.`
+      : `Automated push reminders are active! You will receive push alerts ${leadDays} day${leadDays === 1 ? '' : 's'} before any active loan due date.`;
+
+    const pushResult = await sendWebPushToUser(
+      user.id,
+      {
+        kind: 'loan_due',
+        title,
+        body,
+        loanId: nextLoanInfo?.loanId || '',
+        tag: 'choy-loan-reminder-test',
+        url: nextLoanInfo
+          ? `/?openLoan=history&loanId=${encodeURIComponent(nextLoanInfo.loanId)}`
+          : '/?openLoan=history',
+      },
+      'high'
+    );
+
+    return res.json({
+      ok: true,
+      deliveredCount: pushResult.deliveredCount,
+      subscriptionCount: pushResult.subscriptionCount,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to send test push notification.',
+    });
+  }
+});
+
+app.post('/api/choy/loan/apply', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [config, programs] = await Promise.all([store.getLoanConfig(), store.getChoyProgramsConfig()]);
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const loanEnabled = programs.featureToggles?.loan !== false;
+    if (!loanEnabled && !isAdminUser) {
+      return res.status(403).json({
+        error: config.comingSoonMessage || 'Choy Loan is Coming Soon. Applications will open once enabled by Admin.',
+      });
+    }
+
+    const body = req.body || {};
+    const completeName = typeof body.completeName === 'string' ? body.completeName.trim().slice(0, 120) : '';
+    const addressBefore = typeof body.addressBefore === 'string' ? body.addressBefore.trim().slice(0, 240) : '';
+    const currentAddress = typeof body.currentAddress === 'string' ? body.currentAddress.trim().slice(0, 240) : '';
+    const mobileNumber1 = typeof body.mobileNumber1 === 'string' ? body.mobileNumber1.trim().slice(0, 32) : '';
+    const mobileNumber2 = typeof body.mobileNumber2 === 'string' ? body.mobileNumber2.trim().slice(0, 32) : '';
+    const age = Math.floor(Number(body.age));
+    const sex = typeof body.sex === 'string' ? body.sex.trim().slice(0, 32) : '';
+    const civilStatus = typeof body.civilStatus === 'string' ? body.civilStatus.trim().slice(0, 32) : '';
+    const validIdCategory = typeof body.validIdCategory === 'string' ? body.validIdCategory.trim().slice(0, 80) : '';
+    const validIdFrontUrl = sanitizeLoanImageField(body.validIdFrontUrl);
+    const validIdBackUrl = sanitizeLoanImageField(body.validIdBackUrl);
+    const selfieUrl = sanitizeLoanImageField(body.selfieUrl);
+    const selfieWithIdUrl = sanitizeLoanImageField(body.selfieWithIdUrl);
+    const receivingBankName = typeof body.receivingBankName === 'string' ? body.receivingBankName.trim().slice(0, 80) : '';
+    const receivingBankAccount = typeof body.receivingBankAccount === 'string' ? body.receivingBankAccount.trim().slice(0, 80) : '';
+    const accountType = typeof body.accountType === 'string' ? body.accountType.trim().slice(0, 60) : '';
+    const loanAmount = Math.round(Number(body.loanAmount));
+
+    const rawContacts = Array.isArray(body.emergencyContacts) ? body.emergencyContacts : [];
+    const emergencyContacts = [0, 1, 2].map((idx) => {
+      const c = rawContacts[idx] && typeof rawContacts[idx] === 'object' ? rawContacts[idx] : {};
+      return {
+        completeName: typeof c.completeName === 'string' ? c.completeName.trim().slice(0, 120) : '',
+        relation: typeof c.relation === 'string' ? c.relation.trim().slice(0, 60) : '',
+        mobileNumber: typeof c.mobileNumber === 'string' ? c.mobileNumber.trim().slice(0, 32) : '',
+      };
+    }) as [
+      { completeName: string; relation: string; mobileNumber?: string },
+      { completeName: string; relation: string; mobileNumber?: string },
+      { completeName: string; relation: string; mobileNumber?: string },
+    ];
+
+    if (!completeName || !addressBefore || !currentAddress) {
+      return res.status(400).json({ error: 'Complete name, previous address, and current address are required.' });
+    }
+    if (!mobileNumber1 || !mobileNumber2) {
+      return res.status(400).json({ error: 'Both Mobile #1 and Mobile #2 registered in your name are required.' });
+    }
+    if (!Number.isFinite(age) || age < 18 || age > 100) {
+      return res.status(400).json({ error: 'Valid age (18–100) is required.' });
+    }
+    if (!sex || !civilStatus || !validIdCategory) {
+      return res.status(400).json({ error: 'Sex, civil status, and Philippine Valid ID category are required.' });
+    }
+    if (!validIdFrontUrl || !validIdBackUrl || !selfieUrl || !selfieWithIdUrl) {
+      return res.status(400).json({ error: 'Please upload Valid ID (front & back), Selfie, and Selfie with ID.' });
+    }
+    if (!receivingBankName || !receivingBankAccount || !accountType) {
+      return res.status(400).json({ error: 'Receiving bank, account number, and account type are required.' });
+    }
+    if (!Number.isFinite(loanAmount) || loanAmount < config.minAmount || loanAmount > config.maxAmount) {
+      return res.status(400).json({
+        error: `Loan amount must be between ₱${config.minAmount.toLocaleString()} and ₱${config.maxAmount.toLocaleString()}.`,
+      });
+    }
+    for (let i = 0; i < 3; i++) {
+      if (!emergencyContacts[i].completeName || !emergencyContacts[i].relation) {
+        return res.status(400).json({
+          error: `Emergency Contact Person #${i + 1} complete name and relation are required.`,
+        });
+      }
+    }
+
+    const rate = Number(config.interestRatePer5DaysPercent) || 2;
+    const extendedRate = Number(config.extendedRatePer5DaysPercent) || 3;
+    const minTerm = Number(config.minTermDays) || 30;
+    const maxTerm = Math.max(minTerm, Number(config.maxTermDays) || 60);
+    const requestedTerm = Number(body.termDays);
+    const termDays = Number.isFinite(requestedTerm)
+      ? Math.min(maxTerm, Math.max(minTerm, Math.round(requestedTerm)))
+      : Math.min(maxTerm, Math.max(minTerm, Number(config.termDays) || 30));
+    const baseDays = Math.min(termDays, 30);
+    const extraDays = Math.max(0, termDays - 30);
+    const basePeriods = Math.max(1, Math.round(baseDays / 5));
+    const extraPeriods = extraDays > 0 ? Math.ceil(extraDays / 5) : 0;
+    const fiveDayPeriods = basePeriods + extraPeriods;
+    const interestPer5DaysPhp = Number(((loanAmount * rate) / 100).toFixed(2));
+    const extendedInterestPer5DaysPhp = Number(((loanAmount * extendedRate) / 100).toFixed(2));
+    const totalInterestPhp = Number(
+      (interestPer5DaysPhp * basePeriods + extendedInterestPer5DaysPhp * extraPeriods).toFixed(2)
+    );
+    const totalPayablePhp = Number((loanAmount + totalInterestPhp).toFixed(2));
+    const now = new Date().toISOString();
+
+    const application = {
+      id: `loan_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: user.id,
+      userName: user.name,
+      userPhone: user.phone,
+      completeName,
+      addressBefore,
+      currentAddress,
+      mobileNumber1,
+      mobileNumber2,
+      age,
+      sex,
+      civilStatus,
+      validIdCategory,
+      validIdFrontUrl,
+      validIdBackUrl,
+      selfieUrl,
+      selfieWithIdUrl,
+      receivingBankName,
+      receivingBankAccount,
+      accountType,
+      loanAmount,
+      interestRatePer5DaysPercent: rate,
+      extendedRatePer5DaysPercent: extendedRate,
+      termDays,
+      fiveDayPeriods,
+      interestPer5DaysPhp,
+      totalInterestPhp,
+      totalPayablePhp,
+      emergencyContacts,
+      status: 'pending' as const,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const allApps = await store.listLoanApplications();
+    const updated = await store.saveLoanApplications([application, ...allApps]);
+    broadcastSync('loan');
+    return res.status(201).json({
+      ok: true,
+      application,
+      myApplications: updated.filter((a) => a.userId === user.id),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to submit loan application.' });
+  }
+});
+
+app.get('/api/choy/admin/loan/overview', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [config, programs, applications, payments] = await Promise.all([
+      store.getLoanConfig(),
+      store.getChoyProgramsConfig(),
+      store.listLoanApplications(),
+      store.listLoanPayments(),
+    ]);
+    const loanEnabled = programs.featureToggles?.loan !== false;
+    return res.json({ ok: true, loanEnabled, config: { ...config, enabled: loanEnabled }, applications, payments });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load admin loan overview.' });
+  }
+});
+
+app.put('/api/choy/admin/loan/config', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    const savedConfig = await store.saveLoanConfig({
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      comingSoonMessage: typeof body.comingSoonMessage === 'string' ? body.comingSoonMessage : undefined,
+      minAmount: body.minAmount !== undefined ? Number(body.minAmount) : undefined,
+      maxAmount: body.maxAmount !== undefined ? Number(body.maxAmount) : undefined,
+      presetAmounts: Array.isArray(body.presetAmounts) ? body.presetAmounts : undefined,
+      interestRatePer5DaysPercent:
+        body.interestRatePer5DaysPercent !== undefined ? Number(body.interestRatePer5DaysPercent) : undefined,
+      extendedRatePer5DaysPercent:
+        body.extendedRatePer5DaysPercent !== undefined ? Number(body.extendedRatePer5DaysPercent) : undefined,
+      termDays: body.termDays !== undefined ? Number(body.termDays) : undefined,
+      minTermDays: body.minTermDays !== undefined ? Number(body.minTermDays) : undefined,
+      maxTermDays: body.maxTermDays !== undefined ? Number(body.maxTermDays) : undefined,
+      bankOptions: Array.isArray(body.bankOptions) ? body.bankOptions : undefined,
+      accountTypes: Array.isArray(body.accountTypes) ? body.accountTypes : undefined,
+    });
+    // Sync featureToggles.loan cleanly when enabled flag is provided
+    if (typeof body.enabled === 'boolean') {
+      const programs = await store.getChoyProgramsConfig();
+      await store.saveChoyProgramsConfig({
+        ...programs,
+        featureToggles: {
+          ...programs.featureToggles,
+          loan: body.enabled,
+        },
+      });
+      broadcastSync('settings');
+    }
+    broadcastSync('loan');
+    return res.json({ ok: true, config: savedConfig, loanEnabled: savedConfig.enabled });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save loan setup.' });
+  }
+});
+
+app.patch('/api/choy/admin/loan/applications/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const admin = req.choyUser!;
+    const appId = String(req.params.id || '').trim();
+    const rawStatus = String(req.body?.status || '').trim();
+    const validStatuses = new Set(['pending', 'approved', 'rejected', 'disbursed', 'paid']);
+    if (!appId || !validStatuses.has(rawStatus)) {
+      return res.status(400).json({ error: 'Valid application ID and status are required.' });
+    }
+    const adminNote = typeof req.body?.adminNote === 'string' ? req.body.adminNote.trim().slice(0, 300) : '';
+    const allApps = await store.listLoanApplications();
+    const idx = allApps.findIndex((a) => a.id === appId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Loan application not found.' });
+    }
+    const now = new Date().toISOString();
+    const nextItem = {
+      ...allApps[idx],
+      status: rawStatus as 'pending' | 'approved' | 'rejected' | 'disbursed' | 'paid',
+      adminNote: adminNote || allApps[idx].adminNote,
+      reviewedBy: admin.name,
+      reviewedAt: now,
+      updatedAt: now,
+    };
+    const nextList = [...allApps];
+    nextList[idx] = nextItem;
+    await store.saveLoanApplications(nextList);
+    broadcastSync('loan');
+    return res.json({ ok: true, application: nextItem, applications: nextList });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update loan application.' });
+  }
+});
+
+// Record a loan repayment (borrower submits proof -> pending; admin direct entry -> verified)
+app.post('/api/choy/loan/payments', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const body = req.body || {};
+    const loanId = typeof body.loanId === 'string' ? body.loanId.trim().slice(0, 80) : '';
+    const amountPhp = Number(Number(body.amountPhp).toFixed(2));
+    const paymentMethod = typeof body.paymentMethod === 'string' ? body.paymentMethod.trim().slice(0, 60) : '';
+    const referenceNumber = typeof body.referenceNumber === 'string' ? body.referenceNumber.trim().slice(0, 80) : '';
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 260) : '';
+    const receiptImageUrl = sanitizeLoanImageField(body.receiptImageUrl);
+
+    if (!loanId) {
+      return res.status(400).json({ error: 'Loan ID is required.' });
+    }
+    if (!Number.isFinite(amountPhp) || amountPhp <= 0 || amountPhp > 10_000_000) {
+      return res.status(400).json({ error: 'Payment amount must be a valid positive PHP amount.' });
+    }
+    if (!paymentMethod || !referenceNumber) {
+      return res.status(400).json({ error: 'Payment method and reference number are required.' });
+    }
+
+    const [allApps, allPayments] = await Promise.all([store.listLoanApplications(), store.listLoanPayments()]);
+    const loanIdx = allApps.findIndex((a) => a.id === loanId);
+    if (loanIdx === -1) {
+      return res.status(404).json({ error: 'Loan record not found.' });
+    }
+    const loan = allApps[loanIdx];
+    if (!isAdminUser && loan.userId !== user.id) {
+      return res.status(403).json({ error: 'You are not allowed to submit payments for this loan.' });
+    }
+    if (loan.status !== 'approved' && loan.status !== 'disbursed') {
+      return res.status(400).json({ error: 'Payments can only be recorded for active (approved or disbursed) loans.' });
+    }
+
+    // Compute remaining interest & balance from verified payments so interest-first split is accurate
+    const verifiedForLoan = allPayments.filter((p) => p.loanId === loan.id && p.status === 'verified');
+    const verifiedInterestPaid = verifiedForLoan.reduce((sum, p) => sum + Number(p.interestPaidPhp || 0), 0);
+    const verifiedTotalPaid = verifiedForLoan.reduce((sum, p) => sum + Number(p.amountPhp || 0), 0);
+    const remainingTotal = Math.max(0, Number((loan.totalPayablePhp - verifiedTotalPaid).toFixed(2)));
+    if (remainingTotal <= 0) {
+      return res.status(400).json({ error: 'This loan is already fully paid.' });
+    }
+    if (amountPhp > remainingTotal + 0.01) {
+      return res.status(400).json({
+        error: `Payment exceeds remaining balance of ₱${remainingTotal.toLocaleString(undefined, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}.`,
+      });
+    }
+
+    const remainingInterest = Math.max(0, Number((loan.totalInterestPhp - verifiedInterestPaid).toFixed(2)));
+    const interestPaidPhp = Number(Math.min(amountPhp, remainingInterest).toFixed(2));
+    const principalPaidPhp = Number(Math.max(0, amountPhp - interestPaidPhp).toFixed(2));
+    const now = new Date().toISOString();
+
+    const payment = {
+      id: `lpay_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      loanId: loan.id,
+      userId: loan.userId,
+      userName: loan.userName,
+      amountPhp,
+      principalPaidPhp,
+      interestPaidPhp,
+      paymentMethod,
+      referenceNumber,
+      receiptImageUrl: receiptImageUrl || undefined,
+      note: note || undefined,
+      status: isAdminUser ? ('verified' as const) : ('pending' as const),
+      paidAt: now,
+      verifiedBy: isAdminUser ? user.name : undefined,
+      verifiedAt: isAdminUser ? now : undefined,
+      createdAt: now,
+    };
+
+    const nextPayments = await store.saveLoanPayments([payment, ...allPayments]);
+    let nextApps = allApps;
+    if (payment.status === 'verified') {
+      const newVerifiedTotal = verifiedTotalPaid + amountPhp;
+      if (newVerifiedTotal + 0.01 >= loan.totalPayablePhp) {
+        nextApps = [...allApps];
+        nextApps[loanIdx] = {
+          ...loan,
+          status: 'paid',
+          updatedAt: now,
+        };
+        await store.saveLoanApplications(nextApps);
+      }
+    }
+
+    broadcastSync('loan');
+    const myApplications = nextApps.filter((a) => a.userId === user.id);
+    const myLoanIds = new Set(myApplications.map((a) => a.id));
+    const myPayments = nextPayments.filter((p) => p.userId === user.id || myLoanIds.has(p.loanId));
+    return res.status(201).json({
+      ok: true,
+      payment,
+      myApplications,
+      myPayments,
+      applications: isAdminUser ? nextApps : undefined,
+      payments: isAdminUser ? nextPayments : undefined,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to record loan payment.' });
+  }
+});
+
+// Admin verify or reject a submitted loan repayment
+app.patch('/api/choy/admin/loan/payments/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const admin = req.choyUser!;
+    const payId = String(req.params.id || '').trim();
+    const rawStatus = String(req.body?.status || '').trim();
+    if (!payId || (rawStatus !== 'verified' && rawStatus !== 'rejected')) {
+      return res.status(400).json({ error: 'Valid payment ID and status (verified or rejected) are required.' });
+    }
+    const rejectionReason =
+      typeof req.body?.rejectionReason === 'string' ? req.body.rejectionReason.trim().slice(0, 240) : '';
+
+    const [allPayments, allApps] = await Promise.all([store.listLoanPayments(), store.listLoanApplications()]);
+    const idx = allPayments.findIndex((p) => p.id === payId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Loan payment record not found.' });
+    }
+    const existing = allPayments[idx];
+    const now = new Date().toISOString();
+
+    const loanIdx = allApps.findIndex((a) => a.id === existing.loanId);
+    const loan = loanIdx >= 0 ? allApps[loanIdx] : null;
+
+    // Recompute interest/principal allocation accurately upon verification
+    let interestPaidPhp = existing.interestPaidPhp;
+    let principalPaidPhp = existing.principalPaidPhp;
+    if (rawStatus === 'verified' && loan) {
+      const otherVerified = allPayments.filter(
+        (p) => p.loanId === loan.id && p.id !== existing.id && p.status === 'verified'
+      );
+      const alreadyIntPaid = otherVerified.reduce((s, p) => s + Number(p.interestPaidPhp || 0), 0);
+      const remInt = Math.max(0, Number((loan.totalInterestPhp - alreadyIntPaid).toFixed(2)));
+      interestPaidPhp = Number(Math.min(existing.amountPhp, remInt).toFixed(2));
+      principalPaidPhp = Number(Math.max(0, existing.amountPhp - interestPaidPhp).toFixed(2));
+    }
+
+    const updatedPayment = {
+      ...existing,
+      interestPaidPhp,
+      principalPaidPhp,
+      status: rawStatus as 'verified' | 'rejected',
+      verifiedBy: admin.name,
+      verifiedAt: now,
+      rejectionReason: rawStatus === 'rejected' ? rejectionReason || 'Rejected by Admin' : undefined,
+    };
+
+    const nextPayments = [...allPayments];
+    nextPayments[idx] = updatedPayment;
+    await store.saveLoanPayments(nextPayments);
+
+    let nextApps = allApps;
+    if (loan && loanIdx >= 0) {
+      const totalVerifiedNow = nextPayments
+        .filter((p) => p.loanId === loan.id && p.status === 'verified')
+        .reduce((sum, p) => sum + Number(p.amountPhp || 0), 0);
+      if (totalVerifiedNow + 0.01 >= loan.totalPayablePhp && loan.status !== 'paid') {
+        nextApps = [...allApps];
+        nextApps[loanIdx] = { ...loan, status: 'paid', updatedAt: now };
+        await store.saveLoanApplications(nextApps);
+      }
+    }
+
+    broadcastSync('loan');
+    return res.json({ ok: true, payment: updatedPayment, payments: nextPayments, applications: nextApps });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to review loan payment.' });
+  }
+});
+
+/* ==================== CHOY STORE (COINS REDEEM) ROUTES ==================== */
+const CHOY_STORE_CATEGORIES = new Set<ChoyStoreCategory>(['vouchers', 'merch', 'food', 'perks']);
+const CHOY_STORE_FULFILLMENT_KINDS = new Set<ChoyStoreFulfillmentKind>(['manual', 'wallet_credit', 'pro_pass']);
+const CHOY_STORE_IMAGE_KEYS = new Set<ChoyStoreImageKey>([
+  'gcash_voucher',
+  'mobile_load',
+  'tumbler',
+  'hoodie',
+  'coffee_box',
+  'vip_pass',
+]);
+
+function sanitizeChoyStoreImageUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 900_000) return undefined;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/assets/') || trimmed.startsWith('/src/assets/')) {
+    return trimmed.slice(0, 500);
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString().slice(0, 1200);
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function generateRedemptionCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(6);
+  let code = 'CHOY-';
+  for (let i = 0; i < 6; i++) {
+    code += chars[bytes[i] % chars.length];
+  }
+  return code;
+}
+
+app.get('/api/choy/store/state', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [programs, items, allOrders, dash] = await Promise.all([
+      store.getChoyProgramsConfig(),
+      store.listChoyStoreItems(),
+      store.listChoyStoreOrders(),
+      store.getUserDashboard(user.id),
+    ]);
+    const storeEnabled = programs.featureToggles?.choyStore !== false;
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const visibleItems = isAdminUser ? items : items.filter((item) => item.active !== false);
+    const myOrders = allOrders.filter((o) => o.userId === user.id);
+    return res.json({
+      ok: true,
+      storeEnabled,
+      items: visibleItems,
+      myOrders,
+      choyWalletBalance: Number(dash.choyWalletBalance || 0),
+      walletBalance: Number(dash.walletBalance || 0),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load CHOY STORE.' });
+  }
+});
+
+app.post('/api/choy/store/redeem', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const isAdminUser =
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const [programs, items, allOrders, dash] = await Promise.all([
+      store.getChoyProgramsConfig(),
+      store.listChoyStoreItems(),
+      store.listChoyStoreOrders(),
+      store.getUserDashboard(user.id),
+    ]);
+    const storeEnabled = programs.featureToggles?.choyStore !== false;
+    if (!storeEnabled && !isAdminUser) {
+      return res.status(403).json({ error: 'CHOY STORE is currently disabled by Admin (Coming Soon).' });
+    }
+
+    const body = req.body || {};
+    const itemId = typeof body.itemId === 'string' ? body.itemId.trim().slice(0, 80) : '';
+    const rawQty = Number(body.quantity ?? 1);
+    const quantity = Number.isInteger(rawQty) ? rawQty : Math.floor(rawQty);
+    const recipientNote =
+      typeof body.recipientNote === 'string' ? body.recipientNote.trim().slice(0, 240) : '';
+
+    if (!itemId) {
+      return res.status(400).json({ error: 'Select a CHOY STORE item to redeem.' });
+    }
+    if (!Number.isFinite(quantity) || quantity < 1 || quantity > 10) {
+      return res.status(400).json({ error: 'Quantity must be between 1 and 10.' });
+    }
+
+    const itemIdx = items.findIndex((it) => it.id === itemId);
+    if (itemIdx === -1) {
+      return res.status(404).json({ error: 'Selected store reward was not found.' });
+    }
+    const item = items[itemIdx];
+    if (!item.active && !isAdminUser) {
+      return res.status(400).json({ error: 'This reward is currently unavailable.' });
+    }
+    if (item.stock < quantity) {
+      return res.status(400).json({
+        error: item.stock <= 0 ? 'This item is currently out of stock.' : `Only ${item.stock} left in stock.`,
+      });
+    }
+    if (item.fulfillmentKind === 'manual' && !recipientNote) {
+      return res.status(400).json({
+        error: 'Please enter delivery details, mobile number, or pickup instructions.',
+      });
+    }
+
+    const baseUnitCoins = Math.max(1, Math.round(Number(item.coinCost) || 0));
+    const unitCoinCost = getEffectiveFlashPrice(
+      baseUnitCoins,
+      item.flashDealPercent,
+      item.flashDealEndsAt,
+      true
+    ).finalPrice;
+    const totalCoins = Math.round(unitCoinCost * quantity);
+    const currentCoins = Number(dash.choyWalletBalance || 0);
+    if (currentCoins < totalCoins) {
+      return res.status(400).json({
+        error: `Insufficient Choy Coins. You need ${totalCoins.toLocaleString()} CHOY (available: ${currentCoins.toLocaleString()} CHOY).`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const redemptionCode = generateRedemptionCode();
+    const makeStoreTxId = () => `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+
+    dash.choyWalletBalance = Math.round((currentCoins - totalCoins) * 100) / 100;
+    const newTxs: WalletTxItem[] = [
+      {
+        id: makeStoreTxId(),
+        walletType: 'choy_wallet',
+        kind: 'reward',
+        amount: -totalCoins,
+        note: `CHOY STORE Redeem: ${item.title}${quantity > 1 ? ` ×${quantity}` : ''} (${redemptionCode})`,
+        createdAt: now,
+      },
+    ];
+
+    let orderStatus: StoredChoyStoreOrder['status'] = 'pending';
+    let creditedPhpTotal: number | undefined;
+
+    if (item.fulfillmentKind === 'wallet_credit' && Number(item.walletCreditPhp) > 0) {
+      creditedPhpTotal = Math.round(Number(item.walletCreditPhp) * quantity * 100) / 100;
+      dash.walletBalance = Math.round((Number(dash.walletBalance || 0) + creditedPhpTotal) * 100) / 100;
+      newTxs.unshift({
+        id: makeStoreTxId(),
+        walletType: 'wallet',
+        kind: 'reward',
+        amount: creditedPhpTotal,
+        note: `CHOY STORE Voucher Credit: ${item.title} (+₱${creditedPhpTotal.toFixed(2)} · ${redemptionCode})`,
+        createdAt: now,
+      });
+      orderStatus = 'fulfilled';
+    } else if (item.fulfillmentKind === 'pro_pass') {
+      dash.choyProActive = true;
+      if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
+      dash.subscriptionPlan = 'choy_pro_monthly';
+      dash.subscriptionStatus = 'active';
+      dash.subscriptionAutoRenew = false;
+      const baseMs = Math.max(Date.now(), dash.subscriptionRenewAt ? new Date(dash.subscriptionRenewAt).getTime() || 0 : 0);
+      dash.subscriptionRenewAt = new Date(baseMs + 30 * quantity * 24 * 60 * 60 * 1000).toISOString();
+      orderStatus = 'fulfilled';
+    }
+
+    dash.transactions = [...newTxs, ...dash.transactions].slice(0, 60);
+
+    const updatedItem: StoredChoyStoreItem = {
+      ...item,
+      stock: Math.max(0, item.stock - quantity),
+      redeemedCount: Math.max(0, Number(item.redeemedCount || 0)) + quantity,
+      updatedAt: now,
+    };
+    const nextItems = [...items];
+    nextItems[itemIdx] = updatedItem;
+
+    const order: StoredChoyStoreOrder = {
+      id: `csord_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      redemptionCode,
+      userId: user.id,
+      userName: user.name,
+      userPhone: user.phone,
+      itemId: item.id,
+      itemTitle: item.title,
+      category: item.category,
+      fulfillmentKind: item.fulfillmentKind,
+      quantity,
+      unitCoinCost,
+      totalCoins,
+      walletCreditPhp: creditedPhpTotal,
+      recipientNote: recipientNote || undefined,
+      status: orderStatus,
+      adminNote:
+        orderStatus === 'fulfilled'
+          ? item.fulfillmentKind === 'wallet_credit'
+            ? `Credited ₱${creditedPhpTotal?.toFixed(2)} instantly to Choy Wallet.`
+            : `Activated ${30 * quantity}-day Choy Pro VIP Pass instantly.`
+          : undefined,
+      etaMinutes: orderStatus === 'fulfilled' ? 0 : 25,
+      statusUpdatedAt: now,
+      reviewedBy: orderStatus === 'fulfilled' ? 'Instant Fulfillment' : undefined,
+      reviewedAt: orderStatus === 'fulfilled' ? now : undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const [savedDash, savedItems, savedOrders] = await Promise.all([
+      store.saveUserDashboard(dash),
+      store.saveChoyStoreItems(nextItems),
+      store.saveChoyStoreOrders([order, ...allOrders]),
+    ]);
+
+    await store.recordChoyBankFlow({
+      asset: 'coins',
+      direction: 'user_out',
+      amount: totalCoins,
+      userId: user.id,
+      userName: user.name,
+      source: 'choy_store_redeem',
+      note: `CHOY STORE: ${item.title} ×${quantity} (${redemptionCode})`,
+    });
+    if (creditedPhpTotal && creditedPhpTotal > 0) {
+      await store.recordChoyBankFlow({
+        asset: 'wallet',
+        direction: 'user_in',
+        amount: creditedPhpTotal,
+        userId: user.id,
+        userName: user.name,
+        source: 'choy_store_voucher',
+        note: `CHOY STORE Voucher Credit: ₱${creditedPhpTotal.toFixed(2)} (${redemptionCode})`,
+      });
+    }
+
+    broadcastSync('users');
+    broadcastSync('store');
+    const visibleItems = isAdminUser ? savedItems : savedItems.filter((it) => it.active !== false);
+    const myOrders = savedOrders.filter((o) => o.userId === user.id);
+
+    return res.status(201).json({
+      ok: true,
+      order,
+      item: updatedItem,
+      items: visibleItems,
+      myOrders,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to redeem item.' });
+  }
+});
+
+app.get('/api/choy/admin/store/overview', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [programs, items, orders] = await Promise.all([
+      store.getChoyProgramsConfig(),
+      store.listChoyStoreItems(),
+      store.listChoyStoreOrders(),
+    ]);
+    return res.json({
+      ok: true,
+      storeEnabled: programs.featureToggles?.choyStore !== false,
+      items,
+      orders,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load CHOY STORE admin overview.' });
+  }
+});
+
+app.post('/api/choy/admin/store/items', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const body = req.body || {};
+    const title = typeof body.title === 'string' ? body.title.trim().slice(0, 90) : '';
+    const description = typeof body.description === 'string' ? body.description.trim().slice(0, 260) : '';
+    const category: ChoyStoreCategory = CHOY_STORE_CATEGORIES.has(body.category) ? body.category : 'merch';
+    const fulfillmentKind: ChoyStoreFulfillmentKind = CHOY_STORE_FULFILLMENT_KINDS.has(body.fulfillmentKind)
+      ? body.fulfillmentKind
+      : 'manual';
+    const coinCost = Math.round(Number(body.coinCost));
+    const stock = Math.max(0, Math.min(100000, Math.round(Number(body.stock ?? 20))));
+    const rawCreditPhp = Number(body.walletCreditPhp);
+    const walletCreditPhp =
+      fulfillmentKind === 'wallet_credit' && Number.isFinite(rawCreditPhp)
+        ? Math.max(1, Math.min(100000, Math.round(rawCreditPhp * 100) / 100))
+        : undefined;
+    const imageKey: ChoyStoreImageKey | undefined = CHOY_STORE_IMAGE_KEYS.has(body.imageKey)
+      ? body.imageKey
+      : undefined;
+    const imageUrl = sanitizeChoyStoreImageUrl(body.imageUrl);
+
+    if (!title || title.length < 2) {
+      return res.status(400).json({ error: 'Item title is required.' });
+    }
+    if (!Number.isFinite(coinCost) || coinCost < 1 || coinCost > 10_000_000) {
+      return res.status(400).json({ error: 'Coin cost must be between 1 and 10,000,000 CHOY.' });
+    }
+    if (fulfillmentKind === 'wallet_credit' && (!walletCreditPhp || walletCreditPhp < 1)) {
+      return res.status(400).json({ error: 'Wallet credit amount (PHP) must be at least 1.' });
+    }
+
+    const now = new Date().toISOString();
+    const newItem: StoredChoyStoreItem = {
+      id: `store_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      title,
+      description: description || 'Redeemable reward from CHOY STORE.',
+      category,
+      coinCost,
+      stock,
+      fulfillmentKind,
+      walletCreditPhp,
+      imageKey,
+      imageUrl,
+      featured: Boolean(body.featured),
+      active: body.active !== false,
+      redeemedCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const existing = await store.listChoyStoreItems();
+    const saved = await store.saveChoyStoreItems([newItem, ...existing]);
+    broadcastSync('store');
+    return res.status(201).json({ ok: true, item: newItem, items: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create store item.' });
+  }
+});
+
+app.put('/api/choy/admin/store/items/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const itemId = String(req.params.id || '').trim();
+    const items = await store.listChoyStoreItems();
+    const idx = items.findIndex((it) => it.id === itemId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Store item not found.' });
+    }
+    const existing = items[idx];
+    const body = req.body || {};
+
+    const nextFulfillment: ChoyStoreFulfillmentKind = CHOY_STORE_FULFILLMENT_KINDS.has(body.fulfillmentKind)
+      ? body.fulfillmentKind
+      : existing.fulfillmentKind;
+    const nextCoinCost =
+      body.coinCost !== undefined ? Math.max(1, Math.min(10_000_000, Math.round(Number(body.coinCost)))) : existing.coinCost;
+    const nextStock =
+      body.stock !== undefined ? Math.max(0, Math.min(100000, Math.round(Number(body.stock)))) : existing.stock;
+
+    const updated: StoredChoyStoreItem = {
+      ...existing,
+      title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 90) : existing.title,
+      description:
+        typeof body.description === 'string' && body.description.trim()
+          ? body.description.trim().slice(0, 260)
+          : existing.description,
+      category: CHOY_STORE_CATEGORIES.has(body.category) ? body.category : existing.category,
+      fulfillmentKind: nextFulfillment,
+      coinCost: Number.isFinite(nextCoinCost) ? nextCoinCost : existing.coinCost,
+      stock: Number.isFinite(nextStock) ? nextStock : existing.stock,
+      walletCreditPhp:
+        nextFulfillment === 'wallet_credit'
+          ? (() => {
+              const raw = Number(body.walletCreditPhp ?? existing.walletCreditPhp ?? 100);
+              return Number.isFinite(raw) ? Math.max(1, Math.min(100000, Math.round(raw * 100) / 100)) : 100;
+            })()
+          : undefined,
+      imageKey: CHOY_STORE_IMAGE_KEYS.has(body.imageKey) ? body.imageKey : existing.imageKey,
+      imageUrl: body.imageUrl === '' ? undefined : body.imageUrl !== undefined ? sanitizeChoyStoreImageUrl(body.imageUrl) : existing.imageUrl,
+      featured: typeof body.featured === 'boolean' ? body.featured : existing.featured,
+      active: typeof body.active === 'boolean' ? body.active : existing.active,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextList = [...items];
+    nextList[idx] = updated;
+    const saved = await store.saveChoyStoreItems(nextList);
+    broadcastSync('store');
+    return res.json({ ok: true, item: updated, items: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update store item.' });
+  }
+});
+
+app.delete('/api/choy/admin/store/items/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const itemId = String(req.params.id || '').trim();
+    const items = await store.listChoyStoreItems();
+    const nextList = items.filter((it) => it.id !== itemId);
+    if (nextList.length === items.length) {
+      return res.status(404).json({ error: 'Store item not found.' });
+    }
+    const saved = await store.saveChoyStoreItems(nextList);
+    broadcastSync('store');
+    return res.json({ ok: true, items: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete store item.' });
+  }
+});
+
+app.patch('/api/choy/admin/store/orders/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    const adminUser = req.choyUser!;
+    const orderId = String(req.params.id || '').trim();
+    const rawStatus = String(req.body?.status || '').trim();
+    const adminNote = typeof req.body?.adminNote === 'string' ? req.body.adminNote.trim().slice(0, 240) : undefined;
+    if (!['pending', 'processing', 'fulfilled', 'cancelled'].includes(rawStatus)) {
+      return res.status(400).json({ error: 'Invalid redemption order status.' });
+    }
+
+    const [orders, items] = await Promise.all([store.listChoyStoreOrders(), store.listChoyStoreItems()]);
+    const idx = orders.findIndex((o) => o.id === orderId);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Redemption order not found.' });
+    }
+
+    const existing = orders[idx];
+    const nextStatus = rawStatus as StoredChoyStoreOrder['status'];
+    const now = new Date().toISOString();
+
+    if (existing.status === 'cancelled' && nextStatus !== 'cancelled') {
+      return res.status(400).json({ error: 'Cancelled and refunded orders cannot be reopened.' });
+    }
+    if (nextStatus === 'cancelled' && existing.status === 'fulfilled' && existing.fulfillmentKind !== 'manual') {
+      return res.status(400).json({ error: 'Instant fulfilled wallet or VIP redemptions cannot be cancelled after delivery.' });
+    }
+
+    if (nextStatus === 'cancelled' && existing.status !== 'cancelled') {
+      // Idempotent refund of member's Choy Coins + restore item stock
+      const memberDash = await store.getUserDashboard(existing.userId);
+      const refundCoins = Math.max(0, Number(existing.totalCoins || 0));
+      if (refundCoins > 0) {
+        memberDash.choyWalletBalance = Math.round((Number(memberDash.choyWalletBalance || 0) + refundCoins) * 100) / 100;
+        memberDash.transactions = [
+          {
+            id: `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: 'choy_wallet' as const,
+            kind: 'reward' as const,
+            amount: refundCoins,
+            note: `CHOY STORE Refund: ${existing.itemTitle} (${existing.redemptionCode})${adminNote ? ` · ${adminNote}` : ''}`,
+            createdAt: now,
+          },
+          ...memberDash.transactions,
+        ].slice(0, 60);
+        await store.saveUserDashboard(memberDash);
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_in',
+          amount: refundCoins,
+          userId: existing.userId,
+          userName: existing.userName,
+          source: 'choy_store_refund',
+          note: `CHOY STORE Cancelled Refund (${existing.redemptionCode})`,
+        });
+      }
+      const itemIdx = items.findIndex((it) => it.id === existing.itemId);
+      if (itemIdx >= 0) {
+        const nextItems = [...items];
+        nextItems[itemIdx] = {
+          ...nextItems[itemIdx],
+          stock: nextItems[itemIdx].stock + existing.quantity,
+          redeemedCount: Math.max(0, Number(nextItems[itemIdx].redeemedCount || 0) - existing.quantity),
+          updatedAt: now,
+        };
+        await store.saveChoyStoreItems(nextItems);
+      }
+      broadcastSync('users');
+    }
+
+    const riderName =
+      typeof req.body?.riderName === 'string' && req.body.riderName.trim()
+        ? req.body.riderName.trim().slice(0, 80)
+        : existing.riderName || (nextStatus === 'processing' && existing.fulfillmentKind === 'manual' ? 'Kuya Marco (Choy Rider)' : undefined);
+    const riderPhone =
+      typeof req.body?.riderPhone === 'string' && req.body.riderPhone.trim()
+        ? req.body.riderPhone.trim().slice(0, 32)
+        : existing.riderPhone;
+    const riderNote =
+      typeof req.body?.riderNote === 'string' && req.body.riderNote.trim()
+        ? req.body.riderNote.trim().slice(0, 180)
+        : existing.riderNote;
+    const rawEta = req.body?.etaMinutes !== undefined ? Number(req.body.etaMinutes) : undefined;
+    const etaMinutes =
+      rawEta !== undefined && Number.isFinite(rawEta)
+        ? Math.max(0, Math.min(240, Math.round(rawEta)))
+        : nextStatus === 'fulfilled' || nextStatus === 'cancelled'
+        ? 0
+        : nextStatus === 'processing'
+        ? existing.etaMinutes ?? 12
+        : existing.etaMinutes ?? 25;
+
+    const updatedOrder: StoredChoyStoreOrder = {
+      ...existing,
+      status: nextStatus,
+      adminNote: adminNote !== undefined ? adminNote : existing.adminNote,
+      riderName,
+      riderPhone,
+      riderNote,
+      etaMinutes,
+      statusUpdatedAt: now,
+      reviewedBy: adminUser.name,
+      reviewedAt: now,
+      updatedAt: now,
+    };
+
+    const nextOrders = [...orders];
+    nextOrders[idx] = updatedOrder;
+    const savedOrders = await store.saveChoyStoreOrders(nextOrders);
+    const latestItems = await store.listChoyStoreItems();
+    broadcastSync('store');
+    return res.json({ ok: true, order: updatedOrder, orders: savedOrders, items: latestItems });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update redemption order.' });
+  }
+});
+
+/* ==================== USER REFERRALS, ACHIEVEMENTS & CROWN COUPONS ==================== */
+function computeUserBadgeAndExp(
+  dash: Partial<StoredUserDashboard>,
+  qualifiedInviteCount: number,
+  claimedAchievementCount: number,
+  usedCouponCount: number
+) {
+  const checkinDay = Math.max(0, Number(dash.dailyCheckinDay || 1) - 1);
+  const claimedBadgesCount = Array.isArray(dash.claimedSymbols) ? dash.claimedSymbols.length : 0;
+  const kycBonus = dash.kycStatus === 'approved' ? 120 : 0;
+  const profileBonus = dash.profileRewardClaimed ? 50 : 0;
+  const firstActionsCount =
+    (dash.firstFoodOrderClaimed ? 1 : 0) +
+    (dash.firstInvestClaimed ? 1 : 0) +
+    (dash.firstLoanClaimed ? 1 : 0) +
+    (dash.firstAddMusicClaimed ? 1 : 0);
+
+  const inviteExp = qualifiedInviteCount * 100;
+  const achievementExp = claimedAchievementCount * 60;
+  const checkinExp = checkinDay * 25;
+  const badgeExp = claimedBadgesCount * 40;
+  const actionExp = firstActionsCount * 45;
+  const couponExp = usedCouponCount * 50;
+
+  const totalExp = inviteExp + achievementExp + checkinExp + badgeExp + kycBonus + profileBonus + actionExp + couponExp;
+
+  const BADGE_TIERS = [
+    { level: 1, minExp: 0, title: 'Rookie Member', tier: 'starter', icon: 'shield' },
+    { level: 2, minExp: 100, title: 'Bronze Scout', tier: 'bronze', icon: 'award' },
+    { level: 3, minExp: 250, title: 'Silver Connector', tier: 'silver', icon: 'star' },
+    { level: 4, minExp: 450, title: 'Gold Ambassador', tier: 'gold', icon: 'trophy' },
+    { level: 5, minExp: 700, title: 'Platinum Champion', tier: 'platinum', icon: 'gem' },
+    { level: 6, minExp: 1000, title: 'Diamond Legend', tier: 'diamond', icon: 'crown' },
+  ] as const;
+
+  let currentIdx = 0;
+  for (let i = 0; i < BADGE_TIERS.length; i++) {
+    if (totalExp >= BADGE_TIERS[i].minExp) currentIdx = i;
+  }
+  const current = BADGE_TIERS[currentIdx];
+  const next = BADGE_TIERS[currentIdx + 1] || null;
+  const expIntoLevel = totalExp - current.minExp;
+  const expSpan = next ? next.minExp - current.minExp : 1;
+  const progressPercent = next ? Math.min(100, Math.max(0, Math.round((expIntoLevel / expSpan) * 100))) : 100;
+
+  return {
+    totalExp,
+    level: current.level,
+    badgeTitle: current.title,
+    badgeTier: current.tier,
+    nextLevel: next ? next.level : null,
+    nextBadgeTitle: next ? next.title : null,
+    nextLevelExp: next ? next.minExp : current.minExp,
+    expToNextLevel: next ? Math.max(0, next.minExp - totalExp) : 0,
+    progressPercent,
+    expBreakdown: [
+      { key: 'invites', label: 'Verified Invites', count: qualifiedInviteCount, exp: inviteExp, rule: '+100 EXP / invite' },
+      { key: 'achievements', label: 'Claimed Milestones', count: claimedAchievementCount, exp: achievementExp, rule: '+60 EXP / claim' },
+      { key: 'kyc', label: 'Verified KYC Profile', count: kycBonus > 0 ? 1 : 0, exp: kycBonus, rule: '+120 EXP' },
+      { key: 'checkins', label: 'Daily Check-In Streak', count: checkinDay, exp: checkinExp, rule: '+25 EXP / day' },
+      { key: 'actions', label: 'App First-Actions & Badges', count: firstActionsCount + claimedBadgesCount, exp: actionExp + badgeExp + profileBonus + couponExp, rule: '+40–50 EXP each' },
+    ],
+    badgeLadder: BADGE_TIERS.map((t) => ({
+      level: t.level,
+      minExp: t.minExp,
+      title: t.title,
+      tier: t.tier,
+      unlocked: totalExp >= t.minExp,
+      isCurrent: t.level === current.level,
+    })),
+  };
+}
+
+function buildClientAchievementPayload(
+  state: StoredReferralAchievementState,
+  userId: string,
+  dash: Partial<StoredUserDashboard>
+) {
+  const referralCode = state.userCodes[userId] || '';
+  const myReferrals = state.referrals
+    .filter((r) => r.inviterUserId === userId)
+    .sort((a, b) => String(b.registeredAt || '').localeCompare(String(a.registeredAt || '')));
+  const qualifiedInviteCount = myReferrals.filter((r) => r.status === 'qualified').length;
+  const blockedInviteCount = myReferrals.filter((r) => r.status === 'blocked_duplicate').length;
+
+  const myAchievements = state.achievements.filter((a) => a.userId === userId);
+  const myCoupons = state.coupons
+    .filter((c) => c.userId === userId)
+    .sort((a, b) => {
+      if (a.status !== b.status) return a.status === 'available' ? -1 : 1;
+      return String(b.claimedAt || '').localeCompare(String(a.claimedAt || ''));
+    });
+
+  const milestones = REFERRAL_MILESTONES.map((def) => {
+    const rec = myAchievements.find((a) => a.tier === def.tier) || null;
+    const linkedCoupon = rec?.issuedCouponId
+      ? myCoupons.find((c) => c.id === rec.issuedCouponId) || null
+      : null;
+    return {
+      tier: def.tier,
+      requiredInvites: def.requiredInvites,
+      title: def.title,
+      description: def.description,
+      rewardKind: def.rewardKind,
+      coinsAmount: def.coinsAmount,
+      crownPlan: def.crownPlan,
+      crownLabel: def.crownLabel,
+      crownDurationDays: def.crownDurationDays,
+      rewardLabel: def.rewardLabel,
+      achievementId: rec?.id || null,
+      status: rec ? rec.status : ('locked' as const),
+      earnedAt: rec?.earnedAt || null,
+      claimedAt: rec?.claimedAt || null,
+      sourceInviteeName: rec?.sourceInviteeName || null,
+      issuedCouponId: rec?.issuedCouponId || null,
+      issuedCouponCode: linkedCoupon?.code || null,
+      issuedCouponStatus: linkedCoupon?.status || null,
+    };
+  });
+
+  const unclaimedCount = myAchievements.filter((a) => a.status === 'unclaimed').length;
+  const claimedCount = myAchievements.filter((a) => a.status === 'claimed').length;
+  const availableCouponCount = myCoupons.filter((c) => c.status === 'available').length;
+  const usedCouponCount = myCoupons.filter((c) => c.status === 'used').length;
+  const totalCoinsClaimed = myAchievements
+    .filter((a) => a.status === 'claimed' && a.rewardKind === 'coins')
+    .reduce((sum, a) => sum + Number(a.coinsAmount || 0), 0);
+
+  const expProfile = computeUserBadgeAndExp(dash, qualifiedInviteCount, claimedCount, usedCouponCount);
+
+  // Sanitize referral history (never expose raw IP addresses or full device IDs to client)
+  const sanitizedReferrals = myReferrals.map((r) => ({
+    id: r.id,
+    inviteeName: r.inviteeName,
+    status: r.status,
+    blockReason: r.blockReason || null,
+    registeredAt: r.registeredAt,
+    qualifiedAt: r.qualifiedAt || null,
+  }));
+
+  return {
+    ok: true,
+    referralCode,
+    qualifiedInviteCount,
+    blockedInviteCount,
+    unclaimedCount,
+    availableCouponCount,
+    totalCoinsClaimed,
+    expProfile,
+    milestones,
+    coupons: myCoupons,
+    referrals: sanitizedReferrals,
+    choyWalletBalance: Number(dash.choyWalletBalance || 0),
+    subscriptionPlan: dash.subscriptionPlan || 'free',
+    subscriptionStatus: dash.subscriptionStatus || 'active',
+    subscriptionRenewAt: dash.subscriptionRenewAt || null,
+  };
+}
+
+app.get('/api/choy/achievements/state', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [state, dash] = await Promise.all([
+      store.getReferralAchievementState(),
+      store.getUserDashboard(user.id),
+    ]);
+    const ensured = ensureUserReferralCodeInState(state, user.id);
+    // Keep milestone achievements synced in case referrals were added
+    const newlyAwarded = syncInviterAchievementMilestones(state, user.id);
+    if (ensured.changed || newlyAwarded > 0) {
+      await store.saveReferralAchievementState(state);
+    }
+    return res.json(buildClientAchievementPayload(state, user.id, dash));
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Achievements.' });
+  }
+});
+
+function verifyCookieMutationOrigin(req: Request): boolean {
+  if (req.headers.authorization?.startsWith('Bearer ')) return true;
+  if (req.headers['x-requested-with'] === 'XMLHttpRequest') return true;
+  const origin = req.headers.origin;
+  const expectedHost = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0].trim();
+  if (typeof origin === 'string' && expectedHost) {
+    try {
+      return new URL(origin).host === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+app.post('/api/choy/achievements/:id/claim', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieMutationOrigin(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    const user = req.choyUser!;
+    const achievementId = String(req.params.id || '').trim();
+    if (!achievementId) {
+      return res.status(400).json({ error: 'Achievement ID is required.' });
+    }
+
+    const [state, dash] = await Promise.all([
+      store.getReferralAchievementState(),
+      store.getUserDashboard(user.id),
+    ]);
+
+    const idx = state.achievements.findIndex((a) => a.id === achievementId && a.userId === user.id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Achievement reward not found.' });
+    }
+    const achievement = state.achievements[idx];
+    if (achievement.status === 'claimed') {
+      return res.status(400).json({ error: 'This achievement reward has already been claimed.' });
+    }
+
+    const now = new Date().toISOString();
+    let issuedCoupon: StoredCrownCoupon | null = null;
+    let savedDash = dash;
+
+    if (achievement.rewardKind === 'coins') {
+      const coins = Math.max(0, Math.round(Number(achievement.coinsAmount || 0)));
+      if (coins > 0) {
+        dash.choyWalletBalance = Math.round((Number(dash.choyWalletBalance || 0) + coins) * 100) / 100;
+        dash.transactions = [
+          {
+            id: `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            walletType: 'choy_wallet' as const,
+            kind: 'reward' as const,
+            amount: coins,
+            note: `Achievement Claim: ${achievement.title} (+${coins} CHOY)`,
+            createdAt: now,
+          },
+          ...dash.transactions,
+        ].slice(0, 60);
+        savedDash = await store.saveUserDashboard(dash);
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_in',
+          amount: coins,
+          userId: user.id,
+          userName: user.name,
+          source: 'referral_achievement',
+          note: `Achievement Claim: ${achievement.title} (+${coins} CHOY)`,
+        });
+      }
+      state.achievements[idx] = {
+        ...achievement,
+        status: 'claimed',
+        claimedAt: now,
+      };
+    } else if (achievement.rewardKind === 'crown_coupon') {
+      const crownPlan = achievement.crownPlan === 'vip_supporter' ? 'vip_supporter' : 'starter';
+      const crownLabel = crownPlan === 'vip_supporter' ? 'Enterprise Crown' : 'Starter Crown';
+      const durationDays = Math.max(1, Number(achievement.crownDurationDays || 30));
+      const coupon: StoredCrownCoupon = {
+        id: `cpn_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        code: generateCrownCouponCode(crownPlan),
+        userId: user.id,
+        achievementId: achievement.id,
+        tier: achievement.tier,
+        crownPlan,
+        title: `1 Month Free ${crownLabel}`,
+        crownLabel,
+        durationDays,
+        status: 'available',
+        claimedAt: now,
+      };
+      issuedCoupon = coupon;
+      state.coupons.unshift(coupon);
+      state.achievements[idx] = {
+        ...achievement,
+        status: 'claimed',
+        claimedAt: now,
+        issuedCouponId: coupon.id,
+      };
+    }
+
+    await store.saveReferralAchievementState(state);
+    broadcastSync('users');
+    broadcastSync('achievements');
+
+    return res.json({
+      ...buildClientAchievementPayload(state, user.id, savedDash),
+      claimedAchievement: state.achievements[idx],
+      issuedCoupon,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to claim achievement.' });
+  }
+});
+
+app.post('/api/choy/achievements/coupons/:id/use', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieMutationOrigin(req)) {
+      return res.status(403).json({ error: 'Cross-origin request blocked.' });
+    }
+    const user = req.choyUser!;
+    const couponId = String(req.params.id || '').trim();
+    if (!couponId) {
+      return res.status(400).json({ error: 'Coupon ID is required.' });
+    }
+
+    const [state, dash] = await Promise.all([
+      store.getReferralAchievementState(),
+      store.getUserDashboard(user.id),
+    ]);
+
+    const idx = state.coupons.findIndex((c) => c.id === couponId && c.userId === user.id);
+    if (idx === -1) {
+      return res.status(404).json({ error: 'Crown coupon not found in your Card Stock.' });
+    }
+    const coupon = state.coupons[idx];
+    if (coupon.status !== 'available') {
+      return res.status(400).json({ error: 'This Crown coupon has already been used.' });
+    }
+
+    const now = new Date().toISOString();
+    const durationDays = Math.max(1, Number(coupon.durationDays || 30));
+    const currentRenewMs = dash.subscriptionRenewAt ? new Date(dash.subscriptionRenewAt).getTime() || 0 : 0;
+    const baseMs = Math.max(Date.now(), currentRenewMs);
+    const expiresAt = new Date(baseMs + durationDays * 24 * 60 * 60 * 1000).toISOString();
+
+    // Activate crown tier — preserve higher Enterprise tier if already active while adding +30 days
+    const targetPlan =
+      dash.subscriptionPlan === 'vip_supporter' && dash.subscriptionStatus === 'active' && currentRenewMs > Date.now()
+        ? 'vip_supporter'
+        : coupon.crownPlan;
+
+    dash.choyProActive = true;
+    if (!dash.choyProActivatedAt) dash.choyProActivatedAt = now;
+    dash.subscriptionPlan = targetPlan;
+    dash.subscriptionStatus = 'active';
+    dash.subscriptionAutoRenew = false;
+    dash.subscriptionRenewAt = expiresAt;
+    dash.transactions = [
+      {
+        id: `tx_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        walletType: 'wallet' as const,
+        kind: 'subscription' as const,
+        amount: 0,
+        note: `Crown Coupon Activated: ${coupon.title} (${coupon.code}) · Valid until ${expiresAt.slice(0, 10)}`,
+        createdAt: now,
+      },
+      ...dash.transactions,
+    ].slice(0, 60);
+
+    const savedDash = await store.saveUserDashboard(dash);
+    const usedCoupon: StoredCrownCoupon = {
+      ...coupon,
+      status: 'used',
+      usedAt: now,
+      expiresAt,
+    };
+    state.coupons[idx] = usedCoupon;
+    await store.saveReferralAchievementState(state);
+
+    broadcastSync('users');
+    broadcastSync('achievements');
+
+    return res.json({
+      ...buildClientAchievementPayload(state, user.id, savedDash),
+      activatedCoupon: usedCoupon,
+      userDashboard: sanitizeUserDashboardForClient(savedDash),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to activate crown coupon.' });
+  }
+});
+
 async function finalizePaymentTerminalTransaction(
   txId: string,
   nextStatus: 'approved' | 'rejected',
@@ -8045,7 +15099,7 @@ async function finalizePaymentTerminalTransaction(
         const coinsToCredit =
           existing.choyCoinsPreview > 0
             ? existing.choyCoinsPreview
-            : Math.round(existing.amountPhp * (programs.choyWallet?.conversionRate || 2) * 100) / 100;
+            : Math.round(existing.amountPhp * (programs.choyWallet?.conversionRate || 10) * 100) / 100;
         targetDash.choyWalletBalance = Math.round((targetDash.choyWalletBalance + coinsToCredit) * 100) / 100;
         targetDash.transactions = prependTx(targetDash.transactions, {
           id: makeWalletTxId(),
@@ -8058,6 +15112,32 @@ async function finalizePaymentTerminalTransaction(
       }
 
       const savedDash = await store.saveUserDashboard(targetDash);
+      if (existing.purpose === 'wallet_topup') {
+        await store.recordChoyBankFlow({
+          asset: 'wallet',
+          direction: 'user_in',
+          amount: existing.amountPhp,
+          userId: existing.userId,
+          userName: existing.userName,
+          source: 'payment_terminal',
+          note: `Payment Terminal Choy Wallet Cash-In (${existing.referenceCode})`,
+        });
+      } else if (existing.purpose === 'choy_coins') {
+        const programs = await store.getChoyProgramsConfig();
+        const coinsToCredit =
+          existing.choyCoinsPreview > 0
+            ? existing.choyCoinsPreview
+            : Math.round(existing.amountPhp * (programs.choyWallet?.conversionRate || 10) * 100) / 100;
+        await store.recordChoyBankFlow({
+          asset: 'coins',
+          direction: 'user_in',
+          amount: coinsToCredit,
+          userId: existing.userId,
+          userName: existing.userName,
+          source: 'payment_terminal',
+          note: `Payment Terminal Choy Coins Cash-In (${existing.referenceCode})`,
+        });
+      }
       updatedTx.creditedAt = now;
       if (requestingUserId && existing.userId === requestingUserId) {
         updatedOwnDashboard = savedDash;
@@ -8110,7 +15190,6 @@ app.get('/api/choy/payment-terminal/config', requireAuth, async (_req: AuthedReq
       : stripeConfigured
       ? 'custom'
       : 'unconfigured';
-    const paymongoConfigured = Boolean((process.env.PAYMONGO_SECRET_KEY || '').trim());
     return res.json({
       config,
       stripeConfigured,
@@ -8118,7 +15197,6 @@ app.get('/api/choy/payment-terminal/config', requireAuth, async (_req: AuthedReq
       stripePublishableKeyConfigured,
       stripeWebhookConfigured,
       stripeMode,
-      paymongoConfigured,
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load payment terminal config' });
@@ -8144,6 +15222,295 @@ app.get('/api/choy/payment-terminal/transactions', requireAuth, async (req: Auth
     return res.json({ transactions });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load payment transactions' });
+  }
+});
+
+interface WalletQrPaymentRequest {
+  code: string;
+  recipientUserId: string;
+  recipientName: string;
+  walletType: 'wallet' | 'choy_wallet';
+  amountMode: 'fixed' | 'open';
+  amount: number;
+  note: string;
+  status: 'pending' | 'paid' | 'expired';
+  createdAtMs: number;
+  expiresAtMs: number;
+  payerUserId?: string;
+  payerName?: string;
+  paidAmount?: number;
+  paidAt?: string;
+  txId?: string;
+}
+
+const walletQrRequests = new Map<string, WalletQrPaymentRequest>();
+const walletQrProcessingCodes = new Set<string>();
+const WALLET_QR_TTL_MS = 15 * 60 * 1000;
+const WALLET_QR_CODE_RE = /^WQR-[A-Z0-9]{6,12}$/;
+
+function pruneWalletQrRequests(nowMs = Date.now()) {
+  const maxRetentionMs = 24 * 60 * 60 * 1000;
+  for (const [code, item] of walletQrRequests.entries()) {
+    if (item.status === 'pending' && nowMs > item.expiresAtMs) {
+      item.status = 'expired';
+    }
+    if (nowMs - item.createdAtMs > maxRetentionMs) {
+      walletQrRequests.delete(code);
+    }
+  }
+}
+
+function generateWalletQrCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = crypto.randomBytes(8);
+  let suffix = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    suffix += alphabet[bytes[i] % alphabet.length];
+  }
+  return `WQR-${suffix}`;
+}
+
+app.post('/api/choy/payment-terminal/wallet-qr', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const walletType: 'wallet' | 'choy_wallet' =
+      body.walletType === 'choy_wallet' ? 'choy_wallet' : 'wallet';
+    const amountMode: 'fixed' | 'open' = body.amountMode === 'open' ? 'open' : 'fixed';
+    const rawAmount = Math.round(Number(body.amount) * 100) / 100;
+    const note = typeof body.note === 'string' ? body.note.trim().slice(0, 120) : '';
+
+    if (amountMode === 'fixed') {
+      if (!Number.isFinite(rawAmount) || rawAmount < 1 || rawAmount > 100000) {
+        return res.status(400).json({
+          error:
+            walletType === 'choy_wallet'
+              ? 'Enter a valid CHOY Coin amount between 1 and 100,000.'
+              : 'Enter a valid amount between ₱1.00 and ₱100,000.00.',
+        });
+      }
+    }
+
+    if (walletType === 'choy_wallet') {
+      const programsCfg = await store.getChoyProgramsConfig();
+      if (!programsCfg.choyWallet.allowTransfers && user.role !== 'admin') {
+        return res.status(403).json({
+          error: 'CHOY Coin transfers are currently paused by Admin.',
+        });
+      }
+    }
+
+    const nowMs = Date.now();
+    pruneWalletQrRequests(nowMs);
+
+    let code = generateWalletQrCode();
+    while (walletQrRequests.has(code)) {
+      code = generateWalletQrCode();
+    }
+
+    const requestRecord: WalletQrPaymentRequest = {
+      code,
+      recipientUserId: user.id,
+      recipientName: user.name,
+      walletType,
+      amountMode,
+      amount: amountMode === 'fixed' ? rawAmount : 0,
+      note,
+      status: 'pending',
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + WALLET_QR_TTL_MS,
+    };
+
+    walletQrRequests.set(code, requestRecord);
+    return res.json({ ok: true, request: requestRecord });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to create Wallet QR payment request.',
+    });
+  }
+});
+
+app.get('/api/choy/payment-terminal/wallet-qr/:code', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const rawCode = String(req.params.code || '').trim().toUpperCase();
+    if (!WALLET_QR_CODE_RE.test(rawCode)) {
+      return res.status(400).json({ error: 'Invalid Wallet QR payment code format.' });
+    }
+
+    const nowMs = Date.now();
+    pruneWalletQrRequests(nowMs);
+    const record = walletQrRequests.get(rawCode);
+    if (!record) {
+      return res.status(404).json({ error: 'Wallet QR payment request not found or expired.' });
+    }
+
+    if (record.status === 'pending' && nowMs > record.expiresAtMs) {
+      record.status = 'expired';
+    }
+
+    let ownDashboard: ClientSafeUserDashboard | undefined;
+    if (record.status === 'paid' && record.recipientUserId === user.id) {
+      const latestDash = await store.getUserDashboard(user.id);
+      ownDashboard = sanitizeUserDashboardForClient(latestDash);
+    }
+
+    const canSeeSettlementDetails =
+      user.role === 'admin' ||
+      record.recipientUserId === user.id ||
+      record.payerUserId === user.id;
+
+    const responseRecord: WalletQrPaymentRequest = canSeeSettlementDetails
+      ? record
+      : {
+          code: record.code,
+          recipientUserId: record.recipientUserId,
+          recipientName: record.recipientName,
+          walletType: record.walletType,
+          amountMode: record.amountMode,
+          amount: record.amount,
+          note: record.note,
+          status: record.status,
+          createdAtMs: record.createdAtMs,
+          expiresAtMs: record.expiresAtMs,
+        };
+
+    return res.json({
+      ok: true,
+      request: responseRecord,
+      isSelf: record.recipientUserId === user.id,
+      ownDashboard,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load Wallet QR payment request.',
+    });
+  }
+});
+
+app.post('/api/choy/payment-terminal/wallet-qr/:code/pay', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const user = req.choyUser!;
+  const rawCode = String(req.params.code || '').trim().toUpperCase();
+  if (!WALLET_QR_CODE_RE.test(rawCode)) {
+    return res.status(400).json({ error: 'Invalid Wallet QR payment code format.' });
+  }
+
+  if (walletQrProcessingCodes.has(rawCode)) {
+    return res.status(409).json({ error: 'This QR payment is already being processed.' });
+  }
+
+  walletQrProcessingCodes.add(rawCode);
+  try {
+    const nowMs = Date.now();
+    pruneWalletQrRequests(nowMs);
+    const record = walletQrRequests.get(rawCode);
+    if (!record) {
+      return res.status(404).json({ error: 'Wallet QR payment request not found.' });
+    }
+    if (record.status === 'paid') {
+      return res.status(409).json({ error: 'This Wallet QR payment has already been completed.' });
+    }
+    if (record.status === 'expired' || nowMs > record.expiresAtMs) {
+      record.status = 'expired';
+      return res.status(410).json({ error: 'This Wallet QR code has expired. Ask the recipient for a fresh QR.' });
+    }
+    if (record.recipientUserId === user.id) {
+      return res.status(400).json({ error: 'You cannot pay your own Wallet QR code.' });
+    }
+
+    // Server enforces fixed amount when amountMode === 'fixed'
+    const payAmount =
+      record.amountMode === 'fixed'
+        ? record.amount
+        : Math.round(Number(req.body?.amount) * 100) / 100;
+
+    if (!Number.isFinite(payAmount) || payAmount < 1 || payAmount > 100000) {
+      return res.status(400).json({
+        error:
+          record.walletType === 'choy_wallet'
+            ? 'Enter a valid CHOY Coin amount between 1 and 100,000.'
+            : 'Enter a valid amount between ₱1.00 and ₱100,000.00.',
+      });
+    }
+
+    const allUsers = await store.listUsers(true);
+    const recipient = allUsers.find((u) => u.id === record.recipientUserId);
+    if (!recipient) {
+      return res.status(404).json({ error: 'Recipient account no longer exists.' });
+    }
+
+    const payerDash = await store.getUserDashboard(user.id);
+    if (record.walletType === 'wallet') {
+      if (payerDash.walletBalance < payAmount) {
+        return res.status(400).json({ error: 'Insufficient Cash Wallet balance to complete this QR payment.' });
+      }
+      payerDash.walletBalance = Math.round((payerDash.walletBalance - payAmount) * 100) / 100;
+    } else {
+      const programsCfg = await store.getChoyProgramsConfig();
+      if (!programsCfg.choyWallet.allowTransfers && user.role !== 'admin') {
+        return res.status(403).json({ error: 'CHOY Coin transfers are currently paused by Admin.' });
+      }
+      if (payerDash.choyWalletBalance < payAmount) {
+        return res.status(400).json({ error: 'Insufficient CHOY Wallet balance to complete this QR payment.' });
+      }
+      payerDash.choyWalletBalance = Math.round((payerDash.choyWalletBalance - payAmount) * 100) / 100;
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    const txId = `tx_wqr_${nowMs.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const prependTx = (list: WalletTxItem[], item: WalletTxItem): WalletTxItem[] => [item, ...list].slice(0, 60);
+    const qrNote = record.note ? `QR Pay (${record.code}): ${record.note}` : `QR Pay (${record.code})`;
+
+    payerDash.transactions = prependTx(payerDash.transactions, {
+      id: txId,
+      walletType: record.walletType,
+      kind: 'transfer_out',
+      amount: -payAmount,
+      note: qrNote,
+      counterparty: recipient.name,
+      createdAt: nowIso,
+    });
+    const savedPayerDash = await store.saveUserDashboard(payerDash);
+
+    const recipientDash = await store.getUserDashboard(recipient.id);
+    if (record.walletType === 'wallet') {
+      recipientDash.walletBalance = Math.round((recipientDash.walletBalance + payAmount) * 100) / 100;
+    } else {
+      recipientDash.choyWalletBalance = Math.round((recipientDash.choyWalletBalance + payAmount) * 100) / 100;
+    }
+    recipientDash.transactions = prependTx(recipientDash.transactions, {
+      id: `${txId}_rcpt`,
+      walletType: record.walletType,
+      kind: 'transfer_in',
+      amount: payAmount,
+      note: qrNote,
+      counterparty: user.name,
+      createdAt: nowIso,
+    });
+    await store.saveUserDashboard(recipientDash);
+
+    record.status = 'paid';
+    record.payerUserId = user.id;
+    record.payerName = user.name;
+    record.paidAmount = payAmount;
+    record.paidAt = nowIso;
+    record.txId = txId;
+
+    broadcastSync('users');
+
+    const safePayerDash = sanitizeUserDashboardForClient(savedPayerDash);
+    return res.json({
+      ok: true,
+      request: record,
+      userDashboard: safePayerDash,
+      txId,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to process Wallet QR payment.',
+    });
+  } finally {
+    walletQrProcessingCodes.delete(rawCode);
   }
 });
 
@@ -8191,7 +15558,7 @@ app.post('/api/choy/payment-terminal/charge', requireAuth, async (req: AuthedReq
     const totalPhp = Math.round((amountPhp + feePhp) * 100) / 100;
 
     const programs = await store.getChoyProgramsConfig();
-    const conversionRate = programs.choyWallet?.conversionRate || 2;
+    const conversionRate = programs.choyWallet?.conversionRate || 10;
     const choyCoinsPreview = purpose === 'choy_coins' ? Math.round(amountPhp * conversionRate * 100) / 100 : 0;
 
     let payerReference =
@@ -8211,6 +15578,10 @@ app.post('/api/choy/payment-terminal/charge', requireAuth, async (req: AuthedReq
       return res.status(400).json({
         error: 'Please enter your payment Reference Number or upload a payment receipt screenshot.',
       });
+    }
+    const paymentOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'payment', req.body?.otpToken);
+    if (!paymentOtpCheck.ok) {
+      return res.status(403).json({ error: paymentOtpCheck.error });
     }
 
     const now = new Date().toISOString();
@@ -8483,9 +15854,136 @@ app.post(
 );
 
 // ============================================================================
-// WELCOME GREETING VOICE TTS ("WELCOME TO CHOY CHAT")
+// WELCOME GREETING VOICE TTS ("WELCOME TO CHOY CHAT") & PROMO AI VOICEOVER
 // ============================================================================
 let cachedWelcomeWav: Buffer | null = null;
+
+function ensureWavBuffer(rawBuf: Buffer, mimeType?: string): Buffer {
+  if (rawBuf.length >= 12 && rawBuf.subarray(0, 4).toString('ascii') === 'RIFF') {
+    return rawBuf;
+  }
+  const alignedBuf = rawBuf.length % 2 === 1 ? rawBuf.subarray(0, rawBuf.length - 1) : rawBuf;
+  const rateMatch = typeof mimeType === 'string' ? mimeType.match(/rate=(\d+)/i) : null;
+  const sampleRate = rateMatch ? Math.max(8000, Math.min(96000, Number(rateMatch[1]) || 24000)) : 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const header = Buffer.alloc(44);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(36 + alignedBuf.length, 4);
+  header.write('WAVE', 8, 'ascii');
+  header.write('fmt ', 12, 'ascii');
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write('data', 36, 'ascii');
+  header.writeUInt32LE(alignedBuf.length, 40);
+  return Buffer.concat([header, alignedBuf]);
+}
+
+let preferredTtsAttemptIdx = 0;
+
+async function synthesizeGeminiSpeechWav(params: {
+  apiKey: string;
+  text: string;
+  voiceName: string;
+  styleHint?: string;
+}): Promise<Buffer> {
+  const attempts: Array<{
+    label: string;
+    apiVersion: string;
+    model: string;
+    useSpeechConfig: boolean;
+  }> = [
+    { label: 'lite-tts-v1alpha-voice', apiVersion: 'v1alpha', model: 'gemini-3.8-flash-lite-tts', useSpeechConfig: true },
+    { label: 'flash-tts-v1alpha-voice', apiVersion: 'v1alpha', model: 'gemini-3.8-flash-tts', useSpeechConfig: true },
+    { label: '2.5-flash-tts-v1alpha-voice', apiVersion: 'v1alpha', model: 'gemini-2.5-flash-preview-tts', useSpeechConfig: true },
+    { label: '2.5-flash-tts-v1beta-voice', apiVersion: 'v1beta', model: 'gemini-2.5-flash-preview-tts', useSpeechConfig: true },
+    { label: 'lite-tts-v1alpha-audio', apiVersion: 'v1alpha', model: 'gemini-3.8-flash-lite-tts', useSpeechConfig: false },
+    { label: 'flash-tts-v1alpha-audio', apiVersion: 'v1alpha', model: 'gemini-3.8-flash-tts', useSpeechConfig: false },
+    { label: '2.5-pro-tts-v1alpha-voice', apiVersion: 'v1alpha', model: 'gemini-2.5-pro-preview-tts', useSpeechConfig: true },
+  ];
+
+  const orderedIndices = [
+    preferredTtsAttemptIdx % attempts.length,
+    ...attempts.map((_, idx) => idx).filter((idx) => idx !== preferredTtsAttemptIdx % attempts.length),
+  ];
+
+  const attemptErrors: string[] = [];
+
+  for (const idx of orderedIndices) {
+    const attempt = attempts[idx];
+    try {
+      const ai = new GoogleGenAI({
+        apiKey: params.apiKey,
+        httpOptions: {
+          apiVersion: attempt.apiVersion,
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+      const promptText = params.styleHint
+        ? `Speak clearly and smoothly without pauses or stuttering in a ${params.styleHint} voice: ${params.text}`
+        : params.text;
+
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: promptText }],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          ...(attempt.useSpeechConfig
+            ? {
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName: params.voiceName },
+                  },
+                },
+              }
+            : {}),
+        },
+      });
+      const parts = response.candidates?.[0]?.content?.parts || [];
+      const audioParts = parts
+        .map((p) => p?.inlineData)
+        .filter((d): d is NonNullable<typeof d> => Boolean(d?.data));
+      if (audioParts.length === 0) {
+        throw new Error(`Model ${attempt.model} returned empty audio.`);
+      }
+      preferredTtsAttemptIdx = idx;
+      const mimeType = audioParts[0].mimeType;
+      const rawBuf =
+        audioParts.length === 1
+          ? Buffer.from(audioParts[0].data!, 'base64')
+          : Buffer.concat(
+              audioParts.map((ap) => {
+                const b = Buffer.from(ap.data!, 'base64');
+                // Strip duplicate RIFF headers if concatenating multiple WAV chunks
+                if (b.length > 44 && b.subarray(0, 4).toString('ascii') === 'RIFF') {
+                  return b.subarray(44);
+                }
+                return b;
+              })
+            );
+      return ensureWavBuffer(rawBuf, mimeType);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      attemptErrors.push(`${attempt.label}: ${msg.slice(0, 180)}`);
+    }
+  }
+
+  throw new Error(attemptErrors.join(' | '));
+}
 
 app.get('/api/tts/welcome', requireAuth, async (_req: AuthedRequest, res: Response) => {
   try {
@@ -8498,43 +15996,12 @@ app.get('/api/tts/welcome', requireAuth, async (_req: AuthedRequest, res: Respon
     if (!apiKey) {
       return res.status(503).json({ error: 'Voice synthesis API key not configured; use browser speech fallback.' });
     }
-    const ai = new GoogleGenAI({
+    cachedWelcomeWav = await synthesizeGeminiSpeechWav({
       apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
+      text: 'Welcome to Choy Chat!',
+      voiceName: 'Kore',
+      styleHint: 'warm, cheerful, welcoming host',
     });
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: 'Welcome to Choy Chat!',
-              speechMetadata: {
-                style: 'Warm, cheerful, upbeat, welcoming host greeting',
-              },
-            },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: 'Kore' },
-          },
-        },
-      },
-    });
-    const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-    if (!base64Audio) {
-      return res.status(502).json({ error: 'TTS response returned empty audio.' });
-    }
-    cachedWelcomeWav = Buffer.from(base64Audio, 'base64');
     res.setHeader('Content-Type', 'audio/wav');
     res.setHeader('Cache-Control', 'private, max-age=86400');
     return res.send(cachedWelcomeWav);
@@ -8546,8 +16013,164 @@ app.get('/api/tts/welcome', requireAuth, async (_req: AuthedRequest, res: Respon
 });
 
 // ============================================================================
-// GAMES AUTO-CREDIT WINNER WALLET & SETTLEMENT SYNC
+// PROMO AD SCRIPT & VIDEO AI VOICEOVER TTS (CACHED & RATE-LIMITED)
 // ============================================================================
+const promoTtsCache = new Map<string, Buffer>();
+const promoTtsRateMap = new Map<string, number[]>();
+const ALLOWED_PROMO_VOICES = new Set(['Kore', 'Puck', 'Zephyr', 'Fenrir', 'Charon']);
+const PROMO_TTS_DISK_DIR = path.join(os.tmpdir(), 'choy_promo_tts_cache');
+try {
+  fs.mkdirSync(PROMO_TTS_DISK_DIR, { recursive: true });
+} catch {
+  // ignore tmpdir errors
+}
+
+app.post('/api/tts/promo-voice', async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Forbidden: cross-origin promo voice requests are not allowed.' });
+    }
+
+    const clientIp = (
+      (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
+      req.ip ||
+      'unknown'
+    ).slice(0, 80);
+    const nowMs = Date.now();
+    const recentHits = (promoTtsRateMap.get(clientIp) || []).filter((ts) => nowMs - ts < 5 * 60 * 1000);
+    if (recentHits.length >= 60) {
+      return res.status(429).json({ error: 'Too many voiceover requests. Please wait a minute and try again.' });
+    }
+    recentHits.push(nowMs);
+    promoTtsRateMap.set(clientIp, recentHits);
+
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const cleanText = rawText
+      .replace(/\[[^\]]+\]/g, ' ')
+      .replace(/https?:\/\/\S+/gi, 'the link below')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 1000);
+
+    if (!cleanText || cleanText.length < 4) {
+      return res.status(400).json({ error: 'Enter at least 4 characters of promo text for voiceover.' });
+    }
+
+    const rawVoice = typeof req.body?.voiceName === 'string' ? req.body.voiceName.trim() : 'Kore';
+    const voiceName = ALLOWED_PROMO_VOICES.has(rawVoice) ? rawVoice : 'Kore';
+    const rawStyle = typeof req.body?.style === 'string' ? req.body.style.trim() : '';
+    const style = (rawStyle || 'upbeat, friendly commercial narrator').slice(0, 160);
+
+    const cacheKey = crypto
+      .createHash('sha256')
+      .update(`${voiceName}|${style}|${cleanText}`)
+      .digest('hex');
+
+    const cachedWav = promoTtsCache.get(cacheKey);
+    if (cachedWav) {
+      res.setHeader('Content-Type', 'audio/wav');
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      return res.send(cachedWav);
+    }
+
+    const diskPath = path.join(PROMO_TTS_DISK_DIR, `${cacheKey}.wav`);
+    try {
+      if (fs.existsSync(diskPath)) {
+        const diskBuf = fs.readFileSync(diskPath);
+        if (diskBuf.length > 200) {
+          promoTtsCache.set(cacheKey, diskBuf);
+          res.setHeader('Content-Type', 'audio/wav');
+          res.setHeader('Cache-Control', 'private, max-age=86400');
+          return res.send(diskBuf);
+        }
+      }
+    } catch {
+      // ignore disk read errors
+    }
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'Server Gemini TTS key is not configured. Using browser voice fallback during preview.',
+      });
+    }
+
+    const wavBuffer = await synthesizeGeminiSpeechWav({
+      apiKey,
+      text: cleanText,
+      voiceName,
+      styleHint: style,
+    });
+
+    if (promoTtsCache.size >= 48) {
+      const oldestKey = promoTtsCache.keys().next().value;
+      if (oldestKey) promoTtsCache.delete(oldestKey);
+    }
+    promoTtsCache.set(cacheKey, wavBuffer);
+    try {
+      fs.writeFileSync(diskPath, wavBuffer);
+    } catch {
+      // ignore disk write errors
+    }
+
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    return res.send(wavBuffer);
+  } catch (err: unknown) {
+    return res.status(502).json({
+      error: err instanceof Error ? err.message : 'Could not generate promo voiceover.',
+    });
+  }
+});
+
+// ============================================================================
+// GAMES CHOY WALLET WAGER & AUTO-CREDIT WINNER WALLET SYNC
+// ============================================================================
+app.post('/api/choy/games/wager', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const actor = req.choyUser!;
+    const amountPhp = Math.round(Number(req.body?.amountPhp ?? req.body?.amount) * 100) / 100;
+    const gameLabel = String(req.body?.gameLabel || 'Slot Wager').trim().slice(0, 80);
+    const note = String(req.body?.note || '').trim().slice(0, 180);
+
+    if (!Number.isFinite(amountPhp) || amountPhp < 0.5 || amountPhp > 50000) {
+      return res.status(400).json({ error: 'Invalid wager amount. Bet must be between ₱0.50 and ₱50,000.' });
+    }
+
+    const dash = await store.getUserDashboard(actor.id);
+    if (!Number.isFinite(dash.walletBalance) || dash.walletBalance < amountPhp) {
+      return res.status(400).json({
+        error: `Insufficient Choy Wallet balance! You have ₱${Number(dash.walletBalance || 0).toFixed(2)}. Convert Choy Coins or top up your Choy Wallet.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    dash.walletBalance = Math.round((dash.walletBalance - amountPhp) * 100) / 100;
+    dash.transactions = [
+      {
+        id: `gwag_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        walletType: 'wallet' as const,
+        kind: 'transfer_out' as const,
+        amount: -amountPhp,
+        note: note || `${gameLabel} Bet (₱${amountPhp.toFixed(2)})`,
+        createdAt: now,
+      },
+      ...dash.transactions,
+    ].slice(0, 60);
+
+    const saved = await store.saveUserDashboard(dash);
+    const sanitized = sanitizeUserDashboardForClient(saved);
+    broadcastSync('users');
+    return res.json({
+      ok: true,
+      userDashboard: sanitized,
+      ownDashboard: sanitized,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to place wager.' });
+  }
+});
+
 app.post('/api/choy/games/credit-win', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const actor = req.choyUser!;
@@ -8579,12 +16202,13 @@ app.post('/api/choy/games/credit-win', requireAuth, async (req: AuthedRequest, r
     ].slice(0, 60);
 
     const saved = await store.saveUserDashboard(dash);
+    const sanitized = requestedTargetId === actor.id ? sanitizeUserDashboardForClient(saved) : undefined;
     broadcastSync('users');
-    const { withdrawalPinHash: _hidden, ...safeDash } = saved;
     return res.json({
       ok: true,
       creditedUserId: requestedTargetId,
-      ownDashboard: requestedTargetId === actor.id ? safeDash : undefined,
+      ownDashboard: sanitized,
+      userDashboard: sanitized,
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to credit game payout.' });
@@ -8615,7 +16239,9 @@ async function processDueTrialAutoDeduct(userId: string) {
   ) {
     const programsCfg = await store.getChoyProgramsConfig();
     const pricePhp =
-      dash.subscriptionPlan === 'choy_pro_annual'
+      dash.subscriptionPlan === 'starter'
+        ? programsCfg.choyPro.starterPhp
+        : dash.subscriptionPlan === 'choy_pro_annual'
         ? programsCfg.choyPro.annualPhp
         : dash.subscriptionPlan === 'vip_supporter'
         ? programsCfg.choyPro.vipPhp
@@ -8639,7 +16265,7 @@ async function processDueTrialAutoDeduct(userId: string) {
     }
   }
 
-  // Check Employee DTR 30-day free trial auto-deduct
+  // Check Employee DTR 31-day free trial auto-deduct
   const dtrSub = dash.dtrSubscription;
   if (
     dtrSub &&
@@ -8655,7 +16281,7 @@ async function processDueTrialAutoDeduct(userId: string) {
         ...dtrSub,
         status: 'active',
         lastBilledAt: nowIso,
-        nextBillingAt: new Date(nowMs + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        nextBillingAt: new Date(nowMs + 31 * 24 * 60 * 60 * 1000).toISOString(),
       };
       dash.transactions = [
         {
@@ -8663,7 +16289,7 @@ async function processDueTrialAutoDeduct(userId: string) {
           walletType: 'wallet' as const,
           kind: 'subscription' as const,
           amount: -meta.pricePhp,
-          note: `Employee DTR Auto-Deduct after 30-Day Free Trial (${meta.label})`,
+          note: `Employee DTR Auto-Deduct after 31-Day Free Trial (${meta.label})`,
           createdAt: nowIso,
         },
         ...dash.transactions,
@@ -8682,12 +16308,11 @@ app.get('/api/choy/dtr/state', requireAuth, async (req: AuthedRequest, res: Resp
   try {
     const user = req.choyUser!;
     const dash = await processDueTrialAutoDeduct(user.id);
-    const { withdrawalPinHash: _hidden, ...safeDash } = dash;
     return res.json({
       ok: true,
       dtrSubscription: dash.dtrSubscription || null,
       dtrEmployees: dash.dtrEmployees || [],
-      ownDashboard: safeDash,
+      ownDashboard: sanitizeUserDashboardForClient(dash),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Employee DTR state.' });
@@ -8704,14 +16329,18 @@ app.post('/api/choy/dtr/subscription', requireAuth, async (req: AuthedRequest, r
     const paymentDetails = String(req.body?.paymentDetails || '').trim().slice(0, 100);
     if (!paymentDetails) {
       return res.status(400).json({
-        error: 'Please fill up your Card or GCash payment details before starting your 30-day free trial.',
+        error: 'Please fill up your Card or GCash payment details before starting your 31-day free trial.',
       });
+    }
+    const dtrOtpCheck = await verifyAndConsumePaymentOtp(user.id, 'dtr_subscription', req.body?.otpToken);
+    if (!dtrOtpCheck.ok) {
+      return res.status(403).json({ error: dtrOtpCheck.error });
     }
 
     const dash = await store.getUserDashboard(user.id);
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const trialEndsIso = new Date(nowMs + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const trialEndsIso = new Date(nowMs + 31 * 24 * 60 * 60 * 1000).toISOString();
     const meta = DTR_PLAN_CATALOG[plan];
 
     dash.dtrSubscription = {
@@ -8730,18 +16359,17 @@ app.post('/api/choy/dtr/subscription', requireAuth, async (req: AuthedRequest, r
         walletType: 'wallet' as const,
         kind: 'subscription' as const,
         amount: 0,
-        note: `Employee DTR ${meta.label} 30-Day Free Trial (Due Today ₱0 • ₱${meta.pricePhp}/mo after trial via ${paymentMethod === 'gcash' ? 'GCash' : 'Stripe Card'})`,
+        note: `Employee DTR ${meta.label} 31-Day Free Trial (Due Today ₱0 • ₱${meta.pricePhp}/mo after trial via ${paymentMethod === 'gcash' ? 'GCash' : 'Stripe Card'})`,
         createdAt: nowIso,
       },
       ...dash.transactions,
     ].slice(0, 60);
 
     const saved = await store.saveUserDashboard(dash);
-    const { withdrawalPinHash: _hidden, ...safeDash } = saved;
     return res.json({
       ok: true,
       dtrSubscription: saved.dtrSubscription,
-      ownDashboard: safeDash,
+      ownDashboard: sanitizeUserDashboardForClient(saved),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to start DTR trial.' });
@@ -8762,11 +16390,10 @@ app.post('/api/choy/dtr/cancel', requireAuth, async (req: AuthedRequest, res: Re
       };
     }
     const saved = await store.saveUserDashboard(dash);
-    const { withdrawalPinHash: _hidden, ...safeDash } = saved;
     return res.json({
       ok: true,
       dtrSubscription: saved.dtrSubscription || null,
-      ownDashboard: safeDash,
+      ownDashboard: sanitizeUserDashboardForClient(saved),
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to cancel DTR subscription.' });
@@ -8780,7 +16407,7 @@ app.post('/api/choy/dtr/save', requireAuth, async (req: AuthedRequest, res: Resp
     const sub = dash.dtrSubscription;
     const isAllowed = user.role === 'admin' || (sub && (sub.status === 'trialing' || sub.status === 'active'));
     if (!isAllowed) {
-      return res.status(403).json({ error: 'Start your 30-day Employee DTR free trial first to save records.' });
+      return res.status(403).json({ error: 'Start your 31-day Employee DTR free trial first to save records.' });
     }
     const rawEmployees = Array.isArray(req.body?.employees) ? req.body.employees : [];
     const maxAllowed =
@@ -9232,6 +16859,30 @@ app.get('/api/admin/project-code/env-guide', requireAuth, requireAdmin, async (_
         purpose:
           'AES-256 encryption key para i-encrypt ang tinuod nga pangalan ug sensitive KYC details sa database.',
       },
+      {
+        key: 'SEMAPHORE_API_KEY',
+        category: 'Semaphore SMS OTP (Subscriptions & Payments)',
+        sample: 'Your Semaphore API key from semaphore.co (Server Secret)',
+        isSet: isSemaphoreConfigured(),
+        purpose:
+          'Server-side Semaphore SMS OTP key nga mo-send og 6-digit SMS verification code para sa Subscriptions, Employee DTR Trial, Payment Terminal, ug Withdrawals (dili gamiton sa Create Account).',
+      },
+      {
+        key: 'SEMAPHORE_SENDER_NAME',
+        category: 'Semaphore SMS OTP (Subscriptions & Payments)',
+        sample: 'SEMAPHORE (optional approved sender name)',
+        isSet: Boolean(getSemaphoreSenderName()),
+        purpose:
+          'Optional approved Semaphore Sender Name (default kay SEMAPHORE kung blanko).',
+      },
+      {
+        key: 'RESEND_API_KEY / BREVO_API_KEY / SMTP_USER + SMTP_PASS',
+        category: 'Email 6-Digit OTP Backup',
+        sample: 're_xxxx OR xkeysib-xxxx OR Gmail App Password',
+        isSet: isEmailOtpConfigured(),
+        purpose:
+          'Backup 6-digit Email OTP kung dili mo-function ang Semaphore SMS OTP. Note: Sa Render Free tier, naka-block ang SMTP ports (465/587), maong gamita ang RESEND_API_KEY o BREVO_API_KEY (HTTPS port 443).',
+      },
     ];
 
     return res.json({
@@ -9241,6 +16892,2680 @@ app.get('/api/admin/project-code/env-guide', requireAuth, requireAdmin, async (_
     });
   } catch (err: unknown) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load env guide.' });
+  }
+});
+
+// ============================================================================
+// SEMAPHORE SMS OTP (SUBSCRIPTIONS, PAYMENTS & WITHDRAWALS — NO CREATE-ACCOUNT OTP)
+// ============================================================================
+type PaymentOtpPurpose = 'subscription' | 'dtr_subscription' | 'payment' | 'withdrawal';
+const ALLOWED_OTP_PURPOSES = new Set<PaymentOtpPurpose>([
+  'subscription',
+  'dtr_subscription',
+  'payment',
+  'withdrawal',
+]);
+
+type OtpDeliveryChannel = 'sms' | 'email' | 'wallet_pin' | 'biometric';
+
+interface PendingOtpRecord {
+  userId: string;
+  purpose: PaymentOtpPurpose;
+  channel: 'sms' | 'email';
+  phone: string;
+  codeHashHex: string;
+  expiresAt: number;
+  attempts: number;
+  lastSentAt: number;
+}
+
+interface VerifiedOtpTokenRecord {
+  userId: string;
+  purpose: PaymentOtpPurpose;
+  channel: OtpDeliveryChannel;
+  phone: string;
+  expiresAt: number;
+}
+
+const OTP_HMAC_KEY = crypto.randomBytes(32);
+const pendingOtpStore = new Map<string, PendingOtpRecord>();
+const verifiedOtpTokens = new Map<string, VerifiedOtpTokenRecord>();
+const otpSendHistoryByUser = new Map<string, number[]>();
+
+const OTP_EXPIRY_MS = 5 * 60 * 1000;
+const OTP_COOLDOWN_MS = 45 * 1000;
+const OTP_TOKEN_TTL_MS = 10 * 60 * 1000;
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_RATE_WINDOW_MS = 15 * 60 * 1000;
+const OTP_MAX_SENDS_PER_WINDOW = 6;
+
+function stripEnvQuotes(val: string | undefined): string {
+  const t = String(val || '').trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    return t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+function getSemaphoreApiKey(): string {
+  return stripEnvQuotes(
+    process.env.SEMAPHORE_API_KEY ||
+      process.env.SEMAPHORE_KEY ||
+      process.env.SEMAPHORE_SECRET_KEY ||
+      ''
+  );
+}
+
+function getSemaphoreSenderName(): string {
+  return stripEnvQuotes(process.env.SEMAPHORE_SENDER_NAME || process.env.SEMAPHORE_SENDER || '');
+}
+
+function isSemaphoreConfigured(): boolean {
+  return Boolean(getSemaphoreApiKey());
+}
+
+function normalizePhoneForSemaphore(raw: string): string | null {
+  const rawStr = String(raw || '').trim();
+  if (!rawStr || rawStr.includes('@')) return null;
+  const digits = rawStr.replace(/[^0-9]/g, '');
+  if (!digits) return null;
+  // Normalize Philippine numbers (+639XXXXXXXXX / 639XXXXXXXXX / 9XXXXXXXXX -> 09XXXXXXXXX)
+  if (digits.length === 12 && digits.startsWith('639')) {
+    return `0${digits.slice(2)}`;
+  }
+  if (digits.length === 11 && digits.startsWith('09')) {
+    return digits;
+  }
+  if (digits.length === 10 && digits.startsWith('9')) {
+    return `0${digits}`;
+  }
+  if (digits.length >= 10 && digits.length <= 15) {
+    return digits;
+  }
+  return null;
+}
+
+function maskPhoneNumber(phone: string): string {
+  if (phone.length <= 6) return phone;
+  return `${phone.slice(0, 4)}****${phone.slice(-3)}`;
+}
+
+function normalizeEmailForOtp(raw: string): string | null {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s.length > 160) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s)) return null;
+  return s;
+}
+
+function maskEmailAddress(email: string): string {
+  const parts = email.split('@');
+  if (parts.length !== 2) return email;
+  const [local, domain] = parts;
+  if (local.length <= 2) return `${local[0] || '*'}***@${domain}`;
+  return `${local.slice(0, 2)}***${local.slice(-1)}@${domain}`;
+}
+
+function getEmailOtpConfig(): {
+  resendApiKey: string;
+  brevoApiKey: string;
+  emailFrom: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpUser: string;
+  smtpPass: string;
+} {
+  const resendApiKey = stripEnvQuotes(process.env.RESEND_API_KEY);
+  const brevoApiKey = stripEnvQuotes(process.env.BREVO_API_KEY);
+  const smtpUser = stripEnvQuotes(process.env.SMTP_USER);
+  const rawPass = stripEnvQuotes(process.env.SMTP_PASS);
+  const rawHost = stripEnvQuotes(process.env.SMTP_HOST);
+  const smtpHost =
+    rawHost || (smtpUser.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '');
+  const isGmailSmtp =
+    smtpHost.toLowerCase().includes('gmail') || smtpUser.toLowerCase().endsWith('@gmail.com');
+  const smtpPass = isGmailSmtp ? rawPass.replace(/\s+/g, '') : rawPass;
+  const parsedPort = Number(stripEnvQuotes(process.env.SMTP_PORT));
+  const smtpPort = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 587;
+  const emailFrom =
+    stripEnvQuotes(process.env.EMAIL_FROM) ||
+    (smtpUser ? `Choy Chat Security <${smtpUser}>` : 'Choy Chat Security <onboarding@resend.dev>');
+  return { resendApiKey, brevoApiKey, emailFrom, smtpHost, smtpPort, smtpUser, smtpPass };
+}
+
+function getActiveEmailOtpProvider(): 'resend' | 'brevo' | 'smtp' | 'none' {
+  const cfg = getEmailOtpConfig();
+  if (cfg.resendApiKey) return 'resend';
+  if (cfg.brevoApiKey) return 'brevo';
+  if (cfg.smtpHost && cfg.smtpUser && cfg.smtpPass) return 'smtp';
+  return 'none';
+}
+
+function isEmailOtpConfigured(): boolean {
+  return getActiveEmailOtpProvider() !== 'none';
+}
+
+function explainSmtpError(err: unknown): string {
+  const rec = err && typeof err === 'object' ? (err as { code?: unknown; responseCode?: unknown; message?: unknown }) : {};
+  const code = String(rec.code || '').toUpperCase();
+  const respCode = Number(rec.responseCode || 0);
+  const rawMsg = err instanceof Error ? err.message : String(rec.message || 'SMTP connection error');
+  const lower = rawMsg.toLowerCase();
+
+  if (code === 'EAUTH' || respCode === 535 || lower.includes('username and password not accepted') || lower.includes('invalid login')) {
+    return 'Gmail/SMTP login rejected (535). Make sure SMTP_PASS is a 16-letter Google App Password with 2-Step Verification ON — NOT your regular Gmail password.';
+  }
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ENETUNREACH' ||
+    code === 'ESOCKET' ||
+    lower.includes('timeout') ||
+    lower.includes('econnrefused')
+  ) {
+    return 'SMTP port timed out or blocked (Render Free blocks outbound SMTP ports 465/587). Use RESEND_API_KEY or BREVO_API_KEY (HTTPS port 443), or verify using Wallet PIN / Face ID.';
+  }
+  return `SMTP email error: ${rawMsg}`;
+}
+
+function parseDisplayNameAndEmail(rawFrom: string): { name: string; email: string } {
+  const m = rawFrom.match(/^(.*)<([^>]+)>$/);
+  if (m) {
+    return { name: m[1].trim().replace(/^"|"$/g, '') || 'Choy Chat Security', email: m[2].trim() };
+  }
+  return { name: 'Choy Chat Security', email: rawFrom.trim() };
+}
+
+async function dispatchEmailOtpCode(params: {
+  toEmail: string;
+  purposeTitle: string;
+  code: string;
+}): Promise<{ ok: true; provider: 'resend' | 'brevo' | 'smtp' } | { ok: false; error: string }> {
+  const cfg = getEmailOtpConfig();
+  const subject = `${params.code} is your ${params.purposeTitle} Verification Code`;
+  const textBody = [
+    `Your Choy Chat ${params.purposeTitle} verification code is: ${params.code}`,
+    '',
+    'This 6-digit code expires in 5 minutes.',
+    'Never share this code with anyone.',
+  ].join('\n');
+  const htmlBody = `
+    <div style="font-family:Arial,sans-serif;max-width:480px;margin:0 auto;padding:24px;border:1px solid #d1fae5;border-radius:16px;background:#f0fdf4;color:#064e3b;">
+      <h2 style="margin:0 0 8px;font-size:18px;">Choy Chat Security Verification</h2>
+      <p style="margin:0 0 16px;font-size:14px;">Use this 6-digit code to verify your <strong>${params.purposeTitle}</strong>:</p>
+      <div style="font-size:32px;font-weight:800;letter-spacing:8px;padding:16px;text-align:center;background:#ffffff;border:1px solid #a7f3d0;border-radius:12px;color:#065f46;">
+        ${params.code}
+      </div>
+      <p style="margin:16px 0 0;font-size:12px;color:#047857;">Valid for 5 minutes. Never share this code with anyone.</p>
+    </div>
+  `;
+
+  const providerErrors: string[] = [];
+
+  if (cfg.resendApiKey) {
+    try {
+      const fromParsed = parseDisplayNameAndEmail(cfg.emailFrom);
+      const isPublicWebmail = /@(gmail|yahoo|hotmail|outlook|live)\./i.test(fromParsed.email);
+      const resendFrom = isPublicWebmail
+        ? 'Choy Chat Security <onboarding@resend.dev>'
+        : cfg.emailFrom;
+
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfg.resendApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: resendFrom,
+          to: [params.toEmail],
+          subject,
+          text: textBody,
+          html: htmlBody,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const body = (await res.json().catch(() => ({}))) as { message?: string; error?: { message?: string } };
+      if (res.ok) {
+        return { ok: true, provider: 'resend' };
+      }
+      const errDetail = body.message || body.error?.message || `Resend HTTP ${res.status}`;
+      providerErrors.push(`Resend: ${errDetail}`);
+    } catch (err: unknown) {
+      providerErrors.push(`Resend: ${err instanceof Error ? err.message : 'Network error'}`);
+    }
+  }
+
+  if (cfg.brevoApiKey) {
+    try {
+      const sender = parseDisplayNameAndEmail(cfg.emailFrom);
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': cfg.brevoApiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: {
+            name: sender.name,
+            email: sender.email.includes('@') && sender.email !== 'onboarding@resend.dev' ? sender.email : cfg.smtpUser || 'choyjiez07@gmail.com',
+          },
+          to: [{ email: params.toEmail }],
+          subject,
+          textContent: textBody,
+          htmlContent: htmlBody,
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const body = (await res.json().catch(() => ({}))) as { message?: string };
+      if (res.ok) {
+        return { ok: true, provider: 'brevo' };
+      }
+      providerErrors.push(`Brevo: ${body.message || `HTTP ${res.status}`}`);
+    } catch (err: unknown) {
+      providerErrors.push(`Brevo: ${err instanceof Error ? err.message : 'Network error'}`);
+    }
+  }
+
+  if (cfg.smtpHost && cfg.smtpUser && cfg.smtpPass) {
+    const tryPorts =
+      cfg.smtpHost.toLowerCase().includes('gmail') && cfg.smtpPort === 587
+        ? [587, 465]
+        : [cfg.smtpPort];
+
+    let lastSmtpErr: unknown = null;
+    for (const port of tryPorts) {
+      try {
+        const transporter = nodemailer.createTransport({
+          host: cfg.smtpHost,
+          port,
+          secure: port === 465,
+          auth: {
+            user: cfg.smtpUser,
+            pass: cfg.smtpPass,
+          },
+          connectionTimeout: 8000,
+          greetingTimeout: 8000,
+          socketTimeout: 12000,
+        });
+        await transporter.sendMail({
+          from: cfg.emailFrom,
+          to: params.toEmail,
+          subject,
+          text: textBody,
+          html: htmlBody,
+        });
+        return { ok: true, provider: 'smtp' };
+      } catch (err: unknown) {
+        lastSmtpErr = err;
+        const msg = explainSmtpError(err);
+        if (msg.includes('(535)')) {
+          providerErrors.push(msg);
+          break;
+        }
+      }
+    }
+    if (lastSmtpErr && !providerErrors.some((e) => e.includes('(535)'))) {
+      providerErrors.push(explainSmtpError(lastSmtpErr));
+    }
+  }
+
+  return {
+    ok: false,
+    error:
+      providerErrors.length > 0
+        ? providerErrors.join(' | ')
+        : 'Email OTP is not configured on the server. Set RESEND_API_KEY, BREVO_API_KEY, or SMTP_USER + SMTP_PASS.',
+  };
+}
+
+let cachedEmailProbe: { cfgHash: string; checkedAt: number; warning: string | null } | null = null;
+
+async function probeEmailOtpConfig(): Promise<{ warning: string | null }> {
+  const cfg = getEmailOtpConfig();
+  if (cfg.resendApiKey || cfg.brevoApiKey) {
+    return { warning: null };
+  }
+  if (!cfg.smtpHost || !cfg.smtpUser || !cfg.smtpPass) {
+    return { warning: null };
+  }
+  const cfgHash = crypto
+    .createHash('sha256')
+    .update(`${cfg.smtpHost}|${cfg.smtpPort}|${cfg.smtpUser}|${cfg.smtpPass.length}`)
+    .digest('hex')
+    .slice(0, 16);
+  const now = Date.now();
+  if (cachedEmailProbe && cachedEmailProbe.cfgHash === cfgHash && now - cachedEmailProbe.checkedAt < 30_000) {
+    return { warning: cachedEmailProbe.warning };
+  }
+  try {
+    const transporter = nodemailer.createTransport({
+      host: cfg.smtpHost,
+      port: cfg.smtpPort,
+      secure: cfg.smtpPort === 465,
+      auth: {
+        user: cfg.smtpUser,
+        pass: cfg.smtpPass,
+      },
+      connectionTimeout: 5000,
+      greetingTimeout: 5000,
+      socketTimeout: 6000,
+    });
+    await transporter.verify();
+    cachedEmailProbe = { cfgHash, checkedAt: now, warning: null };
+    return { warning: null };
+  } catch (err: unknown) {
+    const warning = explainSmtpError(err);
+    cachedEmailProbe = { cfgHash, checkedAt: now, warning };
+    return { warning };
+  }
+}
+
+function hashOtpCode(userId: string, purpose: PaymentOtpPurpose, target: string, code: string): string {
+  return crypto
+    .createHmac('sha256', OTP_HMAC_KEY)
+    .update(`${userId}|${purpose}|${target}|${code}`)
+    .digest('hex');
+}
+
+function pruneExpiredOtpEntries(): void {
+  const now = Date.now();
+  for (const [k, rec] of pendingOtpStore.entries()) {
+    if (rec.expiresAt <= now) pendingOtpStore.delete(k);
+  }
+  for (const [k, tok] of verifiedOtpTokens.entries()) {
+    if (tok.expiresAt <= now) verifiedOtpTokens.delete(k);
+  }
+}
+
+async function verifyAndConsumePaymentOtp(
+  userId: string,
+  purpose: PaymentOtpPurpose,
+  rawToken: unknown
+): Promise<{ ok: true; skipped?: boolean } | { ok: false; error: string }> {
+  pruneExpiredOtpEntries();
+  const programsCfg = await store.getChoyProgramsConfig();
+  const otpSettings = programsCfg.otpSettings || {
+    semaphoreRequired: true,
+    allowEmailOtpFallback: true,
+    allowPinBiometricFallback: true,
+  };
+  if (otpSettings.semaphoreRequired === false) {
+    return { ok: true, skipped: true };
+  }
+  const hasDeliveryChannel =
+    isSemaphoreConfigured() || (otpSettings.allowEmailOtpFallback !== false && isEmailOtpConfigured());
+  if (!hasDeliveryChannel) {
+    return { ok: true, skipped: true };
+  }
+
+  const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!token) {
+    return {
+      ok: false,
+      error: 'Please complete OTP, Email OTP, or Wallet PIN / Biometric verification before proceeding.',
+    };
+  }
+  const rec = verifiedOtpTokens.get(token);
+  if (!rec || rec.expiresAt <= Date.now()) {
+    verifiedOtpTokens.delete(token);
+    return {
+      ok: false,
+      error: 'Your verification token expired. Please verify via SMS OTP, Email OTP, or Wallet PIN again.',
+    };
+  }
+  if (rec.userId !== userId || rec.purpose !== purpose) {
+    return {
+      ok: false,
+      error: 'Verification token does not match this transaction. Please verify again.',
+    };
+  }
+  verifiedOtpTokens.delete(token);
+  return { ok: true };
+}
+
+function extractSemaphoreErrorDetail(smsText: string, httpStatus: number): string {
+  let detail = `Semaphore SMS error (HTTP ${httpStatus}).`;
+  try {
+    const parsed = JSON.parse(smsText);
+    if (typeof parsed === 'string' && parsed.trim()) {
+      detail = parsed.trim();
+    } else if (Array.isArray(parsed)) {
+      const first = parsed[0];
+      if (typeof first === 'string' && first.trim()) detail = first.trim();
+      else if (first && typeof first === 'object') {
+        const obj = first as Record<string, unknown>;
+        if (typeof obj.error === 'string' && obj.error.trim()) detail = obj.error.trim();
+        else if (typeof obj.message === 'string' && obj.message.trim() && String(obj.status || '').toLowerCase() === 'failed') {
+          detail = obj.message.trim();
+        }
+      }
+    } else if (parsed && typeof parsed === 'object') {
+      const obj = parsed as Record<string, unknown>;
+      if (typeof obj.message === 'string' && obj.message.trim()) {
+        detail = obj.message.trim();
+      } else if (typeof obj.error === 'string' && obj.error.trim()) {
+        detail = obj.error.trim();
+      } else {
+        const parts: string[] = [];
+        for (const [k, v] of Object.entries(obj)) {
+          if (Array.isArray(v) && v.length > 0) parts.push(`${k}: ${String(v[0])}`);
+          else if (typeof v === 'string' && v.trim()) parts.push(`${k}: ${v.trim()}`);
+        }
+        if (parts.length > 0) detail = parts.join(' | ');
+      }
+    }
+  } catch {
+    if (smsText && smsText.trim().length > 0 && smsText.trim().length <= 220) {
+      detail = smsText.trim();
+    }
+  }
+  return detail;
+}
+
+async function dispatchSemaphoreSmsOtp(params: {
+  apiKey: string;
+  phone: string;
+  purposeTitle: string;
+  code: string;
+  senderName: string;
+}): Promise<{ ok: true; deliveredCode: string; endpoint: 'otp' | 'messages' } | { ok: false; error: string }> {
+  const sendRequest = async (
+    endpoint: 'otp' | 'messages',
+    includeSender: boolean
+  ): Promise<{ ok: boolean; status: number; text: string; parsed: unknown }> => {
+    const form = new URLSearchParams();
+    form.set('apikey', params.apiKey);
+    form.set('number', params.phone);
+    if (endpoint === 'otp') {
+      form.set(
+        'message',
+        `Your ${params.purposeTitle} OTP is {otp}. Valid for 5 mins. Never share this code.`
+      );
+      form.set('code', params.code);
+    } else {
+      form.set(
+        'message',
+        `Your ${params.purposeTitle} OTP is ${params.code}. Valid for 5 mins. Never share this code.`
+      );
+    }
+    if (includeSender && params.senderName) {
+      form.set('sendername', params.senderName);
+    }
+
+    const res = await fetch(`https://api.semaphore.co/api/v4/${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form.toString(),
+      signal: AbortSignal.timeout(15000),
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = null;
+    }
+    return { ok: res.ok, status: res.status, text, parsed };
+  };
+
+  const inspectResult = (
+    result: { ok: boolean; status: number; text: string; parsed: unknown },
+    endpoint: 'otp' | 'messages'
+  ): { ok: true; deliveredCode: string; endpoint: 'otp' | 'messages' } | { ok: false; error: string; isSenderErr: boolean; isOtpEndpointErr: boolean } => {
+    const detail = extractSemaphoreErrorDetail(result.text, result.status);
+    const lowerDetail = detail.toLowerCase();
+    const isSenderErr = lowerDetail.includes('sender');
+    const isOtpEndpointErr =
+      lowerDetail.includes('credit') ||
+      lowerDetail.includes('balance') ||
+      lowerDetail.includes('otp') ||
+      lowerDetail.includes('not allowed');
+
+    if (!result.ok) {
+      return { ok: false, error: detail, isSenderErr, isOtpEndpointErr };
+    }
+
+    // Semaphore returns an array of message objects on success: [{ message_id, code, status, ... }]
+    if (Array.isArray(result.parsed) && result.parsed.length > 0 && typeof result.parsed[0] === 'object' && result.parsed[0] !== null) {
+      const first = result.parsed[0] as Record<string, unknown>;
+      const statusStr = String(first.status || '').toLowerCase();
+      if (statusStr === 'failed' || statusStr === 'rejected') {
+        const failMsg = typeof first.message === 'string' ? first.message : `SMS delivery ${statusStr}`;
+        return { ok: false, error: failMsg, isSenderErr: failMsg.toLowerCase().includes('sender'), isOtpEndpointErr: false };
+      }
+      // CRITICAL: Semaphore /api/v4/otp returns the exact delivered OTP in `first.code`
+      const returnedCode =
+        first.code !== undefined && first.code !== null
+          ? String(first.code).replace(/[^0-9]/g, '').trim()
+          : '';
+      const deliveredCode = returnedCode.length >= 4 && returnedCode.length <= 8 ? returnedCode : params.code;
+      return { ok: true, deliveredCode, endpoint };
+    }
+
+    // Some Semaphore error responses arrive with HTTP 200 and an error object/string
+    if (result.parsed && typeof result.parsed === 'object' && !Array.isArray(result.parsed)) {
+      const obj = result.parsed as Record<string, unknown>;
+      if (obj.message_id) {
+        const returnedCode =
+          obj.code !== undefined && obj.code !== null
+            ? String(obj.code).replace(/[^0-9]/g, '').trim()
+            : '';
+        return {
+          ok: true,
+          deliveredCode: returnedCode.length >= 4 && returnedCode.length <= 8 ? returnedCode : params.code,
+          endpoint,
+        };
+      }
+      return { ok: false, error: detail, isSenderErr, isOtpEndpointErr };
+    }
+
+    return { ok: false, error: detail, isSenderErr, isOtpEndpointErr };
+  };
+
+  // Attempt 1: Dedicated high-priority Semaphore OTP endpoint
+  const firstRaw = await sendRequest('otp', Boolean(params.senderName));
+  const firstTry = inspectResult(firstRaw, 'otp');
+  if (firstTry.ok) return firstTry;
+
+  // Attempt 2: If custom SEMAPHORE_SENDER_NAME was set and request failed (not 401 bad key), retry with default sender
+  if (params.senderName && firstRaw.status !== 401 && (firstTry.isSenderErr || firstRaw.status === 400 || firstRaw.status === 422)) {
+    const retryDefaultRaw = await sendRequest('otp', false);
+    const retryDefaultSender = inspectResult(retryDefaultRaw, 'otp');
+    if (retryDefaultSender.ok) return retryDefaultSender;
+    if (retryDefaultSender.isOtpEndpointErr || retryDefaultRaw.status === 400 || retryDefaultRaw.status === 422) {
+      const msgFallback = inspectResult(await sendRequest('messages', false), 'messages');
+      if (msgFallback.ok) return msgFallback;
+    }
+    return { ok: false, error: retryDefaultSender.error };
+  }
+
+  // Attempt 3: If /api/v4/otp rejected due to 2-credit OTP minimum or OTP route restriction, try standard /api/v4/messages (1 credit)
+  if (firstRaw.status !== 401 && (firstTry.isOtpEndpointErr || firstRaw.status === 400 || firstRaw.status === 422)) {
+    const msgTry = inspectResult(await sendRequest('messages', Boolean(params.senderName)), 'messages');
+    if (msgTry.ok) return msgTry;
+    if (params.senderName) {
+      const msgDefault = inspectResult(await sendRequest('messages', false), 'messages');
+      if (msgDefault.ok) return msgDefault;
+    }
+  }
+
+  return { ok: false, error: firstTry.error };
+}
+
+interface SemaphoreProbeResult {
+  checkedAt: number;
+  keyValid: boolean;
+  accountStatus: string;
+  creditBalance: number | null;
+  warning: string | null;
+}
+
+let cachedSemaphoreProbe: { keyHash: string; result: SemaphoreProbeResult } | null = null;
+
+async function probeSemaphoreAccount(apiKey: string): Promise<SemaphoreProbeResult> {
+  const keyHash = crypto.createHash('sha256').update(apiKey).digest('hex').slice(0, 16);
+  const now = Date.now();
+  if (
+    cachedSemaphoreProbe &&
+    cachedSemaphoreProbe.keyHash === keyHash &&
+    now - cachedSemaphoreProbe.result.checkedAt < 30_000
+  ) {
+    return cachedSemaphoreProbe.result;
+  }
+
+  try {
+    const res = await fetch(`https://api.semaphore.co/api/v4/account?apikey=${encodeURIComponent(apiKey)}`, {
+      method: 'GET',
+      signal: AbortSignal.timeout(8000),
+    });
+    const text = await res.text();
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const raw = JSON.parse(text);
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        parsed = raw as Record<string, unknown>;
+      }
+    } catch {
+      parsed = null;
+    }
+
+    if (!res.ok || !parsed || (parsed.account_id === undefined && parsed.credit_balance === undefined)) {
+      const detail = extractSemaphoreErrorDetail(text, res.status);
+      const result: SemaphoreProbeResult = {
+        checkedAt: now,
+        keyValid: false,
+        accountStatus: 'invalid',
+        creditBalance: null,
+        warning: `Semaphore API key error: ${detail}`,
+      };
+      cachedSemaphoreProbe = { keyHash, result };
+      return result;
+    }
+
+    const creditBalance = Number.isFinite(Number(parsed.credit_balance)) ? Number(parsed.credit_balance) : null;
+    const accountStatus = String(parsed.status || 'Active');
+    let warning: string | null = null;
+    if (accountStatus.toLowerCase() !== 'active') {
+      warning = `Semaphore account status is "${accountStatus}". Please check your Semaphore dashboard.`;
+    } else if (creditBalance !== null && creditBalance < 1) {
+      warning = `Semaphore credit balance is ${creditBalance}. Top up SMS credits at semaphore.co to send OTPs.`;
+    }
+
+    const result: SemaphoreProbeResult = {
+      checkedAt: now,
+      keyValid: true,
+      accountStatus,
+      creditBalance,
+      warning,
+    };
+    cachedSemaphoreProbe = { keyHash, result };
+    return result;
+  } catch (err: unknown) {
+    return {
+      checkedAt: now,
+      keyValid: false,
+      accountStatus: 'unreachable',
+      creditBalance: null,
+      warning: `Could not reach Semaphore API: ${err instanceof Error ? err.message : 'Network error'}`,
+    };
+  }
+}
+
+app.get('/api/otp/status', async (req: Request, res: Response) => {
+  let defaultPhone = '';
+  let defaultEmail = '';
+  let hasWalletPin = false;
+  let hasWalletBiometric = false;
+  try {
+    const authHeader = req.headers.authorization || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const token = bearerToken || readSessionCookie(req);
+    if (token) {
+      const session = verifySessionToken(token);
+      if (session) {
+        const [user, dash] = await Promise.all([
+          store.getUserById(session.uid),
+          store.getUserDashboard(session.uid),
+        ]);
+        if (user?.phone) {
+          defaultPhone = normalizePhoneForSemaphore(user.phone) || '';
+          defaultEmail = normalizeEmailForOtp(user.phone) || '';
+        }
+        hasWalletPin = Boolean(dash.walletPinHash);
+        hasWalletBiometric = Boolean(
+          dash.walletBiometricEnabled && dash.walletBiometricCredentialId && dash.walletBiometricPublicKeySpki
+        );
+      }
+    }
+  } catch {
+    // non-fatal; status still reports server OTP configuration
+  }
+
+  const programsCfg = await store.getChoyProgramsConfig();
+  const otpSettings = programsCfg.otpSettings || {
+    semaphoreRequired: true,
+    allowEmailOtpFallback: true,
+    allowPinBiometricFallback: true,
+  };
+  const apiKey = getSemaphoreApiKey();
+  const emailConfigured = isEmailOtpConfigured();
+  const semaphoreRequired = otpSettings.semaphoreRequired !== false;
+  const allowEmailOtpFallback = otpSettings.allowEmailOtpFallback !== false;
+  const allowPinBiometricFallback = otpSettings.allowPinBiometricFallback !== false;
+  const hasDeliveryChannel = Boolean(apiKey) || (allowEmailOtpFallback && emailConfigured);
+  const configured = semaphoreRequired && hasDeliveryChannel;
+
+  const wantsProbe = req.query.probe === '1' || req.query.probe === 'true';
+  const [probe, emailProbe] = await Promise.all([
+    apiKey && wantsProbe ? probeSemaphoreAccount(apiKey) : Promise.resolve(null),
+    emailConfigured && wantsProbe ? probeEmailOtpConfig() : Promise.resolve(null),
+  ]);
+
+  return res.json({
+    ok: true,
+    provider: 'semaphore',
+    configured,
+    semaphoreRequired,
+    semaphoreConfigured: Boolean(apiKey),
+    emailConfigured,
+    emailProvider: getActiveEmailOtpProvider(),
+    allowEmailOtpFallback,
+    allowPinBiometricFallback,
+    hasWalletPin,
+    hasWalletBiometric,
+    senderNameConfigured: Boolean(getSemaphoreSenderName()),
+    defaultPhone,
+    defaultEmail,
+    ...(probe
+      ? {
+          keyValid: probe.keyValid,
+          accountStatus: probe.accountStatus,
+          creditBalance: probe.creditBalance,
+          warning: probe.warning,
+        }
+      : {}),
+    ...(emailProbe?.warning ? { emailWarning: emailProbe.warning } : {}),
+  });
+});
+
+const OTP_PURPOSE_TITLES: Record<PaymentOtpPurpose, string> = {
+  subscription: 'Choy Subscription',
+  dtr_subscription: 'Employee DTR Subscription',
+  payment: 'Choy Payment',
+  withdrawal: 'Choy Cash-Out Withdrawal',
+};
+
+app.post('/api/otp/send', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    pruneExpiredOtpEntries();
+    const user = req.choyUser!;
+    const apiKey = getSemaphoreApiKey();
+    if (!apiKey) {
+      return res.status(503).json({
+        error: 'SEMAPHORE_API_KEY is not configured yet on the server. Use Email OTP or Wallet PIN / Biometric instead.',
+      });
+    }
+
+    const rawPurpose = String(req.body?.purpose || '').trim() as PaymentOtpPurpose;
+    if (!ALLOWED_OTP_PURPOSES.has(rawPurpose)) {
+      return res.status(400).json({ error: 'Invalid OTP purpose.' });
+    }
+
+    const normalizedPhone = normalizePhoneForSemaphore(String(req.body?.phone || user.phone || ''));
+    if (!normalizedPhone) {
+      return res.status(400).json({
+        error: 'Enter a valid Philippine mobile number (e.g., 09171234567).',
+      });
+    }
+
+    const now = Date.now();
+    const pendingKey = `${user.id}:${rawPurpose}:sms`;
+    const existing = pendingOtpStore.get(pendingKey);
+    if (existing && now - existing.lastSentAt < OTP_COOLDOWN_MS) {
+      const retryAfterSeconds = Math.ceil((OTP_COOLDOWN_MS - (now - existing.lastSentAt)) / 1000);
+      return res.status(429).json({
+        error: `Please wait ${retryAfterSeconds}s before requesting another SMS OTP.`,
+        retryAfterSeconds,
+      });
+    }
+
+    const prevHistory = (otpSendHistoryByUser.get(user.id) || []).filter((ts) => now - ts < OTP_RATE_WINDOW_MS);
+    if (prevHistory.length >= OTP_MAX_SENDS_PER_WINDOW) {
+      return res.status(429).json({
+        error: 'Too many OTP requests in the last 15 minutes. Please wait a few minutes or use Wallet PIN / Biometric.',
+      });
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const dispatch = await dispatchSemaphoreSmsOtp({
+      apiKey,
+      phone: normalizedPhone,
+      purposeTitle: OTP_PURPOSE_TITLES[rawPurpose],
+      code,
+      senderName: getSemaphoreSenderName(),
+    });
+
+    if (!dispatch.ok) {
+      return res.status(502).json({
+        error: `Semaphore could not send OTP: ${dispatch.error}. Try Email OTP or Wallet PIN / Biometric.`,
+      });
+    }
+
+    pendingOtpStore.set(pendingKey, {
+      userId: user.id,
+      purpose: rawPurpose,
+      channel: 'sms',
+      phone: normalizedPhone,
+      codeHashHex: hashOtpCode(user.id, rawPurpose, normalizedPhone, dispatch.deliveredCode),
+      expiresAt: now + OTP_EXPIRY_MS,
+      attempts: 0,
+      lastSentAt: now,
+    });
+    otpSendHistoryByUser.set(user.id, [...prevHistory, now]);
+
+    return res.json({
+      ok: true,
+      channel: 'sms',
+      maskedPhone: maskPhoneNumber(normalizedPhone),
+      codeLength: dispatch.deliveredCode.length,
+      expiresInSeconds: Math.floor(OTP_EXPIRY_MS / 1000),
+      cooldownSeconds: Math.floor(OTP_COOLDOWN_MS / 1000),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to send Semaphore SMS OTP.',
+    });
+  }
+});
+
+app.post('/api/otp/send-email', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    pruneExpiredOtpEntries();
+    const user = req.choyUser!;
+    const programsCfg = await store.getChoyProgramsConfig();
+    if (programsCfg.otpSettings?.allowEmailOtpFallback === false) {
+      return res.status(403).json({ error: 'Email OTP backup is currently turned OFF by Admin.' });
+    }
+    if (!isEmailOtpConfigured()) {
+      return res.status(503).json({
+        error: 'Email OTP is not configured yet on the server (set RESEND_API_KEY or SMTP_USER + SMTP_PASS). Try Wallet PIN / Biometric instead.',
+      });
+    }
+
+    const rawPurpose = String(req.body?.purpose || '').trim() as PaymentOtpPurpose;
+    if (!ALLOWED_OTP_PURPOSES.has(rawPurpose)) {
+      return res.status(400).json({ error: 'Invalid OTP purpose.' });
+    }
+
+    const normalizedEmail = normalizeEmailForOtp(String(req.body?.email || user.phone || ''));
+    if (!normalizedEmail) {
+      return res.status(400).json({
+        error: 'Enter a valid email address (e.g., name@gmail.com) to receive the 6-digit OTP.',
+      });
+    }
+
+    const now = Date.now();
+    const pendingKey = `${user.id}:${rawPurpose}:email`;
+    const existing = pendingOtpStore.get(pendingKey);
+    if (existing && now - existing.lastSentAt < OTP_COOLDOWN_MS) {
+      const retryAfterSeconds = Math.ceil((OTP_COOLDOWN_MS - (now - existing.lastSentAt)) / 1000);
+      return res.status(429).json({
+        error: `Please wait ${retryAfterSeconds}s before requesting another Email OTP.`,
+        retryAfterSeconds,
+      });
+    }
+
+    const prevHistory = (otpSendHistoryByUser.get(user.id) || []).filter((ts) => now - ts < OTP_RATE_WINDOW_MS);
+    if (prevHistory.length >= OTP_MAX_SENDS_PER_WINDOW) {
+      return res.status(429).json({
+        error: 'Too many OTP requests in the last 15 minutes. Please wait a few minutes or use Wallet PIN / Biometric.',
+      });
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+    const dispatch = await dispatchEmailOtpCode({
+      toEmail: normalizedEmail,
+      purposeTitle: OTP_PURPOSE_TITLES[rawPurpose],
+      code,
+    });
+
+    if (!dispatch.ok) {
+      await store.appendErrorLog({
+        source: 'backend',
+        severity: 'error',
+        message: `Email OTP failed for ${maskEmailAddress(normalizedEmail)} (${rawPurpose}): ${dispatch.error}`,
+      });
+      return res.status(502).json({ error: dispatch.error });
+    }
+
+    pendingOtpStore.set(pendingKey, {
+      userId: user.id,
+      purpose: rawPurpose,
+      channel: 'email',
+      phone: normalizedEmail,
+      codeHashHex: hashOtpCode(user.id, rawPurpose, normalizedEmail, code),
+      expiresAt: now + OTP_EXPIRY_MS,
+      attempts: 0,
+      lastSentAt: now,
+    });
+    otpSendHistoryByUser.set(user.id, [...prevHistory, now]);
+
+    return res.json({
+      ok: true,
+      channel: 'email',
+      provider: dispatch.provider,
+      maskedTarget: maskEmailAddress(normalizedEmail),
+      codeLength: 6,
+      expiresInSeconds: Math.floor(OTP_EXPIRY_MS / 1000),
+      cooldownSeconds: Math.floor(OTP_COOLDOWN_MS / 1000),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to send Email OTP.',
+    });
+  }
+});
+
+app.post('/api/admin/otp/test-email', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    if (!isEmailOtpConfigured()) {
+      return res.status(503).json({
+        error: 'Email OTP is not configured on the server. Set BREVO_API_KEY, RESEND_API_KEY, or SMTP_USER + SMTP_PASS.',
+      });
+    }
+    const targetEmail = normalizeEmailForOtp(String(req.body?.email || ''));
+    if (!targetEmail) {
+      return res.status(400).json({ error: 'Enter a valid recipient email address (e.g., choyjiez07@gmail.com).' });
+    }
+    const testCode = String(crypto.randomInt(100000, 1000000));
+    const dispatch = await dispatchEmailOtpCode({
+      toEmail: targetEmail,
+      purposeTitle: 'Choy Chat Admin Email OTP Test',
+      code: testCode,
+    });
+    if (!dispatch.ok) {
+      await store.appendErrorLog({
+        source: 'backend',
+        severity: 'error',
+        message: `Admin Email OTP test failed for ${maskEmailAddress(targetEmail)}: ${dispatch.error}`,
+      });
+      return res.status(502).json({ error: dispatch.error });
+    }
+    return res.json({
+      ok: true,
+      provider: dispatch.provider,
+      maskedTarget: maskEmailAddress(targetEmail),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to run Email OTP test.',
+    });
+  }
+});
+
+app.post('/api/otp/verify', requireAuth, (req: AuthedRequest, res: Response) => {
+  if (!verifyCookieCsrf(req)) {
+    return res.status(403).json({ error: 'Invalid request origin.' });
+  }
+  pruneExpiredOtpEntries();
+  const user = req.choyUser!;
+  const rawPurpose = String(req.body?.purpose || '').trim() as PaymentOtpPurpose;
+  if (!ALLOWED_OTP_PURPOSES.has(rawPurpose)) {
+    return res.status(400).json({ error: 'Invalid OTP purpose.' });
+  }
+  const channel: 'sms' | 'email' = req.body?.channel === 'email' ? 'email' : 'sms';
+  const code = String(req.body?.code || '').replace(/[^0-9]/g, '').trim();
+  if (code.length < 4 || code.length > 8) {
+    return res.status(400).json({
+      error: channel === 'email' ? 'Enter the 6-digit OTP sent to your email.' : 'Enter the SMS OTP code sent to your mobile number.',
+    });
+  }
+
+  const pendingKey = `${user.id}:${rawPurpose}:${channel}`;
+  const rec = pendingOtpStore.get(pendingKey);
+  if (!rec || rec.expiresAt <= Date.now()) {
+    pendingOtpStore.delete(pendingKey);
+    return res.status(400).json({
+      error: channel === 'email'
+        ? 'Email OTP expired or not requested yet. Tap Send Email OTP again.'
+        : 'OTP expired or not requested yet. Tap Send SMS OTP again.',
+    });
+  }
+
+  const submittedTarget =
+    channel === 'email'
+      ? normalizeEmailForOtp(String(req.body?.email || rec.phone))
+      : normalizePhoneForSemaphore(String(req.body?.phone || rec.phone));
+  if (!submittedTarget || submittedTarget !== rec.phone) {
+    return res.status(400).json({
+      error: channel === 'email'
+        ? 'Email address changed. Request a new Email OTP for this address.'
+        : 'Mobile number changed. Request a new SMS OTP for this number.',
+    });
+  }
+
+  if (rec.attempts >= OTP_MAX_ATTEMPTS) {
+    pendingOtpStore.delete(pendingKey);
+    return res.status(429).json({ error: 'Too many wrong attempts. Please request a new OTP.' });
+  }
+
+  const candidateHash = Buffer.from(hashOtpCode(user.id, rawPurpose, rec.phone, code), 'hex');
+  const expectedHash = Buffer.from(rec.codeHashHex, 'hex');
+  const matched =
+    candidateHash.length === expectedHash.length && crypto.timingSafeEqual(candidateHash, expectedHash);
+
+  if (!matched) {
+    rec.attempts += 1;
+    if (rec.attempts >= OTP_MAX_ATTEMPTS) {
+      pendingOtpStore.delete(pendingKey);
+      return res.status(400).json({ error: 'Too many wrong attempts. Request a new OTP.' });
+    }
+    return res.status(400).json({
+      error: `Incorrect OTP code. ${OTP_MAX_ATTEMPTS - rec.attempts} attempt(s) remaining.`,
+    });
+  }
+
+  pendingOtpStore.delete(pendingKey);
+  const otpToken = `otp_${crypto.randomBytes(24).toString('hex')}`;
+  verifiedOtpTokens.set(otpToken, {
+    userId: user.id,
+    purpose: rawPurpose,
+    channel,
+    phone: rec.phone,
+    expiresAt: Date.now() + OTP_TOKEN_TTL_MS,
+  });
+
+  const maskedTarget = channel === 'email' ? maskEmailAddress(rec.phone) : maskPhoneNumber(rec.phone);
+  return res.json({
+    ok: true,
+    channel,
+    otpToken,
+    maskedPhone: maskedTarget,
+    maskedTarget,
+    expiresInSeconds: Math.floor(OTP_TOKEN_TTL_MS / 1000),
+  });
+});
+
+app.post('/api/otp/verify-wallet-fallback', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    pruneExpiredOtpEntries();
+    const user = req.choyUser!;
+    const programsCfg = await store.getChoyProgramsConfig();
+    if (programsCfg.otpSettings?.allowPinBiometricFallback === false) {
+      return res.status(403).json({ error: 'Wallet PIN & Biometric verification fallback is turned OFF by Admin.' });
+    }
+
+    const rawPurpose = String(req.body?.purpose || '').trim() as PaymentOtpPurpose;
+    if (!ALLOWED_OTP_PURPOSES.has(rawPurpose)) {
+      return res.status(400).json({ error: 'Invalid OTP purpose.' });
+    }
+
+    const method: 'pin' | 'biometric' = req.body?.method === 'biometric' ? 'biometric' : 'pin';
+    const lockCheck = checkWalletPinRateLimit(user.id);
+    if (!lockCheck.allowed) {
+      return res.status(429).json({
+        error: `Too many failed verification attempts. Wait ${lockCheck.retryAfterSec}s.`,
+        retryAfterSec: lockCheck.retryAfterSec,
+      });
+    }
+
+    const dash = await store.getUserDashboard(user.id);
+
+    if (method === 'pin') {
+      if (!dash.walletPinHash) {
+        return res.status(400).json({
+          error: 'No Wallet PIN is set yet. Create a 4–6 digit Wallet PIN inside your Wallet first.',
+        });
+      }
+      const candidatePin = String(req.body?.walletPin || '').trim();
+      if (!/^\d{4,6}$/.test(candidatePin) || !verifyPin(candidatePin, dash.walletPinHash)) {
+        const failState = recordWalletPinFailure(user.id);
+        return res.status(403).json({
+          error:
+            failState.retryAfterSec > 0
+              ? `Too many incorrect Wallet PIN attempts. Locked for ${failState.retryAfterSec}s.`
+              : `Incorrect Wallet PIN. ${failState.remainingAttempts} attempt${failState.remainingAttempts === 1 ? '' : 's'} remaining.`,
+          retryAfterSec: failState.retryAfterSec,
+        });
+      }
+      clearWalletPinFailures(user.id);
+      const otpToken = `otp_${crypto.randomBytes(24).toString('hex')}`;
+      verifiedOtpTokens.set(otpToken, {
+        userId: user.id,
+        purpose: rawPurpose,
+        channel: 'wallet_pin',
+        phone: 'Wallet PIN',
+        expiresAt: Date.now() + OTP_TOKEN_TTL_MS,
+      });
+      return res.json({
+        ok: true,
+        channel: 'wallet_pin',
+        otpToken,
+        maskedTarget: '4–6 Digit Wallet PIN',
+        expiresInSeconds: Math.floor(OTP_TOKEN_TTL_MS / 1000),
+      });
+    }
+
+    if (!dash.walletBiometricEnabled || !dash.walletBiometricCredentialId || !dash.walletBiometricPublicKeySpki) {
+      return res.status(400).json({
+        error: 'Biometric Unlock is not enabled on this account yet. Use Wallet PIN or enable Fingerprint/Face ID in Wallet.',
+      });
+    }
+    const challengeCheck = consumeBiometricChallenge(user.id, 'unlock');
+    if (!challengeCheck.ok) {
+      return res.status(400).json({ error: challengeCheck.error });
+    }
+    const credentialId = typeof req.body?.credentialId === 'string' ? req.body.credentialId.trim() : '';
+    const clientDataBuf = fromBase64UrlStrict(req.body?.clientDataJSON, 8192);
+    const authDataBuf = fromBase64UrlStrict(req.body?.authenticatorData, 4096);
+    const signatureBuf = fromBase64UrlStrict(req.body?.signature, 1024);
+
+    if (
+      !credentialId ||
+      !timingSafeStringEqual(credentialId, dash.walletBiometricCredentialId) ||
+      !clientDataBuf ||
+      !authDataBuf ||
+      !signatureBuf
+    ) {
+      const failState = recordWalletPinFailure(user.id);
+      return res.status(403).json({
+        error: 'Biometric verification failed. Try again or enter your Wallet PIN.',
+        retryAfterSec: failState.retryAfterSec,
+      });
+    }
+
+    let clientData: { type?: string; challenge?: string; origin?: string };
+    try {
+      clientData = JSON.parse(clientDataBuf.toString('utf8')) as {
+        type?: string;
+        challenge?: string;
+        origin?: string;
+      };
+    } catch {
+      const failState = recordWalletPinFailure(user.id);
+      return res.status(403).json({
+        error: 'Malformed biometric assertion payload.',
+        retryAfterSec: failState.retryAfterSec,
+      });
+    }
+
+    const originCheck = verifyWebAuthnOrigin(clientData.origin, req);
+    if (
+      clientData.type !== 'webauthn.get' ||
+      typeof clientData.challenge !== 'string' ||
+      !timingSafeStringEqual(clientData.challenge, challengeCheck.challenge) ||
+      !originCheck.ok ||
+      !verifyWebAuthnAuthenticatorData(authDataBuf, originCheck.hostname)
+    ) {
+      const failState = recordWalletPinFailure(user.id);
+      return res.status(403).json({
+        error: 'Biometric verification could not be confirmed on this device.',
+        retryAfterSec: failState.retryAfterSec,
+      });
+    }
+
+    let signatureValid = false;
+    try {
+      const spkiBuf = fromBase64UrlStrict(dash.walletBiometricPublicKeySpki, 2048);
+      if (spkiBuf) {
+        const publicKey = crypto.createPublicKey({ key: spkiBuf, format: 'der', type: 'spki' });
+        const clientDataHash = crypto.createHash('sha256').update(clientDataBuf).digest();
+        const signedPayload = Buffer.concat([authDataBuf, clientDataHash]);
+        signatureValid = crypto.verify('sha256', signedPayload, publicKey, signatureBuf);
+      }
+    } catch {
+      signatureValid = false;
+    }
+
+    if (!signatureValid) {
+      const failState = recordWalletPinFailure(user.id);
+      return res.status(403).json({
+        error:
+          failState.retryAfterSec > 0
+            ? `Too many failed attempts. Locked for ${failState.retryAfterSec}s.`
+            : 'Biometric signature check failed. Use your Wallet PIN instead.',
+        retryAfterSec: failState.retryAfterSec,
+      });
+    }
+
+    clearWalletPinFailures(user.id);
+    const otpToken = `otp_${crypto.randomBytes(24).toString('hex')}`;
+    verifiedOtpTokens.set(otpToken, {
+      userId: user.id,
+      purpose: rawPurpose,
+      channel: 'biometric',
+      phone: dash.walletBiometricDeviceLabel || 'Device Biometrics',
+      expiresAt: Date.now() + OTP_TOKEN_TTL_MS,
+    });
+    return res.json({
+      ok: true,
+      channel: 'biometric',
+      otpToken,
+      maskedTarget: dash.walletBiometricDeviceLabel || 'Fingerprint / Face ID',
+      expiresInSeconds: Math.floor(OTP_TOKEN_TTL_MS / 1000),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({
+      error: err instanceof Error ? err.message : 'Wallet PIN / Biometric verification failed.',
+    });
+  }
+});
+
+// ============================================================================
+// ADMIN CSV EXPORT DIARY & SYNC FILE
+// ============================================================================
+app.get('/api/admin/csv-diary', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const state = await store.getAdminCsvDiaryState();
+    return res.json({
+      ok: true,
+      diary: state,
+      r2Configured: isR2DiaryConfigured(),
+      r2Bucket: getR2DiaryBucket(),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Admin CSV Diary.' });
+  }
+});
+
+app.post('/api/admin/csv-diary', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const admin = req.choyUser!;
+    const title = typeof req.body?.title === 'string' && req.body.title.trim() ? req.body.title.trim().slice(0, 140) : 'CSV Export';
+    const rawFileName =
+      typeof req.body?.fileName === 'string' && req.body.fileName.trim()
+        ? req.body.fileName.trim().replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 140)
+        : `export_${new Date().toISOString().slice(0, 10)}.csv`;
+    const fileName = rawFileName.toLowerCase().endsWith('.csv') ? rawFileName : `${rawFileName}.csv`;
+    const source = typeof req.body?.source === 'string' && req.body.source.trim() ? req.body.source.trim().slice(0, 80) : 'App Export';
+    const csvContent = typeof req.body?.csvContent === 'string' ? req.body.csvContent.slice(0, 250000) : '';
+    if (!csvContent.trim()) {
+      return res.status(400).json({ error: 'CSV content is required.' });
+    }
+    const computedRows = Math.max(0, csvContent.split(/\r?\n/).filter((l: string) => l.trim().length > 0).length - 1);
+    const rowCount = Number.isFinite(Number(req.body?.rowCount)) ? Math.max(0, Math.round(Number(req.body.rowCount))) : computedRows;
+    const now = new Date().toISOString();
+
+    const state = await store.getAdminCsvDiaryState();
+    const entry: StoredAdminCsvDiaryEntry = {
+      id: `csv_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      title,
+      fileName,
+      source,
+      csvContent,
+      rowCount,
+      sizeBytes: Buffer.byteLength(csvContent, 'utf8'),
+      exportedBy: admin.name,
+      createdAt: now,
+      syncStatus: 'pending',
+    };
+    state.entries = [entry, ...state.entries].slice(0, 120);
+    const saved = await store.saveAdminCsvDiaryState(state);
+    broadcastSync('admin_csv_diary');
+    return res.status(201).json({ ok: true, entry, diary: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to record CSV export.' });
+  }
+});
+
+app.delete('/api/admin/csv-diary/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const state = await store.getAdminCsvDiaryState();
+    state.entries = state.entries.filter((e) => e.id !== id);
+    const saved = await store.saveAdminCsvDiaryState(state);
+    broadcastSync('admin_csv_diary');
+    return res.json({ ok: true, diary: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete CSV diary entry.' });
+  }
+});
+
+app.post('/api/admin/csv-diary/sync', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const admin = req.choyUser!;
+    const state = await store.getAdminCsvDiaryState();
+    const now = new Date().toISOString();
+    const stamp = now.replace(/[:.]/g, '-').slice(0, 19);
+    const syncFileName = `choychat-admin-csv-diary-sync-${stamp}.csv`;
+
+    // Build consolidated sync CSV bundle containing index + contents metadata
+    const escapeSyncCell = (v: unknown) => {
+      const s = String(v ?? '');
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const syncRows: string[] = [
+      ['ID', 'Title', 'FileName', 'Source', 'Rows', 'Bytes', 'ExportedBy', 'CreatedAt', 'CSVContent'].join(','),
+      ...state.entries.map((e) =>
+        [
+          escapeSyncCell(e.id),
+          escapeSyncCell(e.title),
+          escapeSyncCell(e.fileName),
+          escapeSyncCell(e.source),
+          escapeSyncCell(e.rowCount),
+          escapeSyncCell(e.sizeBytes),
+          escapeSyncCell(e.exportedBy),
+          escapeSyncCell(e.createdAt),
+          escapeSyncCell(e.csvContent),
+        ].join(',')
+      ),
+    ];
+    const syncFileContent = syncRows.join('\n');
+    const syncBuffer = Buffer.from(syncFileContent, 'utf8');
+
+    let provider: 'r2' | 'database' | 'local' = store.storageStatus === 'postgres_connected' ? 'database' : 'local';
+    let r2Key: string | undefined;
+
+    if (isR2DiaryConfigured()) {
+      try {
+        const uploaded = await uploadDiaryFileToR2(admin.id, syncBuffer, 'text/csv', syncFileName);
+        provider = 'r2';
+        r2Key = uploaded.objectKey;
+      } catch (r2Err) {
+        console.warn('[Admin CSV Diary Sync] R2 upload skipped/fallback:', r2Err instanceof Error ? r2Err.message : r2Err);
+      }
+    }
+
+    state.entries = state.entries.map((e) => ({
+      ...e,
+      syncedAt: now,
+      syncStatus: 'synced' as const,
+      r2Key: r2Key || e.r2Key,
+    }));
+    state.lastSyncedAt = now;
+    state.lastSyncProvider = provider;
+    state.lastSyncFileKey = r2Key;
+    state.lastSyncFileName = syncFileName;
+
+    const saved = await store.saveAdminCsvDiaryState(state);
+    broadcastSync('admin_csv_diary');
+    return res.json({
+      ok: true,
+      diary: saved,
+      syncFileName,
+      syncFileContent,
+      provider,
+      r2Key: r2Key || null,
+      syncedAt: now,
+      syncedCount: saved.entries.length,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to sync Admin CSV Diary.' });
+  }
+});
+
+// ============================================================================
+// ADMIN AGENT SETUP, AGENT DUTY DESK, CHOY STORE ON-DUTY & 25% CI COMMISSION
+// ============================================================================
+function buildAdminOnlyReceivingAccounts(cfg: ReturnType<typeof sanitizePaymentTerminalConfig>) {
+  return {
+    merchantName: cfg.merchantName,
+    terminalId: cfg.terminalId,
+    gcashEnabled: cfg.gcashEnabled,
+    gcashName: cfg.gcashName,
+    gcashNumber: cfg.gcashNumber,
+    gcashQrUrl: cfg.gcashQrUrl,
+    mayaEnabled: cfg.mayaEnabled,
+    mayaName: cfg.mayaName,
+    mayaNumber: cfg.mayaNumber,
+    mayaQrUrl: cfg.mayaQrUrl,
+    qrphEnabled: cfg.qrphEnabled,
+    qrphLabel: cfg.qrphLabel,
+    qrphQrUrl: cfg.qrphQrUrl,
+    bankEnabled: cfg.bankEnabled,
+    bankName: cfg.bankName,
+    bankAccountName: cfg.bankAccountName,
+    bankAccountNumber: cfg.bankAccountNumber,
+    instructions: cfg.instructions,
+    adminOnlyPolicy:
+      'All user Cash-In payments go strictly to Admin official receiving accounts only. No personal agent receiving accounts are permitted.',
+  };
+}
+
+function getActiveAgentForUserFromState(
+  agents: StoredAgentProfile[],
+  userId: string
+): StoredAgentProfile | null {
+  return agents.find((a) => a.userId === userId && a.active) || null;
+}
+
+app.get('/api/choy/agents/duty-status', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const [agentState, terminalCfg] = await Promise.all([
+      store.getAgentSystemState(),
+      store.getPaymentTerminalConfig(),
+    ]);
+    const activeAgents = agentState.agents.filter((a) => a.active);
+    const onDutyAgents = activeAgents
+      .filter((a) => a.onDuty)
+      .map((a) => ({
+        id: a.id,
+        userId: a.userId,
+        userName: a.userName,
+        onDuty: a.onDuty,
+        dutyStartTime: a.dutyStartTime,
+        dutyEndTime: a.dutyEndTime,
+        dutyDays: a.dutyDays,
+        dutyHoursNote: a.dutyHoursNote,
+        permissions: a.permissions,
+      }));
+    const myAgentProfile = getActiveAgentForUserFromState(agentState.agents, user.id);
+    return res.json({
+      ok: true,
+      onDutyAgents,
+      totalActiveAgents: activeAgents.length,
+      myAgentProfile,
+      isAgent: Boolean(myAgentProfile),
+      adminReceivingAccounts: buildAdminOnlyReceivingAccounts(terminalCfg),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Agent duty status.' });
+  }
+});
+
+app.get('/api/choy/admin/agents', requireAuth, requireAdmin, async (_req: AuthedRequest, res: Response) => {
+  try {
+    const [agentState, users, terminalCfg] = await Promise.all([
+      store.getAgentSystemState(),
+      store.listUsers(true),
+      store.getPaymentTerminalConfig(),
+    ]);
+    const selectableUsers = users
+      .filter((u) => u.role !== 'admin')
+      .map((u) => ({
+        id: u.id,
+        name: u.name,
+        phone: u.phone,
+        status: u.status,
+      }));
+    return res.json({
+      ok: true,
+      agents: agentState.agents,
+      commissions: agentState.commissions,
+      cashOutAlerts: agentState.cashOutAlerts,
+      selectableUsers,
+      adminReceivingAccounts: buildAdminOnlyReceivingAccounts(terminalCfg),
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Admin Agent Setup.' });
+  }
+});
+
+app.post('/api/choy/admin/agents', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const admin = req.choyUser!;
+    const mode: 'existing' | 'new' = req.body?.mode === 'new' ? 'new' : 'existing';
+    let targetUser: StoredUser | null = null;
+
+    if (mode === 'new') {
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
+      const rawPhone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+      const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+      const phone = normalizePhone(rawPhone);
+      if (name.length < 2) {
+        return res.status(400).json({ error: 'Enter an Agent full name (at least 2 characters).' });
+      }
+      if (!/^09\d{9}$/.test(phone) && !/^\+?\d{10,15}$/.test(phone)) {
+        return res.status(400).json({ error: 'Enter a valid mobile number for the new Agent.' });
+      }
+      if (!/^\d{4,6}$/.test(pin)) {
+        return res.status(400).json({ error: 'Agent login PIN must be 4 to 6 digits.' });
+      }
+      const existingByPhone = await store.getUserByPhone(phone);
+      if (existingByPhone) {
+        return res.status(409).json({ error: 'That mobile number is already registered. Select it under Existing User instead.' });
+      }
+      targetUser = await store.createUser({
+        name,
+        phone,
+        pin,
+        role: 'member',
+        status: 'approved',
+      });
+    } else {
+      const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+      if (!userId) {
+        return res.status(400).json({ error: 'Select a user account to assign Agent access.' });
+      }
+      targetUser = await store.getUserById(userId);
+      if (!targetUser) {
+        return res.status(404).json({ error: 'Selected user account not found.' });
+      }
+      if (targetUser.status !== 'approved') {
+        await store.updateUserStatus(targetUser.id, 'approved');
+      }
+    }
+
+    const state = await store.getAgentSystemState();
+    const existingAgent = state.agents.find((a) => a.userId === targetUser!.id);
+    if (existingAgent) {
+      return res.status(409).json({ error: `${targetUser.name} is already registered as an Agent.` });
+    }
+
+    const dutyStartTime =
+      typeof req.body?.dutyStartTime === 'string' && /^\d{2}:\d{2}$/.test(req.body.dutyStartTime.trim())
+        ? req.body.dutyStartTime.trim()
+        : '08:00';
+    const dutyEndTime =
+      typeof req.body?.dutyEndTime === 'string' && /^\d{2}:\d{2}$/.test(req.body.dutyEndTime.trim())
+        ? req.body.dutyEndTime.trim()
+        : '17:00';
+    const dutyDays =
+      typeof req.body?.dutyDays === 'string' && req.body.dutyDays.trim()
+        ? req.body.dutyDays.trim().slice(0, 60)
+        : 'Mon–Sun';
+    const dutyHoursNote =
+      typeof req.body?.dutyHoursNote === 'string' ? req.body.dutyHoursNote.trim().slice(0, 160) : '';
+    const onDuty = req.body?.onDuty !== false;
+    const perms = req.body?.permissions && typeof req.body.permissions === 'object' ? req.body.permissions : {};
+
+    const now = new Date().toISOString();
+    const newAgent: StoredAgentProfile = {
+      id: `agt_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: targetUser.id,
+      userName: targetUser.name,
+      userPhone: targetUser.phone,
+      active: true,
+      onDuty,
+      dutyStartTime,
+      dutyEndTime,
+      dutyDays,
+      dutyHoursNote,
+      commissionRatePercent: 25,
+      permissions: {
+        canAcceptProfileKyc: perms.canAcceptProfileKyc !== false,
+        canAcceptCashIn: perms.canAcceptCashIn !== false,
+        canAcceptCashOut: perms.canAcceptCashOut !== false,
+        canEditTransactions: Boolean(perms.canEditTransactions),
+      },
+      totalAcceptedCashInPhp: 0,
+      totalCommissionPhp: 0,
+      acceptedCashInCount: 0,
+      acceptedCashOutCount: 0,
+      acceptedKycCount: 0,
+      createdBy: admin.name,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    state.agents = [newAgent, ...state.agents];
+    const saved = await store.saveAgentSystemState(state);
+    broadcastSync('agents');
+    broadcastSync('users');
+    return res.status(201).json({ ok: true, agent: newAgent, agents: saved.agents });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create Agent.' });
+  }
+});
+
+app.put('/api/choy/admin/agents/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const state = await store.getAgentSystemState();
+    const idx = state.agents.findIndex((a) => a.id === id);
+    if (idx < 0) {
+      return res.status(404).json({ error: 'Agent profile not found.' });
+    }
+    const current = state.agents[idx];
+    const perms = req.body?.permissions && typeof req.body.permissions === 'object' ? req.body.permissions : null;
+
+    const updated: StoredAgentProfile = {
+      ...current,
+      active: typeof req.body?.active === 'boolean' ? req.body.active : current.active,
+      onDuty: typeof req.body?.onDuty === 'boolean' ? req.body.onDuty : current.onDuty,
+      dutyStartTime:
+        typeof req.body?.dutyStartTime === 'string' && /^\d{2}:\d{2}$/.test(req.body.dutyStartTime.trim())
+          ? req.body.dutyStartTime.trim()
+          : current.dutyStartTime,
+      dutyEndTime:
+        typeof req.body?.dutyEndTime === 'string' && /^\d{2}:\d{2}$/.test(req.body.dutyEndTime.trim())
+          ? req.body.dutyEndTime.trim()
+          : current.dutyEndTime,
+      dutyDays:
+        typeof req.body?.dutyDays === 'string' && req.body.dutyDays.trim()
+          ? req.body.dutyDays.trim().slice(0, 60)
+          : current.dutyDays,
+      dutyHoursNote:
+        typeof req.body?.dutyHoursNote === 'string' ? req.body.dutyHoursNote.trim().slice(0, 160) : current.dutyHoursNote,
+      commissionRatePercent: 25,
+      permissions: perms
+        ? {
+            canAcceptProfileKyc: Boolean(perms.canAcceptProfileKyc),
+            canAcceptCashIn: Boolean(perms.canAcceptCashIn),
+            canAcceptCashOut: Boolean(perms.canAcceptCashOut),
+            canEditTransactions: Boolean(perms.canEditTransactions),
+          }
+        : current.permissions,
+      updatedAt: new Date().toISOString(),
+    };
+    state.agents[idx] = updated;
+    const saved = await store.saveAgentSystemState(state);
+    broadcastSync('agents');
+    return res.json({ ok: true, agent: updated, agents: saved.agents });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update Agent.' });
+  }
+});
+
+app.delete('/api/choy/admin/agents/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const id = String(req.params.id || '').trim();
+    const state = await store.getAgentSystemState();
+    state.agents = state.agents.filter((a) => a.id !== id);
+    const saved = await store.saveAgentSystemState(state);
+    broadcastSync('agents');
+    return res.json({ ok: true, agents: saved.agents });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to remove Agent.' });
+  }
+});
+
+app.post(
+  '/api/choy/admin/agents/commissions/:id/mark-paid',
+  requireAuth,
+  requireAdmin,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!verifyCookieCsrf(req)) {
+        return res.status(403).json({ error: 'Invalid request origin.' });
+      }
+      const admin = req.choyUser!;
+      const id = String(req.params.id || '').trim();
+      const state = await store.getAgentSystemState();
+      const rec = state.commissions.find((c) => c.id === id);
+      if (!rec) {
+        return res.status(404).json({ error: 'Commission record not found.' });
+      }
+      rec.status = 'paid';
+      rec.paidAt = new Date().toISOString();
+      rec.paidBy = admin.name;
+      const saved = await store.saveAgentSystemState(state);
+      broadcastSync('agents');
+      return res.json({ ok: true, commission: rec, commissions: saved.commissions });
+    } catch (err: unknown) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to mark commission paid.' });
+    }
+  }
+);
+
+app.post(
+  '/api/choy/admin/agents/cashout-alerts/:id/ack',
+  requireAuth,
+  requireAdmin,
+  async (req: AuthedRequest, res: Response) => {
+    try {
+      if (!verifyCookieCsrf(req)) {
+        return res.status(403).json({ error: 'Invalid request origin.' });
+      }
+      const admin = req.choyUser!;
+      const id = String(req.params.id || '').trim();
+      const state = await store.getAgentSystemState();
+      const alert = state.cashOutAlerts.find((a) => a.id === id);
+      if (!alert) {
+        return res.status(404).json({ error: 'Cash-Out alert not found.' });
+      }
+      alert.status = 'acknowledged';
+      alert.acknowledgedBy = admin.name;
+      alert.acknowledgedAt = new Date().toISOString();
+      const saved = await store.saveAgentSystemState(state);
+      broadcastSync('agents');
+      return res.json({ ok: true, alert, cashOutAlerts: saved.cashOutAlerts });
+    } catch (err: unknown) {
+      return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to acknowledge alert.' });
+    }
+  }
+);
+
+app.get('/api/choy/agent/workspace', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const isAdmin = user.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, user.id);
+
+    if (!isAdmin && !myAgent) {
+      return res.status(403).json({ error: 'Active Agent access is required.' });
+    }
+
+    const canKyc = isAdmin || Boolean(myAgent?.permissions.canAcceptProfileKyc);
+    const canCi = isAdmin || Boolean(myAgent?.permissions.canAcceptCashIn);
+    const canCo = isAdmin || Boolean(myAgent?.permissions.canAcceptCashOut);
+    const canEdit = isAdmin || Boolean(myAgent?.permissions.canEditTransactions);
+
+    const [allUsers, allDashboards, terminalTxs, terminalCfg] = await Promise.all([
+      store.listUsers(true),
+      store.listAllUserDashboards(),
+      canCi ? store.listPaymentTerminalTransactions() : Promise.resolve([]),
+      store.getPaymentTerminalConfig(),
+    ]);
+    const userById = new Map(allUsers.map((u) => [u.id, u]));
+
+    const kycQueue = canKyc
+      ? allDashboards
+          .filter((d) => d.kycStatus === 'pending' || d.kycStatus === 'approved' || d.kycStatus === 'rejected')
+          .map((d) => {
+            const u = userById.get(d.userId);
+            return {
+              userId: d.userId,
+              userName: u?.name || d.kycCompleteName || 'Member',
+              userPhone: u?.phone || '',
+              kycCompleteName: d.kycCompleteName || u?.name || 'Member',
+              kycAddress: d.kycAddress || '',
+              kycAge: d.kycAge ?? null,
+              kycSex: d.kycSex || '',
+              kycValidIdType: d.kycValidIdType || '',
+              kycValidIdName: d.kycValidIdName || '',
+              kycValidIdImageUrl: d.kycValidIdImageUrl || '',
+              kycStatus: d.kycStatus || 'unverified',
+              kycSubmittedAt: d.kycSubmittedAt || d.updatedAt,
+              kycReviewedBy: d.kycReviewedBy || null,
+              kycReviewedAt: d.kycReviewedAt || null,
+              kycRejectionReason: d.kycRejectionReason || null,
+            };
+          })
+          .sort((a, b) => {
+            if (a.kycStatus !== b.kycStatus) return a.kycStatus === 'pending' ? -1 : 1;
+            return String(b.kycSubmittedAt || '').localeCompare(String(a.kycSubmittedAt || ''));
+          })
+          .slice(0, 100)
+      : [];
+
+    const cashOutQueue: Array<{
+      withdrawalId: string;
+      userId: string;
+      userName: string;
+      userPhone: string;
+      receiverName: string;
+      walletType: string;
+      accountNumber: string;
+      amount: number;
+      status: 'pending' | 'completed' | 'rejected';
+      note?: string;
+      reviewedBy?: string;
+      reviewedAt?: string;
+      editedBy?: string;
+      editedAt?: string;
+      adminContactedAt?: string;
+      adminContactedBy?: string;
+      createdAt: string;
+    }> = [];
+
+    if (canCo) {
+      for (const d of allDashboards) {
+        const u = userById.get(d.userId);
+        for (const w of d.withdrawalRequests || []) {
+          cashOutQueue.push({
+            withdrawalId: w.id,
+            userId: d.userId,
+            userName: u?.name || w.receiverName || 'Member',
+            userPhone: u?.phone || '',
+            receiverName: w.receiverName,
+            walletType: w.walletType,
+            accountNumber: w.accountNumber,
+            amount: w.amount,
+            status: w.status,
+            note: w.note,
+            reviewedBy: w.reviewedBy,
+            reviewedAt: w.reviewedAt,
+            editedBy: w.editedBy,
+            editedAt: w.editedAt,
+            adminContactedAt: w.adminContactedAt,
+            adminContactedBy: w.adminContactedBy,
+            createdAt: w.createdAt,
+          });
+        }
+      }
+      cashOutQueue.sort((a, b) => {
+        if (a.status !== b.status) return a.status === 'pending' ? -1 : 1;
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      });
+    }
+
+    const myCommissions = isAdmin
+      ? agentState.commissions.slice(0, 120)
+      : agentState.commissions.filter((c) => c.agentUserId === user.id).slice(0, 120);
+
+    const myCashOutAlerts = isAdmin
+      ? agentState.cashOutAlerts.slice(0, 80)
+      : agentState.cashOutAlerts.filter((a) => a.agentUserId === user.id).slice(0, 80);
+
+    return res.json({
+      ok: true,
+      isAdmin,
+      agentProfile: myAgent,
+      permissions: {
+        canAcceptProfileKyc: canKyc,
+        canAcceptCashIn: canCi,
+        canAcceptCashOut: canCo,
+        canEditTransactions: canEdit,
+      },
+      adminReceivingAccounts: buildAdminOnlyReceivingAccounts(terminalCfg),
+      kycQueue,
+      cashInQueue: canCi ? terminalTxs.slice(0, 120) : [],
+      cashOutQueue: cashOutQueue.slice(0, 120),
+      commissions: myCommissions,
+      cashOutAlerts: myCashOutAlerts,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to load Agent Workspace.' });
+  }
+});
+
+app.post('/api/choy/agent/kyc/:userId/status', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const actor = req.choyUser!;
+    const isAdmin = actor.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, actor.id);
+
+    if (!isAdmin && (!myAgent || !myAgent.permissions.canAcceptProfileKyc)) {
+      return res.status(403).json({ error: 'You do not have Agent permission to approve/reject User Profile KYC.' });
+    }
+
+    const targetUserId = String(req.params.userId || '').trim();
+    const nextStatus = req.body?.status === 'approved' ? 'approved' : req.body?.status === 'rejected' ? 'rejected' : null;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 260) : '';
+    if (!targetUserId || !nextStatus) {
+      return res.status(400).json({ error: 'Valid userId and status (approved or rejected) are required.' });
+    }
+
+    const targetUser = await store.getUserById(targetUserId);
+    if (!targetUser) {
+      return res.status(404).json({ error: 'User account not found.' });
+    }
+    const dash = await store.getUserDashboard(targetUserId);
+    const now = new Date().toISOString();
+    dash.kycStatus = nextStatus;
+    dash.kycReviewedBy = isAdmin ? actor.name : `Agent ${actor.name}`;
+    dash.kycReviewedAt = now;
+    dash.kycRejectionReason = nextStatus === 'rejected' ? reason || 'Please re-check your details and Valid ID.' : undefined;
+    const savedDash = await store.saveUserDashboard(dash);
+    if (nextStatus === 'approved') {
+      await store.updateUserStatus(targetUserId, 'approved');
+    }
+
+    if (myAgent && nextStatus === 'approved') {
+      myAgent.acceptedKycCount = (myAgent.acceptedKycCount || 0) + 1;
+      myAgent.updatedAt = now;
+      await store.saveAgentSystemState(agentState);
+      broadcastSync('agents');
+    }
+    broadcastSync('users');
+    return res.json({ ok: true, userDashboard: sanitizeUserDashboardForClient(savedDash) });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to update KYC status.' });
+  }
+});
+
+app.post('/api/choy/agent/cash-in/:txId/accept', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const actor = req.choyUser!;
+    const isAdmin = actor.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, actor.id);
+
+    if (!isAdmin && (!myAgent || !myAgent.permissions.canAcceptCashIn)) {
+      return res.status(403).json({ error: 'You do not have Agent permission to accept Cash-In transactions.' });
+    }
+    if (!isAdmin && myAgent && !myAgent.onDuty) {
+      return res.status(403).json({ error: 'Your Agent shift is currently OFF DUTY. Ask Admin to set you On Duty first.' });
+    }
+
+    const txId = String(req.params.txId || '').trim();
+    const nextStatus = req.body?.status === 'approved' ? 'approved' : req.body?.status === 'rejected' ? 'rejected' : '';
+    const rejectionReason = typeof req.body?.rejectionReason === 'string' ? req.body.rejectionReason.trim().slice(0, 200) : '';
+    if (!txId || !nextStatus) {
+      return res.status(400).json({ error: 'Transaction ID and status (approved or rejected) are required.' });
+    }
+
+    const reviewerLabel = isAdmin ? actor.name : `Agent ${actor.name}`;
+    const result = await finalizePaymentTerminalTransaction(txId, nextStatus, reviewerLabel, rejectionReason, actor.id);
+    if (!result.ok) {
+      return res.status(result.statusCode).json({ error: result.error });
+    }
+
+    let commissionRecord: StoredAgentCommissionRecord | null = null;
+    if (myAgent && nextStatus === 'approved') {
+      const tx = result.transaction;
+      const amountPhp = Math.round(Number(tx.amountPhp || 0) * 100) / 100;
+      const commissionPhp = Math.round(amountPhp * 0.25 * 100) / 100;
+      const now = new Date().toISOString();
+      const alreadyRecorded = agentState.commissions.some(
+        (c) => c.txType === 'cash_in' && c.txId === tx.id && c.agentId === myAgent.id
+      );
+      if (!alreadyRecorded && amountPhp > 0) {
+        commissionRecord = {
+          id: `agtc_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+          agentId: myAgent.id,
+          agentUserId: myAgent.userId,
+          agentName: myAgent.userName,
+          txType: 'cash_in',
+          txId: tx.id,
+          memberUserId: tx.userId,
+          memberName: tx.userName,
+          amountPhp,
+          commissionRatePercent: 25,
+          commissionPhp,
+          status: 'recorded',
+          dutyWindow: `${myAgent.dutyStartTime}–${myAgent.dutyEndTime} (${myAgent.dutyDays})`,
+          note: `25% Duty Commission on accepted Cash-In ${tx.referenceCode} (${tx.channel.toUpperCase()})`,
+          createdAt: now,
+        };
+        agentState.commissions = [commissionRecord, ...agentState.commissions].slice(0, 500);
+        myAgent.totalAcceptedCashInPhp = Math.round((myAgent.totalAcceptedCashInPhp + amountPhp) * 100) / 100;
+        myAgent.totalCommissionPhp = Math.round((myAgent.totalCommissionPhp + commissionPhp) * 100) / 100;
+        myAgent.acceptedCashInCount = (myAgent.acceptedCashInCount || 0) + 1;
+        myAgent.updatedAt = now;
+        await store.saveAgentSystemState(agentState);
+        broadcastSync('agents');
+      }
+    }
+
+    return res.json({
+      ok: true,
+      transaction: result.transaction,
+      commissionRecord,
+    });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to process Cash-In transaction.' });
+  }
+});
+
+app.patch('/api/choy/agent/transactions/:kind/:txId', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const actor = req.choyUser!;
+    const isAdmin = actor.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, actor.id);
+
+    // STRICT RULE: Agent can edit CI/CO transaction ONLY if Admin authorized canEditTransactions
+    if (!isAdmin && (!myAgent || !myAgent.permissions.canEditTransactions)) {
+      return res.status(403).json({
+        error: 'Editing blocked: Admin authorization is required before an Agent can edit Cash-In or Cash-Out transactions.',
+      });
+    }
+
+    const kind = req.params.kind === 'cash_out' ? 'cash_out' : req.params.kind === 'cash_in' ? 'cash_in' : '';
+    const txId = String(req.params.txId || '').trim();
+    if (!kind || !txId) {
+      return res.status(400).json({ error: 'Valid transaction kind (cash_in or cash_out) and txId are required.' });
+    }
+
+    const now = new Date().toISOString();
+    const editorLabel = isAdmin ? `Admin ${actor.name}` : `Agent ${actor.name}`;
+
+    if (kind === 'cash_in') {
+      const existing = await store.getPaymentTerminalTransactionById(txId);
+      if (!existing) {
+        return res.status(404).json({ error: 'Cash-In transaction not found.' });
+      }
+      if (existing.status !== 'pending') {
+        return res.status(409).json({ error: 'Only pending Cash-In transactions can be edited.' });
+      }
+      const nextAmount =
+        req.body?.amountPhp !== undefined ? Math.round(Number(req.body.amountPhp) * 100) / 100 : existing.amountPhp;
+      if (!Number.isFinite(nextAmount) || nextAmount <= 0 || nextAmount > 500000) {
+        return res.status(400).json({ error: 'Enter a valid Cash-In PHP amount.' });
+      }
+      const nextPayerRef =
+        typeof req.body?.payerReference === 'string' && req.body.payerReference.trim()
+          ? req.body.payerReference.trim().slice(0, 80)
+          : existing.payerReference;
+      const nextNote =
+        typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 220) : existing.note;
+
+      const programsCfg = await store.getChoyProgramsConfig();
+      const conversionRate = Math.max(0.01, Number(programsCfg.choyWallet?.conversionRate || 10));
+      const updatedTx: StoredPaymentTerminalTx = {
+        ...existing,
+        amountPhp: nextAmount,
+        totalPhp: Math.round((nextAmount + Number(existing.feePhp || 0)) * 100) / 100,
+        choyCoinsPreview:
+          existing.purpose === 'choy_coins'
+            ? Math.round(nextAmount * conversionRate * 100) / 100
+            : existing.choyCoinsPreview,
+        payerReference: nextPayerRef,
+        note: `${nextNote}${nextNote ? ' · ' : ''}[Edited by ${editorLabel}]`.slice(0, 240),
+      };
+      const saved = await store.savePaymentTerminalTransaction(updatedTx);
+      broadcastSync('payment_terminal');
+      return res.json({ ok: true, transaction: saved });
+    }
+
+    // cash_out edit
+    const memberUserId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+    if (!memberUserId) {
+      return res.status(400).json({ error: 'userId is required to edit a Cash-Out request.' });
+    }
+    const dash = await store.getUserDashboard(memberUserId);
+    const list = Array.isArray(dash.withdrawalRequests) ? [...dash.withdrawalRequests] : [];
+    const wIdx = list.findIndex((w) => w.id === txId);
+    if (wIdx < 0) {
+      return res.status(404).json({ error: 'Cash-Out request not found.' });
+    }
+    const current = list[wIdx];
+    if (current.status !== 'pending') {
+      return res.status(409).json({ error: 'Only pending Cash-Out requests can be edited.' });
+    }
+    const nextAmount =
+      req.body?.amount !== undefined ? Math.round(Number(req.body.amount) * 100) / 100 : current.amount;
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0 || nextAmount > 500000) {
+      return res.status(400).json({ error: 'Enter a valid Cash-Out PHP amount.' });
+    }
+    const delta = Math.round((nextAmount - current.amount) * 100) / 100;
+    if (delta > 0 && dash.walletBalance < delta) {
+      return res.status(400).json({ error: 'Member wallet balance is insufficient for the increased Cash-Out amount.' });
+    }
+    if (delta !== 0) {
+      dash.walletBalance = Math.round((dash.walletBalance - delta) * 100) / 100;
+    }
+    const updatedW = {
+      ...current,
+      amount: nextAmount,
+      receiverName:
+        typeof req.body?.receiverName === 'string' && req.body.receiverName.trim()
+          ? req.body.receiverName.trim().slice(0, 100)
+          : current.receiverName,
+      walletType:
+        typeof req.body?.walletType === 'string' && req.body.walletType.trim()
+          ? req.body.walletType.trim().slice(0, 50)
+          : current.walletType,
+      accountNumber:
+        typeof req.body?.accountNumber === 'string' && req.body.accountNumber.trim()
+          ? req.body.accountNumber.trim().slice(0, 60)
+          : current.accountNumber,
+      note:
+        typeof req.body?.note === 'string' && req.body.note.trim()
+          ? req.body.note.trim().slice(0, 200)
+          : current.note,
+      editedBy: editorLabel,
+      editedAt: now,
+    };
+    list[wIdx] = updatedW;
+    dash.withdrawalRequests = list;
+    await store.saveUserDashboard(dash);
+    broadcastSync('users');
+    broadcastSync('agents');
+    return res.json({ ok: true, withdrawal: updatedW });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to edit transaction.' });
+  }
+});
+
+app.post('/api/choy/agent/cash-out/:userId/:withdrawalId/action', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    if (!verifyCookieCsrf(req)) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+    const actor = req.choyUser!;
+    const isAdmin = actor.role === 'admin';
+    const agentState = await store.getAgentSystemState();
+    const myAgent = getActiveAgentForUserFromState(agentState.agents, actor.id);
+
+    if (!isAdmin && (!myAgent || !myAgent.permissions.canAcceptCashOut)) {
+      return res.status(403).json({ error: 'You do not have Agent permission to handle Cash-Out requests.' });
+    }
+
+    const memberUserId = String(req.params.userId || '').trim();
+    const withdrawalId = String(req.params.withdrawalId || '').trim();
+    const action = String(req.body?.action || '').trim();
+    if (!memberUserId || !withdrawalId || !['contact_admin', 'complete', 'reject'].includes(action)) {
+      return res.status(400).json({ error: 'Invalid Cash-Out action.' });
+    }
+
+    const [memberUser, dash] = await Promise.all([
+      store.getUserById(memberUserId),
+      store.getUserDashboard(memberUserId),
+    ]);
+    if (!memberUser) {
+      return res.status(404).json({ error: 'Member account not found.' });
+    }
+    const list = Array.isArray(dash.withdrawalRequests) ? [...dash.withdrawalRequests] : [];
+    const wIdx = list.findIndex((w) => w.id === withdrawalId);
+    if (wIdx < 0) {
+      return res.status(404).json({ error: 'Cash-Out request not found.' });
+    }
+    const item = list[wIdx];
+    const now = new Date().toISOString();
+
+    if (action === 'contact_admin') {
+      const customMsg = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 260) : '';
+      const alertMsg =
+        customMsg ||
+        `CASH-OUT PAYOUT REQUEST: Member ${memberUser.name} requested ₱${item.amount.toLocaleString('en-PH', { minimumFractionDigits: 2 })} via ${item.walletType} (${item.accountNumber} · Receiver: ${item.receiverName}). Please disburse payout from Admin account.`;
+
+      const alert: StoredAgentCashOutAlert = {
+        id: `coa_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+        agentId: myAgent?.id || 'admin',
+        agentUserId: actor.id,
+        agentName: actor.name,
+        memberUserId: memberUser.id,
+        memberName: memberUser.name,
+        withdrawalId: item.id,
+        amountPhp: item.amount,
+        walletType: item.walletType,
+        accountNumber: item.accountNumber,
+        receiverName: item.receiverName,
+        message: alertMsg,
+        status: 'open',
+        createdAt: now,
+      };
+      agentState.cashOutAlerts = [alert, ...agentState.cashOutAlerts].slice(0, 200);
+      await store.saveAgentSystemState(agentState);
+
+      list[wIdx] = {
+        ...item,
+        adminContactedAt: now,
+        adminContactedBy: actor.name,
+      };
+      dash.withdrawalRequests = list;
+      await store.saveUserDashboard(dash);
+
+      // Mirror direct alert to Choy Admin chat room so Admin sees it immediately
+      try {
+        await store.createMessage({
+          senderId: actor.id,
+          senderName: isAdmin ? actor.name : `Agent ${actor.name}`,
+          roomId: 'Choy Admin',
+          text: alertMsg,
+          mediaType: 'text',
+        });
+        broadcastSync('messages');
+      } catch (msgErr) {
+        console.warn('[Agent Cash-Out Contact Admin] Chat mirror failed:', msgErr);
+      }
+
+      broadcastSync('agents');
+      broadcastSync('users');
+      return res.json({ ok: true, alert, withdrawal: list[wIdx] });
+    }
+
+    if (item.status !== 'pending') {
+      return res.status(409).json({ error: `Cash-Out request is already ${item.status}.` });
+    }
+
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 200) : '';
+    const reviewerLabel = isAdmin ? `Admin ${actor.name}` : `Agent ${actor.name}`;
+
+    if (action === 'complete') {
+      list[wIdx] = {
+        ...item,
+        status: 'completed',
+        note: note || item.note,
+        reviewedBy: reviewerLabel,
+        reviewedAt: now,
+      };
+      dash.withdrawalRequests = list;
+      await store.saveUserDashboard(dash);
+
+      if (myAgent) {
+        myAgent.acceptedCashOutCount = (myAgent.acceptedCashOutCount || 0) + 1;
+        myAgent.updatedAt = now;
+        await store.saveAgentSystemState(agentState);
+      }
+      broadcastSync('users');
+      broadcastSync('agents');
+      return res.json({ ok: true, withdrawal: list[wIdx] });
+    }
+
+    // reject -> refund wallet balance back to member
+    list[wIdx] = {
+      ...item,
+      status: 'rejected',
+      note: note || 'Cash-Out request rejected & refunded to Wallet.',
+      reviewedBy: reviewerLabel,
+      reviewedAt: now,
+    };
+    dash.withdrawalRequests = list;
+    dash.walletBalance = Math.round((dash.walletBalance + item.amount) * 100) / 100;
+    dash.transactions = [
+      {
+        id: `tx_${crypto.randomUUID().slice(0, 12)}`,
+        walletType: 'wallet' as const,
+        kind: 'topup' as const,
+        amount: item.amount,
+        note: `Cash-Out Refund (${item.walletType} ${item.accountNumber}) by ${reviewerLabel}`,
+        createdAt: now,
+      },
+      ...(dash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(dash);
+    await store.recordChoyBankFlow({
+      asset: 'wallet',
+      direction: 'user_in',
+      amount: item.amount,
+      userId: memberUser.id,
+      userName: memberUser.name,
+      source: 'wallet_withdraw_refund',
+      note: `Refunded rejected Cash-Out (${item.id}) by ${reviewerLabel}`,
+    });
+    broadcastSync('users');
+    broadcastSync('agents');
+    return res.json({ ok: true, withdrawal: list[wIdx] });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to process Cash-Out request.' });
+  }
+});
+
+// ============================================================================
+// CHOYCHAT ADVANCED FEATURES: TIP JAR, SCHEDULED DROPS & AI CONTENT MODERATION
+// ============================================================================
+function checkContentModeration(text: string): { flagged: boolean; reason?: string } {
+  const clean = (text || '').toLowerCase();
+  if (!clean) return { flagged: false };
+  const scamKeywords = [
+    'double your money',
+    'guaranteed profit',
+    'invest now and get rich',
+    'free crypto giveaway',
+    'claim your prize now',
+    'whatsapp verification scam',
+    'phishing login',
+    'send us your seed phrase',
+    'private key request',
+  ];
+  for (const kw of scamKeywords) {
+    if (clean.includes(kw)) {
+      return { flagged: true, reason: `Matched prohibited term or phishing pattern: "${kw}"` };
+    }
+  }
+  return { flagged: false };
+}
+
+app.post('/api/choy/ai/moderate', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const text = typeof req.body?.text === 'string' ? req.body.text : '';
+    const result = checkContentModeration(text);
+    return res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Moderation check failed' });
+  }
+});
+
+app.post('/api/choy/tips', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const sender = req.choyUser!;
+    const recipientUserId = typeof req.body?.recipientUserId === 'string' ? req.body.recipientUserId.trim() : '';
+    const amount = Number(req.body?.amount);
+    const currency = req.body?.currency === 'choy_wallet' ? 'choy_wallet' : 'wallet';
+    const targetType = ['post', 'message', 'profile'].includes(req.body?.targetType) ? req.body.targetType : 'profile';
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 120) : '';
+
+    if (!recipientUserId || recipientUserId === sender.id) {
+      return res.status(400).json({ error: 'Invalid tip recipient.' });
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return res.status(400).json({ error: 'Tip amount must be greater than 0.' });
+    }
+
+    const allUsers = await store.listUsers(true);
+    const recipient = allUsers.find((u) => u.id === recipientUserId);
+    if (!recipient) {
+      return res.status(404).json({ error: 'Recipient user not found.' });
+    }
+
+    const senderDash = await store.getUserDashboard(sender.id);
+    const recipientDash = await store.getUserDashboard(recipient.id);
+
+    const senderBalance = currency === 'wallet' ? senderDash.walletBalance : senderDash.choyWalletBalance;
+    if (senderBalance < amount) {
+      return res.status(400).json({
+        error: `Insufficient ${currency === 'wallet' ? 'PHP Cash Wallet' : 'ChoyCoins'} balance. You have ${senderBalance}, tried to tip ${amount}.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const txId = `tx_tip_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+
+    if (currency === 'wallet') {
+      senderDash.walletBalance = Math.round((senderDash.walletBalance - amount) * 100) / 100;
+    } else {
+      senderDash.choyWalletBalance = Math.round((senderDash.choyWalletBalance - amount) * 100) / 100;
+    }
+    senderDash.transactions = [
+      {
+        id: txId,
+        walletType: currency as 'wallet' | 'choy_wallet',
+        kind: 'withdraw' as const,
+        amount,
+        note: `Tip sent to ${recipient.name} (${targetType})${note ? ` - "${note}"` : ''}`,
+        createdAt: now,
+      },
+      ...(senderDash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(senderDash);
+
+    if (currency === 'wallet') {
+      recipientDash.walletBalance = Math.round((recipientDash.walletBalance + amount) * 100) / 100;
+    } else {
+      recipientDash.choyWalletBalance = Math.round((recipientDash.choyWalletBalance + amount) * 100) / 100;
+    }
+    recipientDash.transactions = [
+      {
+        id: `${txId}_rec`,
+        walletType: currency as 'wallet' | 'choy_wallet',
+        kind: 'topup' as const,
+        amount,
+        note: `Tip received from ${sender.name} (${targetType})${note ? ` - "${note}"` : ''}`,
+        createdAt: now,
+      },
+      ...(recipientDash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(recipientDash);
+
+    await store.addUserNotification(recipient.id, {
+      title: `Received Tip of ${amount} ${currency === 'wallet' ? 'PHP' : 'ChoyCoins'}! 🪙`,
+      message: `${sender.name} tipped you ${amount} ${currency === 'wallet' ? 'PHP' : 'ChoyCoins'}${note ? ` with note: "${note}"` : ''}`,
+      category: 'wallet',
+      linkTab: 'wallet',
+    });
+
+    broadcastSync('users');
+    return res.json({ ok: true, tipId: txId, senderBalance: currency === 'wallet' ? senderDash.walletBalance : senderDash.choyWalletBalance });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to send tip.' });
+  }
+});
+
+app.get('/api/choy/scheduled-drops', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const drops = await store.listScheduledDrops();
+    return res.json({ ok: true, drops });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list scheduled drops' });
+  }
+});
+
+app.post('/api/choy/scheduled-drops', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const roomId = typeof req.body?.roomId === 'string' ? req.body.roomId.trim() : '';
+    const currency = (req.body?.currency === 'choy_wallet' ? 'choy_wallet' : 'wallet') as 'wallet' | 'choy_wallet';
+    const totalAmount = Number(req.body?.totalAmount);
+    const count = Number(req.body?.count);
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 100) : 'Angpao Drop';
+    const scheduledAtMs = Number(req.body?.scheduledAtMs);
+
+    if (!roomId) return res.status(400).json({ error: 'Room ID is required' });
+    if (!Number.isFinite(totalAmount) || totalAmount <= 0) return res.status(400).json({ error: 'Valid total amount required' });
+    if (!Number.isFinite(count) || count <= 0 || count > 100) return res.status(400).json({ error: 'Valid claim count (1-100) required' });
+    if (!Number.isFinite(scheduledAtMs) || scheduledAtMs <= Date.now()) return res.status(400).json({ error: 'Scheduled time must be in the future' });
+
+    const dash = await store.getUserDashboard(user.id);
+    const balance = currency === 'wallet' ? dash.walletBalance : dash.choyWalletBalance;
+    if (balance < totalAmount) {
+      return res.status(400).json({ error: `Insufficient balance to schedule drop. You have ${balance}.` });
+    }
+
+    const drop = {
+      id: `drop_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      creatorId: user.id,
+      creatorName: user.name,
+      roomId,
+      currency,
+      totalAmount,
+      count,
+      note,
+      scheduledAtMs,
+      status: 'pending' as const,
+      createdAt: new Date().toISOString(),
+    };
+
+    const updatedList = await store.saveScheduledDrop(drop);
+    broadcastSync('messages');
+    return res.json({ ok: true, drops: updatedList });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create scheduled drop' });
+  }
+});
+
+app.delete('/api/choy/scheduled-drops/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const dropId = req.params.id;
+    const current = await store.listScheduledDrops();
+    const target = current.find((d) => d.id === dropId);
+    if (!target) return res.status(404).json({ error: 'Scheduled drop not found' });
+    if (target.creatorId !== user.id && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Not authorized to cancel this drop' });
+    }
+
+    const next = current.map((d) => (d.id === dropId ? { ...d, status: 'cancelled' as const } : d));
+    for (const d of next) {
+      await store.saveScheduledDrop(d);
+    }
+    const latest = await store.listScheduledDrops();
+    broadcastSync('messages');
+    return res.json({ ok: true, drops: latest });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to cancel scheduled drop' });
+  }
+});
+
+setInterval(async () => {
+  try {
+    const drops = await store.listScheduledDrops();
+    const nowMs = Date.now();
+    let changed = false;
+
+    for (const drop of drops) {
+      if (drop.status === 'pending' && drop.scheduledAtMs <= nowMs) {
+        const dash = await store.getUserDashboard(drop.creatorId);
+        const balance = drop.currency === 'wallet' ? dash.walletBalance : dash.choyWalletBalance;
+        if (balance >= drop.totalAmount) {
+          if (drop.currency === 'wallet') {
+            dash.walletBalance = Math.round((dash.walletBalance - drop.totalAmount) * 100) / 100;
+          } else {
+            dash.choyWalletBalance = Math.round((dash.choyWalletBalance - drop.totalAmount) * 100) / 100;
+          }
+          dash.transactions = [
+            {
+              id: `tx_drop_${Date.now().toString(36)}`,
+              walletType: drop.currency as 'wallet' | 'choy_wallet',
+              kind: 'withdraw' as const,
+              amount: drop.totalAmount,
+              note: `Scheduled Angpao Drop in ${drop.roomId}`,
+              createdAt: new Date().toISOString(),
+            },
+            ...(dash.transactions || []),
+          ].slice(0, 60);
+          await store.saveUserDashboard(dash);
+
+          const angpaos = await store.listChatAngpaos();
+          const newAngpao = {
+            id: `angpao_sched_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            roomId: drop.roomId,
+            creatorId: drop.creatorId,
+            creatorName: drop.creatorName,
+            currency: drop.currency,
+            totalAmount: drop.totalAmount,
+            remainingAmount: drop.totalAmount,
+            maxClaims: drop.count,
+            splitMode: 'lucky' as const,
+            note: drop.note,
+            claims: [],
+            status: 'active' as const,
+            createdAt: new Date().toISOString(),
+          };
+          await store.saveChatAngpaos([newAngpao, ...angpaos]);
+
+          await store.createMessage({
+            senderId: drop.creatorId,
+            senderName: drop.creatorName,
+            roomId: drop.roomId,
+            text: `🧧 [Scheduled Angpao Drop Released!] ${drop.note} (${drop.totalAmount} ${drop.currency === 'wallet' ? 'PHP' : 'ChoyCoins'})`,
+            mediaType: 'text',
+          });
+        }
+
+        drop.status = 'executed';
+        await store.saveScheduledDrop(drop);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      broadcastSync('messages');
+      broadcastSync('users');
+    }
+  } catch (err) {
+    console.warn('[ScheduledDrops Background Runner] Error:', err);
+  }
+}, 10000);
+
+// ============================================================================
+// ONLINE BUSINESS INVOICING & PAYMENT LINKS API ROUTES
+// ============================================================================
+app.get('/api/choy/business/invoices', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const invoices = await store.listBusinessInvoices();
+    return res.json({ ok: true, invoices });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to list business invoices' });
+  }
+});
+
+app.post('/api/choy/business/invoices', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const clientName = typeof req.body?.clientName === 'string' ? req.body.clientName.trim() : '';
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 120) : 'Invoice';
+    const currency = (req.body?.currency === 'choy_wallet' ? 'choy_wallet' : 'wallet') as 'wallet' | 'choy_wallet';
+    const dueDate = typeof req.body?.dueDate === 'string' ? req.body.dueDate.trim() : new Date().toISOString().split('T')[0];
+    const rawItems = Array.isArray(req.body?.items) ? req.body.items : [];
+
+    if (!clientName) return res.status(400).json({ error: 'Client name is required' });
+    if (rawItems.length === 0) return res.status(400).json({ error: 'At least one invoice item is required' });
+
+    const items = rawItems.map((it: any) => ({
+      description: String(it?.description || 'Item').trim().slice(0, 160),
+      qty: Math.max(1, Number(it?.qty) || 1),
+      price: Math.max(0, Number(it?.price) || 0),
+    }));
+
+    const totalAmount: number = items.reduce((sum: number, it: any) => sum + (it.qty * it.price), 0);
+    if (totalAmount <= 0) return res.status(400).json({ error: 'Invoice total amount must be greater than 0' });
+
+    const invoice = {
+      id: `inv_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      merchantId: user.id,
+      merchantName: user.name,
+      clientName,
+      title,
+      items,
+      totalAmount,
+      currency,
+      status: 'pending' as const,
+      dueDate,
+      createdAt: new Date().toISOString(),
+    };
+
+    const current = await store.listBusinessInvoices();
+    const updated = await store.saveBusinessInvoices([invoice, ...current]);
+    return res.json({ ok: true, invoices: updated });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create business invoice' });
+  }
+});
+
+app.post('/api/choy/business/invoices/:id/pay', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const invoiceId = req.params.id;
+    const current = await store.listBusinessInvoices();
+    const inv = current.find((i) => i.id === invoiceId);
+
+    if (!inv) return res.status(404).json({ error: 'Invoice not found' });
+    if (inv.status === 'paid') return res.status(400).json({ error: 'Invoice is already paid' });
+
+    const payerDash = await store.getUserDashboard(user.id);
+    const merchantDash = await store.getUserDashboard(inv.merchantId);
+
+    const payerBalance = inv.currency === 'wallet' ? payerDash.walletBalance : payerDash.choyWalletBalance;
+    if (payerBalance < inv.totalAmount) {
+      return res.status(400).json({
+        error: `Insufficient ${inv.currency === 'wallet' ? 'PHP Cash' : 'ChoyCoins'} balance. You have ${payerBalance}, needed ${inv.totalAmount}.`,
+      });
+    }
+
+    const now = new Date().toISOString();
+    const txId = `tx_inv_${Date.now().toString(36)}`;
+
+    if (inv.currency === 'wallet') {
+      payerDash.walletBalance = Math.round((payerDash.walletBalance - inv.totalAmount) * 100) / 100;
+    } else {
+      payerDash.choyWalletBalance = Math.round((payerDash.choyWalletBalance - inv.totalAmount) * 100) / 100;
+    }
+    payerDash.transactions = [
+      {
+        id: txId,
+        walletType: inv.currency as 'wallet' | 'choy_wallet',
+        kind: 'withdraw' as const,
+        amount: inv.totalAmount,
+        note: `Paid Business Invoice #${inv.id} (${inv.title}) to ${inv.merchantName}`,
+        createdAt: now,
+      },
+      ...(payerDash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(payerDash);
+
+    if (inv.currency === 'wallet') {
+      merchantDash.walletBalance = Math.round((merchantDash.walletBalance + inv.totalAmount) * 100) / 100;
+    } else {
+      merchantDash.choyWalletBalance = Math.round((merchantDash.choyWalletBalance + inv.totalAmount) * 100) / 100;
+    }
+    merchantDash.transactions = [
+      {
+        id: `${txId}_rec`,
+        walletType: inv.currency as 'wallet' | 'choy_wallet',
+        kind: 'topup' as const,
+        amount: inv.totalAmount,
+        note: `Invoice payment received from ${user.name} for ${inv.title}`,
+        createdAt: now,
+      },
+      ...(merchantDash.transactions || []),
+    ].slice(0, 60);
+    await store.saveUserDashboard(merchantDash);
+
+    const updatedInvoices = current.map((i) =>
+      i.id === invoiceId
+        ? { ...i, status: 'paid' as const, paidAt: now, paidByUserId: user.id }
+        : i
+    );
+    const saved = await store.saveBusinessInvoices(updatedInvoices);
+
+    await store.addUserNotification(inv.merchantId, {
+      title: `Business Invoice Paid! (${inv.totalAmount} ${inv.currency === 'wallet' ? 'PHP' : 'ChoyCoins'}) 💰`,
+      message: `${user.name} paid invoice "${inv.title}". Funds credited to your dashboard!`,
+      category: 'wallet',
+      linkTab: 'wallet',
+    });
+
+    broadcastSync('users');
+    return res.json({ ok: true, invoices: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to pay invoice' });
+  }
+});
+
+app.delete('/api/choy/business/invoices/:id', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const invoiceId = req.params.id;
+    const current = await store.listBusinessInvoices();
+    const inv = current.find((i) => i.id === invoiceId);
+    if (!inv) return res.status(404).json({ error: 'Invoice not found' });
+    if (inv.merchantId !== user.id && user.role !== 'admin') {
+      return res.status(403).json({ error: 'Not authorized to delete this invoice' });
+    }
+
+    const next = current.filter((i) => i.id !== invoiceId);
+    const saved = await store.saveBusinessInvoices(next);
+    return res.json({ ok: true, invoices: saved });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to delete invoice' });
   }
 });
 

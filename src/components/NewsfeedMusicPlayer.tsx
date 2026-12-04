@@ -252,15 +252,29 @@ export const NewsfeedMusicPlayer: React.FC<NewsfeedMusicPlayerProps> = ({
                   e.target.value = '';
                 }}
               />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white/90 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100 dark:hover:bg-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
-                title="Add your own MP3 or M4A song file to play full audio"
-              >
-                <Plus className="w-4 h-4 shrink-0" />
-                <span>Add MP3 / Audio</span>
-              </button>
+              <div className="flex items-center gap-2">
+                {activeTrack?.audioUrl && (
+                  <a
+                    href={activeTrack.audioUrl}
+                    download={`${activeTrack.title}.mp3`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition shadow-xs"
+                    title="Download MP3"
+                  >
+                    <span>⬇️ Download MP3</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white/90 dark:bg-emerald-950/80 border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100 dark:hover:bg-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition"
+                  title="Add your own MP3 or M4A song file to play full audio"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>Add MP3 / Audio</span>
+                </button>
+              </div>
             </div>
           </div>
 

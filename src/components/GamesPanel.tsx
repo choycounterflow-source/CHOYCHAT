@@ -1,8 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { Gamepad2, Trophy, RotateCcw, Sparkles, Star, Award, Zap, Heart, Coins, Ticket, Flame, RefreshCw, CheckCircle2, History, Activity, BarChart3, ShieldAlert, TrendingUp, Clock, Megaphone, Delete, Layers } from 'lucide-react';
+import { Gamepad2, Trophy, RotateCcw, Sparkles, Star, Award, Zap, Heart, Coins, Ticket, Flame, RefreshCw, CheckCircle2, History, Activity, BarChart3, ShieldAlert, TrendingUp, Clock, Megaphone, Delete, Layers, Gift, Wallet, Play, Maximize2 } from 'lucide-react';
 import { ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip } from 'recharts';
 import { TongitsGamePanel } from './TongitsGamePanel';
+import { SwertresBallRow, getSwertresDrawWindow, type SwertresDrawWindowInfo } from './SwertresBallRow';
+import { PhilippinesLottoBoard, type PcsoLiveSnapshot } from './PhilippinesLottoBoard';
+import { RoletaGameModal } from './RoletaGameModal';
+import { ChoySlotModal } from './ChoySlotModal';
+import { ChoyAceSlotModal } from './ChoyAceSlotModal';
+import {
+  GamesDailyCheckInCard,
+  formatCountdown,
+  getCheckInStatusSnapshot,
+  readLastCheckInTimestamp,
+  type GamesCheckInStatusSnapshot,
+} from './GamesDailyCheckInCard';
 import type { UserDashboardData } from './UserDashboardPanels';
+import { Age18ConsentBanner, readLocalAge18Confirmed } from './Age18ConsentBanner';
 
 interface GamesPanelProps {
   currentUser: {
@@ -22,6 +35,8 @@ interface GamesPanelProps {
     nbaHub?: boolean;
   };
   authToken?: string | null;
+  walletBalance?: number;
+  choyWalletBalance?: number;
   onOwnDashboardUpdated?: (next: UserDashboardData) => void;
   onNavigatePaymentTerminal?: () => void;
   onPostSwertresBanner?: (bannerText: string) => Promise<void> | void;
@@ -210,11 +225,15 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   theme,
   featureToggles,
   authToken,
+  walletBalance,
+  choyWalletBalance,
   onOwnDashboardUpdated,
   onNavigatePaymentTerminal,
   onPostSwertresBanner,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'arcade' | 'swertres' | 'nba' | 'tongits'>('arcade');
+  const [activeSubTab, setActiveSubTab] = useState<'arcade' | 'swertres' | 'nba' | 'tongits' | 'roleta' | 'choy_slot_table'>('swertres');
+  const [activeSlotGame, setActiveSlotGame] = useState<'choy_ace' | 'choy_slot' | null>(null);
+  const [age18Confirmed, setAge18Confirmed] = useState(() => readLocalAge18Confirmed(currentUser.id));
 
   // Tic Tac Toe State
   const [board, setBoard] = useState<Array<string | null>>(Array(9).fill(null));
@@ -226,13 +245,51 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   const [spinResult, setSpinResult] = useState<string | null>(null);
   const [spinning, setSpinning] = useState<boolean>(false);
   const [score, setScore] = useState<number>(() => {
-    const saved = localStorage.getItem(`choy_user_coins_${currentUser.id}`);
-    return saved ? Number(saved) : 0;
+    try {
+      if (localStorage.getItem('choy_zero_all_coins_v2') !== 'done') {
+        const keysToReset: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('choy_user_coins_')) keysToReset.push(k);
+        }
+        keysToReset.forEach((k) => localStorage.setItem(k, '0'));
+        localStorage.setItem('choy_zero_all_coins_v2', 'done');
+        return 0;
+      }
+      const saved = localStorage.getItem(`choy_user_coins_${currentUser.id}`);
+      const parsed = saved ? Number(saved) : 0;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
   });
 
   React.useEffect(() => {
-    localStorage.setItem(`choy_user_coins_${currentUser.id}`, String(score));
+    try {
+      localStorage.setItem(`choy_user_coins_${currentUser.id}`, String(score));
+    } catch {
+      // ignore storage errors
+    }
   }, [score, currentUser.id]);
+
+  React.useEffect(() => {
+    const handleResetLocalCoins = () => {
+      setScore(0);
+    };
+    window.addEventListener('choy:reset-local-coins', handleResetLocalCoins);
+    return () => window.removeEventListener('choy:reset-local-coins', handleResetLocalCoins);
+  }, []);
+
+  const checkInSectionRef = React.useRef<HTMLElement | null>(null);
+  const [checkInStatus, setCheckInStatus] = useState<GamesCheckInStatusSnapshot>(() =>
+    getCheckInStatusSnapshot(readLastCheckInTimestamp(currentUser.id))
+  );
+
+  const handleDailyCheckInReward = React.useCallback((coins: number, tier: string) => {
+    setScore((prev) => prev + coins);
+    setNotice(`Daily Check-In Mystery Bonus: +${coins} Choy Coins (${tier}) added to your balance!`);
+    window.setTimeout(() => setNotice(null), 5000);
+  }, []);
 
   // Real Betting Ledger State
   const [realBets, setRealBets] = useState<Array<{
@@ -296,30 +353,11 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
 
   // Swertres State
   const [selectedDraw, setSelectedDraw] = useState<'2:00 PM' | '5:00 PM' | '9:00 PM'>('5:00 PM');
-  const [digit1, setDigit1] = useState<string>('7');
-  const [digit2, setDigit2] = useState<string>('4');
-  const [digit3, setDigit3] = useState<string>('2');
+  const [digit1, setDigit1] = useState<string>('0');
+  const [digit2, setDigit2] = useState<string>('0');
+  const [digit3, setDigit3] = useState<string>('0');
   const [betAmount, setBetAmount] = useState<number>(10);
-  const [tickets, setTickets] = useState<SwertresTicket[]>([
-    {
-      id: 'swt-101',
-      drawTime: '2:00 PM',
-      digits: '3-8-9',
-      betAmount: 5,
-      potentialWin: 2000,
-      status: 'Lost',
-      createdAt: 'Today, 1:30 PM',
-    },
-    {
-      id: 'swt-102',
-      drawTime: '5:00 PM',
-      digits: '7-4-2',
-      betAmount: 10,
-      potentialWin: 4000,
-      status: 'Pending',
-      createdAt: 'Today, 2:10 PM',
-    },
-  ]);
+  const [tickets, setTickets] = useState<SwertresTicket[]>([]);
 
   // NBA State
   const [games, setGames] = useState<NbaGame[]>(INITIAL_GAMES);
@@ -339,26 +377,78 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [showNbaKeypad, setShowNbaKeypad] = useState<boolean>(false);
   const [showSwertresKeypad, setShowSwertresKeypad] = useState<boolean>(false);
-  const [swertresCountdownText, setSwertresCountdownText] = useState<string>('00:45:00');
-  const [swertresNextDrawLabel, setSwertresNextDrawLabel] = useState<string>('5:00 PM');
+  const [swertresDrawWindow, setSwertresDrawWindow] = useState<SwertresDrawWindowInfo>(() =>
+    getSwertresDrawWindow(Date.now())
+  );
+  const [pcsoSnapshot, setPcsoSnapshot] = useState<PcsoLiveSnapshot | null>(null);
+  const [pcsoLoading, setPcsoLoading] = useState<boolean>(true);
+  const [pcsoRefreshing, setPcsoRefreshing] = useState<boolean>(false);
+  const [pcsoError, setPcsoError] = useState<string | null>(null);
   const [swertresLatestOfficialResult, setSwertresLatestOfficialResult] = useState<{
     drawTime: string;
     digits: string;
+    drawDate: string;
     publishedAt: string;
-  }>(() => {
-    try {
-      const saved = localStorage.getItem('choy_swertres_latest_official');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore
-    }
-    return {
-      drawTime: '2:00 PM',
-      digits: '4-8-2',
-      publishedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-    };
+  }>({
+    drawTime: 'Loading...',
+    digits: '?-?-?',
+    drawDate: '',
+    publishedAt: '',
   });
   const [publishingSwertres, setPublishingSwertres] = useState<boolean>(false);
+
+  const loadLivePcsoBoard = async (forceRefresh = false) => {
+    if (forceRefresh) {
+      setPcsoRefreshing(true);
+    } else {
+      setPcsoLoading((prev) => (pcsoSnapshot ? false : prev));
+    }
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const url = forceRefresh
+        ? '/api/choy/swertres/latest?refresh=1'
+        : '/api/choy/swertres/latest';
+      const r = await fetch(url, { credentials: 'include', headers });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok && data?.pcso) {
+        const snap = data.pcso as PcsoLiveSnapshot;
+        setPcsoSnapshot(snap);
+        setPcsoError(null);
+        setSwertresLatestOfficialResult({
+          drawTime: snap.swertresLatest.drawTime,
+          digits: snap.swertresLatest.combination,
+          drawDate: snap.swertresLatest.drawDate,
+          publishedAt: snap.swertresLatest.publishedAt,
+        });
+      } else if (r.ok && data?.latest && Array.isArray(data.latest.digits)) {
+        setSwertresLatestOfficialResult({
+          drawTime: String(data.latest.drawTime || '9:00 PM'),
+          digits: data.latest.digits.join('-'),
+          drawDate: String(data.latest.drawDate || ''),
+          publishedAt: String(data.latest.publishedAt || ''),
+        });
+      } else {
+        setPcsoError(data?.error || 'Unable to fetch live PCSO results right now.');
+      }
+    } catch {
+      setPcsoError('Unable to reach live PCSO feed right now.');
+    } finally {
+      setPcsoLoading(false);
+      setPcsoRefreshing(false);
+    }
+  };
+
+  // Sync live Philippines PCSO results (3D Swertres, 2D EZ2, Major Lotto + Last 5 Days)
+  useEffect(() => {
+    void loadLivePcsoBoard(false);
+    const poll = window.setInterval(() => {
+      void loadLivePcsoBoard(false);
+    }, 120000);
+    return () => {
+      window.clearInterval(poll);
+    };
+  }, [authToken]);
 
   // Live 1-second ticker for NBA pre-game (2h before tip-off) + live game clocks + Swertres next-draw countdown
   useEffect(() => {
@@ -370,34 +460,8 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
       return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
     };
     const tick = () => {
-      const now = new Date();
-      const draws = [
-        { hour: 14, label: '2:00 PM' },
-        { hour: 17, label: '5:00 PM' },
-        { hour: 21, label: '9:00 PM' },
-      ];
-      let target = new Date(now);
-      let label = '2:00 PM';
-      let found = false;
-      for (const d of draws) {
-        const cand = new Date(now);
-        cand.setHours(d.hour, 0, 0, 0);
-        if (cand.getTime() > now.getTime()) {
-          target = cand;
-          label = d.label;
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        target = new Date(now);
-        target.setDate(target.getDate() + 1);
-        target.setHours(14, 0, 0, 0);
-        label = '2:00 PM (Tomorrow)';
-      }
-      const diffSec = Math.max(0, Math.floor((target.getTime() - now.getTime()) / 1000));
-      setSwertresCountdownText(formatHms(diffSec));
-      setSwertresNextDrawLabel(label);
+      const win = getSwertresDrawWindow(Date.now());
+      setSwertresDrawWindow(win);
 
       setGames((prev) =>
         prev.map((g) => {
@@ -436,24 +500,46 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   }, []);
 
   const handlePublishOfficialSwertresResult = async () => {
-    const drawDigits = `${digit1 || '0'}-${digit2 || '0'}-${digit3 || '0'}`;
+    const liveDraw = pcsoSnapshot?.swertresLatest;
+    const d1 = liveDraw ? liveDraw.digits[0] : Number(digit1 || '0') % 10;
+    const d2 = liveDraw ? liveDraw.digits[1] : Number(digit2 || '0') % 10;
+    const d3 = liveDraw ? liveDraw.digits[2] : Number(digit3 || '0') % 10;
+    const drawDigits = `${d1}-${d2}-${d3}`;
+    const drawTimeLabel = liveDraw ? liveDraw.drawTime : selectedDraw;
     setPublishingSwertres(true);
+    const now = new Date();
     const officialObj = {
-      drawTime: selectedDraw,
+      drawTime: drawTimeLabel,
       digits: drawDigits,
-      publishedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      drawDate:
+        liveDraw?.drawDate ||
+        now.toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' }),
+      publishedAt:
+        liveDraw?.publishedAt ||
+        now.toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' }),
     };
     setSwertresLatestOfficialResult(officialObj);
-    try {
-      localStorage.setItem('choy_swertres_latest_official', JSON.stringify(officialObj));
-    } catch {
-      // ignore
-    }
 
     let winnersCount = 0;
     let totalPayout = 0;
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+    try {
+      await fetch('/api/choy/admin/swertres/publish', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          drawTime: selectedDraw,
+          digits: [d1, d2, d3],
+          drawDate: officialObj.drawDate,
+          publishedAt: officialObj.publishedAt,
+        }),
+      });
+    } catch {
+      // ignore
+    }
 
     const nextBets = await Promise.all(
       realBets.map(async (b) => {
@@ -572,17 +658,21 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
     setTictactoeWinner(null);
   };
 
-  // Spinner Logic
+  // Spinner Logic (Fun badges & XP only — no free Choy Coins)
   const spinWheel = () => {
-    if (spinning || score < 10) return;
+    if (spinning) return;
     setSpinning(true);
-    setScore((s) => s - 10);
     setSpinResult(null);
     setTimeout(() => {
-      const rewards = ['🎉 50 Choy Coins!', '🍔 Free FoodPlay Voucher!', '⭐ Lucky Star Badge!', '🪙 20 Choy Coins!', '🔥 Bonus XP!'];
+      const rewards = [
+        '⭐ Lucky Star Badge!',
+        '🏆 Arcade Champion Badge!',
+        '🔥 Bonus XP!',
+        '🎯 Sharp Shooter Badge!',
+        '✨ Golden Streak!',
+      ];
       const picked = rewards[Math.floor(Math.random() * rewards.length)];
       setSpinResult(picked);
-      if (picked.includes('Coins')) setScore((s) => s + 50);
       setSpinning(false);
     }, 1500);
   };
@@ -613,9 +703,13 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   // Swertres Real Bet Logic
   const handlePlaceSwertres = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!age18Confirmed) {
+      setNotice('18+ Age Reminder: Please check the 18+ confirmation box before playing or placing a bet.');
+      return;
+    }
     if (betAmount <= 0) return;
     if (score < betAmount) {
-      alert('Insufficient Choy Coins balance!');
+      setNotice('Insufficient Choy Coins balance!');
       return;
     }
     const combination = `${digit1}-${digit2}-${digit3}`;
@@ -660,6 +754,10 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
   // NBA Team Betting & Topup Logic (Every ₱100 bet earns Admin ₱2 Kalas/Tong)
   const handleTeamTopup = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!age18Confirmed) {
+      setNotice('18+ Age Reminder: Please check the 18+ confirmation box before playing or placing a bet.');
+      return;
+    }
     if (!Number.isFinite(topupAmount) || topupAmount <= 0) {
       setNotice('Please type a valid bet amount.');
       return;
@@ -762,9 +860,41 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
             <p className={`text-sm ${theme.textMuted}`}>Play arcade games, Swertres live (1₱=400₱ win), and NBA Live match scores & team topups!</p>
           </div>
         </div>
-        <div className="flex items-center gap-2 bg-amber-500/10 border border-amber-500/20 px-4 py-2 rounded-xl text-amber-600 dark:text-amber-400 font-bold text-sm">
-          <Coins className="w-4 h-4" />
-          <span>{score} Choy Coins</span>
+        <div className="flex flex-wrap items-center justify-center sm:justify-end gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              checkInSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+            }
+            aria-live="polite"
+            className={`min-h-[40px] px-4 py-2 rounded-xl font-bold text-sm inline-flex items-center gap-2 transition whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+              checkInStatus.canClaim
+                ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-sm'
+                : 'border border-emerald-500/35 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-mono tabular-nums hover:bg-emerald-500/15'
+            }`}
+            title={
+              checkInStatus.canClaim
+                ? 'Daily 24-hour mystery coin bonus is ready to claim'
+                : 'Time remaining until next 24-hour mystery coin bonus'
+            }
+          >
+            {checkInStatus.canClaim ? (
+              <>
+                <Gift className="w-4 h-4 shrink-0" />
+                <span>Mystery Bonus Ready</span>
+              </>
+            ) : (
+              <>
+                <Clock className="w-4 h-4 shrink-0" />
+                <span>Next Bonus: {formatCountdown(checkInStatus.msRemaining)}</span>
+              </>
+            )}
+          </button>
+
+          <div className="min-h-[40px] flex items-center gap-2 bg-amber-500/10 border border-amber-500/20 px-4 py-2 rounded-xl text-amber-600 dark:text-amber-400 font-bold text-sm whitespace-nowrap shrink-0 tabular-nums">
+            <Coins className="w-4 h-4 shrink-0" />
+            <span>{score.toLocaleString()} Choy Coins</span>
+          </div>
         </div>
       </div>
 
@@ -775,33 +905,39 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
         </div>
       )}
 
-      {/* Sub-Tab Navigation Bar */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('arcade')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
-            activeSubTab === 'arcade'
-              ? 'bg-purple-600 text-white shadow-sm'
-              : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
-          }`}
-        >
-          <Gamepad2 className="w-4 h-4" />
-          Arcade & Minigames
-        </button>
+      {/* Daily Check-In Mystery Coin Bonus (24-hour localStorage cooldown) */}
+      <GamesDailyCheckInCard
+        userId={currentUser.id}
+        theme={theme}
+        onAwardCoins={handleDailyCheckInReward}
+        onStatusChange={setCheckInStatus}
+        sectionRef={checkInSectionRef}
+      />
 
+      {/* 18+ Age Reminder Checkbox Banner (One-way lock & first-sentence collapse once confirmed) */}
+      <Age18ConsentBanner
+        userId={currentUser.id}
+        authToken={authToken || undefined}
+        confirmed={age18Confirmed}
+        onConfirmed={() => setAge18Confirmed(true)}
+        firstSentence="I confirm that I am at least 18 years old."
+        fullDetails="If you are below 18 years of age, you are reminded not to play or participate in these games."
+      />
+
+      {/* Primary GAMES Menu: Swertres PCSO Live Result | NBA Live On Air Score | Tong-its | Spin Wheel | CHOY SLOT */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         {isSwertresEnabled && (
           <button
             type="button"
             onClick={() => setActiveSubTab('swertres')}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
               activeSubTab === 'swertres'
                 ? 'bg-emerald-600 text-white shadow-sm'
                 : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
             }`}
           >
             <Ticket className="w-4 h-4" />
-            Swertres Live (1₱ = 400₱ Win)
+            Swertres PCSO Live Result
           </button>
         )}
 
@@ -809,30 +945,284 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
           <button
             type="button"
             onClick={() => setActiveSubTab('nba')}
-            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+            className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
               activeSubTab === 'nba'
                 ? 'bg-orange-600 text-white shadow-sm'
                 : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
             }`}
           >
             <Trophy className="w-4 h-4" />
-            NBA Live &amp; Betting Board
+            NBA Live On Air Score
           </button>
         )}
 
         <button
           type="button"
           onClick={() => setActiveSubTab('tongits')}
-          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 transition ${
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
             activeSubTab === 'tongits'
               ? 'bg-amber-500 text-slate-950 shadow-sm'
               : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
           }`}
         >
           <Layers className="w-4 h-4" />
-          Tong-its (Coming Soon)
+          Tong-its
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('roleta')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
+            activeSubTab === 'roleta'
+              ? 'bg-pink-600 text-white shadow-sm'
+              : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
+          }`}
+        >
+          <Sparkles className="w-4 h-4 text-amber-300" />
+          Spin Wheel
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('choy_slot_table')}
+          className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center gap-2 whitespace-nowrap transition ${
+            activeSubTab === 'choy_slot_table'
+              ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 shadow-sm'
+              : `${theme.cardBg} ${theme.textMain} border ${theme.cardBorder} hover:bg-slate-100 dark:hover:bg-slate-800`
+          }`}
+        >
+          <Coins className="w-4 h-4" />
+          CHOY SLOT
         </button>
       </div>
+
+      {/* Dedicated CHOY SLOT TABLE Lobby */}
+      {activeSubTab === 'choy_slot_table' && (
+        <div className="space-y-5">
+          {/* CHOY SLOT TABLE Header + Live Choy Wallet Readout */}
+          <div className={`rounded-2xl border p-5 ${theme.cardBg} ${theme.cardBorder} flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4`}>
+            <div className="space-y-1">
+              <div className="text-xs font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                CHOY SLOT TABLE · List of Slot Games
+              </div>
+              <h2 className={`text-xl font-black tracking-tight ${theme.textMain}`}>
+                Choose Your Full-Screen Slot Table
+              </h2>
+              <p className={`text-xs ${theme.textMuted}`}>
+                All slot bets use your <strong className={theme.textMain}>Choy Wallet (₱)</strong> only. Need ₱ balance? Open the in-game sidebar <strong className={theme.textMain}>Coins Converter</strong> anytime.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <div className="px-4 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-700/60">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                  <Wallet className="w-3.5 h-3.5" />
+                  <span>Choy Wallet</span>
+                </div>
+                <div className="font-mono font-black text-lg text-emerald-900 dark:text-white tabular-nums">
+                  ₱{(walletBalance ?? 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+              </div>
+
+              <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-700/50">
+                <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">Choy Coins</div>
+                <div className="font-mono font-bold text-sm text-amber-900 dark:text-amber-200 tabular-nums">
+                  {(choyWalletBalance ?? 0).toLocaleString()} CHOY
+                </div>
+              </div>
+
+              {onNavigatePaymentTerminal && (
+                <button
+                  type="button"
+                  onClick={onNavigatePaymentTerminal}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs whitespace-nowrap transition"
+                >
+                  Top Up Wallet
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!age18Confirmed ? (
+            <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
+              <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+              <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
+              <div className="max-w-md mx-auto text-left">
+                <Age18ConsentBanner
+                  userId={currentUser.id}
+                  authToken={authToken || undefined}
+                  confirmed={age18Confirmed}
+                  onConfirmed={() => setAge18Confirmed(true)}
+                  firstSentence="I confirm that I am at least 18 years old."
+                  fullDetails="If you are below 18 years of age, you are reminded not to play CHOY SLOT or CHOY ACE. Check this box to confirm and unlock the slot tables."
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Win Tier Payout Guide Strip */}
+              <div className={`rounded-2xl border p-4 ${theme.cardBg} ${theme.cardBorder}`}>
+                <div className={`text-xs font-bold mb-2.5 ${theme.textMain}`}>
+                  Center Dashboard Win Tiers &amp; Voice Announcements (Example on ₱1 Bet)
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-700/50">
+                    <div className="text-xs font-black text-amber-700 dark:text-amber-300">BIG WIN</div>
+                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱6+ (6× Bet)</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-700/50">
+                    <div className="text-xs font-black text-emerald-700 dark:text-emerald-300">SUPER WIN</div>
+                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱12+ (12× Bet)</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-700/50">
+                    <div className="text-xs font-black text-rose-700 dark:text-rose-300">MEGA WIN</div>
+                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱24+ (24× Bet)</div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/50 border border-purple-200 dark:border-purple-700/50">
+                    <div className="text-xs font-black text-purple-700 dark:text-purple-300">ULTRA WIN</div>
+                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱48+ (48× Bet)</div>
+                  </div>
+                </div>
+              </div>
+
+              {/* List of Slot Games (2-Column Full-Screen Launch Cards) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {/* SLOT GAME 1: CHOY ACE */}
+                <div className="relative rounded-2xl overflow-hidden border-2 border-amber-500/60 bg-gradient-to-br from-[#0e3238] via-[#091d24] to-[#050b14] text-white shadow-xl flex flex-col justify-between p-6">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">01. Poker Card Cascade Slot</span>
+                      <span className="text-xs font-mono font-bold text-emerald-300">Bet ₱1 – ₱200</span>
+                    </div>
+
+                    <div className="flex items-center gap-4">
+                      <div className="w-16 h-20 rounded-xl bg-gradient-to-b from-amber-200 via-yellow-400 to-amber-600 border-2 border-yellow-100 flex flex-col items-center justify-center text-stone-950 shadow-lg shrink-0">
+                        <span className="text-2xl font-black leading-none">A</span>
+                        <span className="text-xl leading-none">♠</span>
+                      </div>
+                      <div>
+                        <h3 className="text-2xl font-black tracking-tight text-amber-300">CHOY ACE</h3>
+                        <p className="text-xs text-slate-200 leading-relaxed mt-1">
+                          Super Ace 5×4 &amp; 5×6 card cascade reels with Golden Card Wild flips, ×1–×10 combo ladder, and 10 Free Spins.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-slate-300 flex flex-wrap gap-x-3 gap-y-1 pt-1">
+                      <span>Choy Wallet Only</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Full-Screen Table</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Sidebar Coins Converter</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSlotGame('choy_ace')}
+                    className="mt-5 w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-400 to-orange-500 hover:brightness-105 text-stone-950 font-black text-sm tracking-wide shadow-lg transition flex items-center justify-center gap-2"
+                  >
+                    <Play className="w-4 h-4 fill-stone-950" />
+                    <span>Play CHOY ACE Full Screen</span>
+                    <Maximize2 className="w-3.5 h-3.5 ml-1" />
+                  </button>
+                </div>
+
+                {/* SLOT GAME 2: CHOY SLOT (Realistic 5x3 Vegas Machine) */}
+                <div className="relative rounded-2xl overflow-hidden border-2 border-rose-500/65 bg-gradient-to-br from-[#450a0a] via-[#1f060a] to-[#0a0206] text-white shadow-xl flex flex-col justify-between p-6">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-amber-300">02. Realistic 5×3 Vegas Slot</span>
+                      <span className="text-xs font-mono font-bold text-emerald-300">Bet ₱1 – ₱200</span>
+                    </div>
+
+                    <div className="flex items-center gap-4">
+                      <div className="w-16 h-20 rounded-xl bg-gradient-to-b from-rose-500 via-red-600 to-red-900 border-2 border-yellow-300 flex flex-col items-center justify-center text-yellow-200 shadow-lg shrink-0">
+                        <span className="text-2xl font-black leading-none tracking-tighter">777</span>
+                        <span className="text-[10px] font-black uppercase tracking-wider mt-1">VEGAS</span>
+                      </div>
+                      <div>
+                        <h3 className="text-2xl font-black tracking-tight text-yellow-300">CHOY SLOT</h3>
+                        <p className="text-xs text-rose-100/90 leading-relaxed mt-1">
+                          Realistic 5-reel mechanical casino slot cabinet with 20 paylines, Triple 777, Royal Diamonds, Wild 1.5×, and Free Cards.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-xs text-rose-200/85 flex flex-wrap gap-x-3 gap-y-1 pt-1">
+                      <span>Choy Wallet Only</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Full-Screen Table</span>
+                      <span aria-hidden="true">·</span>
+                      <span>Big / Super / Mega / Ultra Win Voice</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSlotGame('choy_slot')}
+                    className="mt-5 w-full py-3 px-4 rounded-xl bg-gradient-to-r from-yellow-300 via-amber-400 to-rose-500 hover:brightness-105 text-stone-950 font-black text-sm tracking-wide shadow-lg transition flex items-center justify-center gap-2"
+                  >
+                    <Play className="w-4 h-4 fill-stone-950" />
+                    <span>Play CHOY SLOT Full Screen</span>
+                    <Maximize2 className="w-3.5 h-3.5 ml-1" />
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Full-Screen Active Slot Game Overlay (CHOY ACE or CHOY SLOT) */}
+      {activeSlotGame === 'choy_ace' && age18Confirmed && (
+        <ChoyAceSlotModal
+          currentUser={currentUser}
+          authToken={authToken}
+          walletBalance={walletBalance ?? 0}
+          choyWalletBalance={choyWalletBalance ?? 0}
+          onBalanceUpdated={() => {}}
+          onDashboardUpdated={onOwnDashboardUpdated}
+          onExit={() => setActiveSlotGame(null)}
+        />
+      )}
+
+      {activeSlotGame === 'choy_slot' && age18Confirmed && (
+        <ChoySlotModal
+          currentUser={currentUser}
+          authToken={authToken}
+          walletBalance={walletBalance ?? 0}
+          choyWalletBalance={choyWalletBalance ?? 0}
+          onBalanceUpdated={() => {}}
+          onDashboardUpdated={onOwnDashboardUpdated}
+          onExit={() => setActiveSlotGame(null)}
+        />
+      )}
+
+      {activeSubTab === 'roleta' && (
+        age18Confirmed ? (
+          <RoletaGameModal
+            userName={currentUser.name}
+            isAdmin={currentUser.role === 'admin'}
+            onPostToNewsfeed={onPostSwertresBanner}
+          />
+        ) : (
+          <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
+            <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+            <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
+            <div className="max-w-md mx-auto text-left">
+              <Age18ConsentBanner
+                userId={currentUser.id}
+                authToken={authToken || undefined}
+                confirmed={age18Confirmed}
+                onConfirmed={() => setAge18Confirmed(true)}
+                firstSentence="I confirm that I am at least 18 years old."
+                fullDetails="If you are below 18 years of age, you are reminded not to play Choy Roleta. Check this box to confirm and unlock."
+              />
+            </div>
+          </div>
+        )
+      )}
 
       {/* 1. ARCADE TAB */}
       {activeSubTab === 'arcade' && (
@@ -841,7 +1231,7 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               {[
                 { id: 'tictactoe', title: 'Choy Tic-Tac-Toe', desc: 'Classic X and O strategy game against a friend.', icon: Trophy, color: 'from-blue-600 to-indigo-600' },
-                { id: 'spinner', title: 'Lucky Prize Spinner', desc: 'Spin the wheel for Choy Coins & FoodPlay vouchers!', icon: Sparkles, color: 'from-purple-600 to-pink-600' },
+                { id: 'spinner', title: 'Lucky Prize Spinner', desc: 'Spin the wheel for fun Arcade Badges & XP!', icon: Sparkles, color: 'from-purple-600 to-pink-600' },
                 { id: 'reflex', title: 'Lightning Reflex Test', desc: 'Test how fast your fingers react when the light turns green.', icon: Zap, color: 'from-amber-500 to-orange-600' },
                 { id: 'trivia', title: 'Choy Chat Knowledge Quiz', desc: 'Answer questions about messaging, video calls, & food.', icon: Award, color: 'from-emerald-600 to-teal-600' },
               ].map((game) => {
@@ -850,8 +1240,10 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                   <button
                     key={game.id}
                     type="button"
+                    disabled={!age18Confirmed}
+                    title={!age18Confirmed ? 'Please check the 18+ Age Reminder box above before playing' : undefined}
                     onClick={() => setArcadeGame(game.id as any)}
-                    className={`p-6 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} hover:border-purple-500/50 shadow-sm text-left flex items-start gap-4 transition group`}
+                    className={`p-6 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} hover:border-purple-500/50 shadow-sm text-left flex items-start gap-4 transition group disabled:opacity-45 disabled:cursor-not-allowed`}
                   >
                     <div className={`w-12 h-12 rounded-xl bg-gradient-to-tr ${game.color} text-white flex items-center justify-center shrink-0 shadow-md group-hover:scale-105 transition`}>
                       <Icon className="w-6 h-6" />
@@ -935,15 +1327,15 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                 {spinResult ? (
                   <div className="text-xl font-extrabold text-emerald-500 animate-bounce">{spinResult}</div>
                 ) : (
-                  <p className={`text-sm ${theme.textMuted}`}>Cost: 10 Choy Coins per spin</p>
+                  <p className={`text-sm ${theme.textMuted}`}>Spin for fun Arcade Badges &amp; XP (no free coins)</p>
                 )}
                 <button
                   type="button"
                   onClick={spinWheel}
-                  disabled={spinning || score < 10}
+                  disabled={spinning}
                   className="px-6 py-3 rounded-xl bg-purple-600 text-white font-bold shadow-md hover:bg-purple-700 disabled:opacity-50 transition"
                 >
-                  {spinning ? 'Spinning Wheel...' : 'Spin Now (Cost: 10 Coins)'}
+                  {spinning ? 'Spinning Wheel...' : 'Spin for Badge / XP'}
                 </button>
               </div>
             </div>
@@ -1035,7 +1427,6 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                             setTriviaAnswered(true);
                             if (idx === triviaQuestions[currentQuestion].correct) {
                               setTriviaScore((s) => s + 10);
-                              setScore((s) => s + 20);
                             }
                           }}
                           className={`w-full p-3 rounded-xl border text-sm font-semibold text-left transition ${btnColor}`}
@@ -1063,7 +1454,7 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                 <div className="text-center space-y-4 py-6">
                   <Trophy className="w-12 h-12 text-yellow-500 mx-auto" />
                   <h3 className={`text-xl font-extrabold ${theme.textMain}`}>Quiz Completed!</h3>
-                  <p className={`text-sm ${theme.textMuted}`}>You scored {triviaScore} points and earned 20 Choy Coins!</p>
+                  <p className={`text-sm ${theme.textMuted}`}>You scored {triviaScore} Quiz Points!</p>
                   <button
                     type="button"
                     onClick={() => {
@@ -1087,46 +1478,38 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
       {activeSubTab === 'swertres' && (
         isSwertresEnabled ? (
           <div className="space-y-6">
-            {/* Live Swertres Countdown & Official Result Banner Bar */}
-            <div className={`p-4 sm:p-5 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} shadow-sm bg-gradient-to-r from-emerald-600/10 via-teal-500/10 to-transparent flex flex-col md:flex-row md:items-center justify-between gap-4`}>
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
-                  <Clock className="w-5 h-5" />
-                </div>
+            {/* Live Philippines PCSO Lotto Results Board (3D Swertres, 2D EZ2, Major Lotto + Last 5 Days with Dates) */}
+            <PhilippinesLottoBoard
+              pcso={pcsoSnapshot}
+              loading={pcsoLoading}
+              refreshing={pcsoRefreshing}
+              error={pcsoError}
+              drawWindow={swertresDrawWindow}
+              variant="full"
+              onRefresh={() => void loadLivePcsoBoard(true)}
+            />
+
+            {currentUser.role === 'admin' && (
+              <div className={`p-4 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} flex flex-wrap items-center justify-between gap-3`}>
                 <div>
-                  <div className="text-[11px] font-black uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                    Swertres Live Draw Countdown · Next: {swertresNextDrawLabel}
-                  </div>
-                  <div className={`text-2xl font-mono font-black tabular-nums ${theme.textMain}`}>
-                    {swertresCountdownText}
+                  <div className={`text-xs font-black ${theme.textMain}`}>
+                    Admin Draw Settlement · Latest Live Result: {swertresLatestOfficialResult.digits} ({swertresLatestOfficialResult.drawTime})
                   </div>
                   <div className={`text-[11px] ${theme.textMuted}`}>
-                    Official Result auto-posts to Newsfeed banner &amp; auto-credits winners&apos; Cash Wallet!
+                    Post the selected draw result to the Newsfeed and auto-credit winning Swertres tickets.
                   </div>
                 </div>
+                <button
+                  type="button"
+                  disabled={publishingSwertres}
+                  onClick={() => void handlePublishOfficialSwertresResult()}
+                  className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 shadow transition disabled:opacity-50"
+                >
+                  <Megaphone className="w-4 h-4" />
+                  <span>{publishingSwertres ? 'Posting...' : 'Publish Result & Credit Winners'}</span>
+                </button>
               </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-center">
-                  <div className="text-[10px] font-bold uppercase text-emerald-600 dark:text-emerald-300">
-                    Legit Official Result ({swertresLatestOfficialResult.drawTime})
-                  </div>
-                  <div className="text-xl font-mono font-black tracking-[0.25em] text-emerald-600 dark:text-emerald-300">
-                    {swertresLatestOfficialResult.digits}
-                  </div>
-                </div>
-                {currentUser.role === 'admin' && (
-                  <button
-                    type="button"
-                    disabled={publishingSwertres}
-                    onClick={() => void handlePublishOfficialSwertresResult()}
-                    className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 shadow transition disabled:opacity-50"
-                  >
-                    <Megaphone className="w-4 h-4" />
-                    <span>{publishingSwertres ? 'Posting...' : 'Publish Result & Credit Winners'}</span>
-                  </button>
-                )}
-              </div>
-            </div>
+            )}
 
             <div className={`p-6 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} shadow-lg space-y-6`}>
               <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -1257,9 +1640,10 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                   </div>
                   <button
                     type="submit"
-                    className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-sm shadow-md transition"
+                    disabled={!age18Confirmed}
+                    className="w-full sm:w-auto px-6 py-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-sm shadow-md transition disabled:opacity-45 disabled:cursor-not-allowed"
                   >
-                    Place Bet (₱{betAmount})
+                    {age18Confirmed ? `Place Bet (₱${betAmount})` : 'Check 18+ Reminder Above'}
                   </button>
                 </div>
               </form>
@@ -1386,35 +1770,45 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
               <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
                 <h3 className={`text-base font-extrabold ${theme.textMain} flex items-center gap-2`}>
                   <History className="w-4 h-4 text-emerald-500" />
-                  Last Week All Swertres Draw Results (Past 7 Days)
+                  Last 5 Days Official PCSO Swertres &amp; 2D Results (With Exact Dates)
                 </h3>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 font-bold">
-                        <th className="py-2 px-3">Date</th>
-                        <th className="py-2 px-3">2:00 PM Draw</th>
-                        <th className="py-2 px-3">5:00 PM Draw</th>
-                        <th className="py-2 px-3">9:00 PM Draw</th>
+                        <th className="py-2 px-3">Draw Date</th>
+                        <th className="py-2 px-3">3D · 2:00 PM</th>
+                        <th className="py-2 px-3">3D · 5:00 PM</th>
+                        <th className="py-2 px-3">3D · 9:00 PM</th>
+                        <th className="py-2 px-3">2D (EZ2) · 2PM / 5PM / 9PM</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50">
-                      {[
-                        { date: 'Yesterday', d2: '4-8-2', d5: '7-1-9', d9: '3-5-6' },
-                        { date: '2 Days Ago', d2: '1-9-0', d5: '8-4-3', d9: '2-7-5' },
-                        { date: '3 Days Ago', d2: '6-2-8', d5: '3-0-4', d9: '9-1-7' },
-                        { date: '4 Days Ago', d2: '5-7-1', d5: '2-8-6', d9: '4-3-0' },
-                        { date: '5 Days Ago', d2: '9-3-5', d5: '6-9-2', d9: '1-8-4' },
-                        { date: '6 Days Ago', d2: '2-4-7', d5: '5-1-0', d9: '8-6-9' },
-                        { date: '7 Days Ago (Last Week)', d2: '8-5-3', d5: '4-7-1', d9: '6-2-0' },
-                      ].map((row, idx) => (
-                        <tr key={idx} className={theme.textMain}>
-                          <td className="py-2.5 px-3 font-semibold">{row.date}</td>
-                          <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">{row.d2}</td>
-                          <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">{row.d5}</td>
-                          <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">{row.d9}</td>
+                      {(pcsoSnapshot?.last5DaysCombined || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className={`py-5 text-center ${theme.textMuted}`}>
+                            {pcsoLoading ? 'Loading live PCSO 5-day history...' : 'Tap Refresh above to load live PCSO 5-day history.'}
+                          </td>
                         </tr>
-                      ))}
+                      ) : (
+                        (pcsoSnapshot?.last5DaysCombined || []).map((day) => (
+                          <tr key={day.isoDate} className={theme.textMain}>
+                            <td className="py-2.5 px-3 font-bold whitespace-nowrap">{day.date}</td>
+                            <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                              {day.swertres.draw2pm || '—'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                              {day.swertres.draw5pm || '—'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-extrabold text-emerald-600 dark:text-emerald-400">
+                              {day.swertres.draw9pm || 'Stand by'}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono font-bold text-blue-600 dark:text-sky-400 whitespace-nowrap">
+                              {day.ez2.draw2pm || '—'} · {day.ez2.draw5pm || '—'} · {day.ez2.draw9pm || 'Stand by'}
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -1646,10 +2040,11 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                     <div className="pt-1">
                       <button
                         type="submit"
-                        className="w-full py-3 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white font-extrabold text-sm shadow-md transition flex items-center justify-center gap-2"
+                        disabled={!age18Confirmed}
+                        className="w-full py-3 rounded-xl bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-700 hover:to-amber-700 text-white font-extrabold text-sm shadow-md transition flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <Coins className="w-4 h-4" />
-                        Place ₱{topupAmount.toLocaleString()} Bet on {selectedTeam.name}
+                        {age18Confirmed ? `Place ₱${topupAmount.toLocaleString()} Bet on ${selectedTeam.name}` : 'Check 18+ Reminder Above'}
                       </button>
                     </div>
                   </form>
@@ -1839,18 +2234,35 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
 
       {/* 4. TONG-ITS TAB (COMING SOON · INTERACTIVE TABLE) */}
       {activeSubTab === 'tongits' && (
-        <TongitsGamePanel
-          currentUser={currentUser}
-          playerCoins={score}
-          onCoinsChange={(delta, reason) => {
-            setScore((prev) => Math.max(0, Math.round((prev + delta) * 100) / 100));
-            setNotice(reason);
-            setTimeout(() => setNotice(null), 4000);
-          }}
-          onRecordAdminTong={(amount, source) => recordAdminTong(amount, `Tong-its: ${source}`)}
-          onOpenTopUp={onNavigatePaymentTerminal}
-          onExit={() => setActiveSubTab('arcade')}
-        />
+        age18Confirmed ? (
+          <TongitsGamePanel
+            currentUser={currentUser}
+            playerCoins={score}
+            onCoinsChange={(delta, reason) => {
+              setScore((prev) => Math.max(0, Math.round((prev + delta) * 100) / 100));
+              setNotice(reason);
+              setTimeout(() => setNotice(null), 4000);
+            }}
+            onRecordAdminTong={(amount, source) => recordAdminTong(amount, `Tong-its: ${source}`)}
+            onOpenTopUp={onNavigatePaymentTerminal}
+            onExit={() => setActiveSubTab('arcade')}
+          />
+        ) : (
+          <div className={`p-8 rounded-2xl border ${theme.cardBg} ${theme.cardBorder} text-center space-y-4`}>
+            <ShieldAlert className="w-10 h-10 text-amber-500 mx-auto" />
+            <h3 className={`text-base font-extrabold ${theme.textMain}`}>18+ Age Confirmation Required</h3>
+            <div className="max-w-md mx-auto text-left">
+              <Age18ConsentBanner
+                userId={currentUser.id}
+                authToken={authToken || undefined}
+                confirmed={age18Confirmed}
+                onConfirmed={() => setAge18Confirmed(true)}
+                firstSentence="I confirm that I am at least 18 years old."
+                fullDetails="If you are below 18 years of age, you are reminded not to play Tong-its. Check this box to confirm and unlock the table."
+              />
+            </div>
+          </div>
+        )
       )}
     </div>
   );

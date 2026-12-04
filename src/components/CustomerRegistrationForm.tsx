@@ -4,6 +4,7 @@ import {
   Eye,
   EyeOff,
   FileCheck2,
+  Gift,
   ImagePlus,
   Loader2,
   Lock,
@@ -12,6 +13,11 @@ import {
   Upload,
   User,
 } from 'lucide-react';
+import {
+  capturePendingReferralCodeFromUrl,
+  getOrCreateClientDeviceId,
+  sanitizeReferralCodeInput,
+} from '../utils/deviceFingerprint';
 
 export interface CustomerRegistrationPayload {
   name: string;
@@ -19,6 +25,8 @@ export interface CustomerRegistrationPayload {
   phone: string;
   pin: string;
   otpCode: string;
+  referralCode?: string;
+  deviceId?: string;
   privateValidIdAssetId?: string;
   privateRealAvatarAssetId?: string;
   privacyConsentAccepted: boolean;
@@ -46,6 +54,8 @@ export const CustomerRegistrationForm: React.FC<CustomerRegistrationFormProps> =
   const [otpRequested, setOtpRequested] = useState(false);
   const [pin, setPin] = useState('');
   const [showPin, setShowPin] = useState(false);
+  const [referralCode, setReferralCode] = useState<string>(() => capturePendingReferralCodeFromUrl());
+  const [referralDetectedFromLink] = useState<boolean>(() => Boolean(capturePendingReferralCodeFromUrl()));
 
   const [avatarAssetId, setAvatarAssetId] = useState<string>('');
   const [avatarFileName, setAvatarFileName] = useState<string>('');
@@ -156,6 +166,8 @@ export const CustomerRegistrationForm: React.FC<CustomerRegistrationFormProps> =
       phone: phone.trim(),
       pin: pin.trim(),
       otpCode: otpCode.trim(),
+      referralCode: sanitizeReferralCodeInput(referralCode) || undefined,
+      deviceId: getOrCreateClientDeviceId(),
       privateValidIdAssetId: validIdAssetId || undefined,
       privateRealAvatarAssetId: avatarAssetId || undefined,
       privacyConsentAccepted: privacyConsent,
@@ -304,6 +316,33 @@ export const CustomerRegistrationForm: React.FC<CustomerRegistrationFormProps> =
             {showPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
         </div>
+      </div>
+
+      {/* Invite Referral Code (Optional — Auto-filled when visiting ?ref=CODE) */}
+      <div>
+        <label
+          htmlFor="reg-referral-code"
+          className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1"
+        >
+          Invite Referral Code <span className="text-slate-400 font-normal">(Optional)</span>
+        </label>
+        <div className="relative">
+          <Gift className="w-4 h-4 text-amber-600 dark:text-amber-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            id="reg-referral-code"
+            type="text"
+            maxLength={24}
+            value={referralCode}
+            onChange={(e) => setReferralCode(sanitizeReferralCodeInput(e.target.value))}
+            placeholder="e.g. CHOY-8X2K9P"
+            className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-sm font-mono uppercase tracking-wider text-slate-900 dark:text-white placeholder:text-slate-400 placeholder:normal-case placeholder:tracking-normal focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+        </div>
+        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+          {referralDetectedFromLink && referralCode
+            ? 'Invite code applied from your referral link. Verified automatically on a unique device and IP.'
+            : 'Enter a friend’s invite code if you were referred (1 valid reward per unique device & IP).'}
+        </p>
       </div>
 
       {/* Private Storage Uploads: Profile Picture & Valid ID */}

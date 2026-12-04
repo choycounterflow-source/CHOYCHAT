@@ -25,14 +25,27 @@ import {
   CustomerRegistrationForm,
   type CustomerRegistrationPayload,
 } from './CustomerRegistrationForm';
+import { capturePendingReferralCodeFromUrl } from '../utils/deviceFingerprint';
 import { PWAInstallButton } from './PWAInstallButton';
 import { OfflineIndicator } from './OfflineIndicator';
+import { PromoAdKitPanel } from './PromoAdKitPanel';
+import promoAllInOneImg from '../assets/images/promo_poster_allinone_1796099796317.jpg';
+import promoRewardsImg from '../assets/images/promo_poster_rewards_1796099796971.jpg';
+import promoStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
+
+export type PublicBlogCategory =
+  | 'CHOY CHAT'
+  | 'CHOYFOOD'
+  | 'CHOY INVEST'
+  | 'CHOY DTR COMPUTE'
+  | 'CHOY LOAN'
+  | 'CHOY GAMES';
 
 export interface PublicBlogPost {
   id: string;
   slug: string;
   title: string;
-  category: 'Delivery Tips' | 'Restaurant Spotlight' | 'Rider Stories' | 'Safety & Privacy';
+  category: PublicBlogCategory;
   excerpt: string;
   content: string;
   author: string;
@@ -40,6 +53,57 @@ export interface PublicBlogPost {
   readTimeMinutes: number;
   publishedAt: string;
 }
+
+const BLOG_CATEGORIES: PublicBlogCategory[] = [
+  'CHOY CHAT',
+  'CHOYFOOD',
+  'CHOY INVEST',
+  'CHOY DTR COMPUTE',
+  'CHOY LOAN',
+  'CHOY GAMES',
+];
+
+const BLOG_CATEGORY_META: Record<
+  PublicBlogCategory,
+  { issue: string; subtitle: string; accentClass: string; ctaLabel: string }
+> = {
+  'CHOY CHAT': {
+    issue: '01',
+    subtitle: 'Messaging · HD Video Calls · Community Feed',
+    accentClass: 'text-[#0D4F2B] dark:text-emerald-400',
+    ctaLabel: 'Open CHOY CHAT',
+  },
+  CHOYFOOD: {
+    issue: '02',
+    subtitle: 'Local Kitchens · Hot Delivery · Barkada Orders',
+    accentClass: 'text-[#EA580C] dark:text-orange-400',
+    ctaLabel: 'Order on CHOYFOOD',
+  },
+  'CHOY INVEST': {
+    issue: '03',
+    subtitle: 'Savings Plans · Yield Tracking · Portfolio Growth',
+    accentClass: 'text-teal-700 dark:text-teal-400',
+    ctaLabel: 'Explore CHOY INVEST',
+  },
+  'CHOY DTR COMPUTE': {
+    issue: '04',
+    subtitle: 'Daily Time Records · Overtime · Payroll Clarity',
+    accentClass: 'text-indigo-700 dark:text-indigo-400',
+    ctaLabel: 'Use CHOY DTR COMPUTE',
+  },
+  'CHOY LOAN': {
+    issue: '05',
+    subtitle: 'Community Credit · Amortization · PDF Receipts',
+    accentClass: 'text-amber-700 dark:text-amber-400',
+    ctaLabel: 'View CHOY LOAN',
+  },
+  'CHOY GAMES': {
+    issue: '06',
+    subtitle: 'Tong-Its Swipe Play · Live Swertres Draws',
+    accentClass: 'text-rose-700 dark:text-rose-400',
+    ctaLabel: 'Play CHOY GAMES',
+  },
+};
 
 export interface FeaturedFoodDish {
   id: string;
@@ -92,88 +156,88 @@ const FALLBACK_FEATURED_FOOD: FeaturedFoodDish[] = [
 
 const FALLBACK_PUBLIC_ARTICLES: PublicBlogPost[] = [
   {
-    id: 'blog_1',
-    slug: 'welcome-to-choy-chat-message-loved-ones-video-call-and-order-foodplay',
-    title: 'Welcome to Choy Chat: Message Loved Ones, HD Video Call, and Order in FoodPlay Directly When Hungry',
-    category: 'Restaurant Spotlight',
+    id: 'blog_choy_chat',
+    slug: 'choy-chat-real-time-messaging-hd-video-calls-and-community-feed',
+    title: 'CHOY CHAT: Private Neighborhood Messaging, HD Video Calls, and Live Community Feeds',
+    category: 'CHOY CHAT',
     excerpt:
-      'Choy Chat is your all-in-one community app where you message your loved ones, enjoy crystal-clear video calls, and order delicious meals directly in FoodPlay when you are hungry.',
+      'Stay close to family, coworkers, and your local community with instant messaging, crystal-clear video calls, voice notes, and a privacy-first display name system.',
     content:
-      'Choy Chat was created to bring everyone closer together. Here, you can message your loved ones instantly, catch up face-to-face with HD video calls, share special moments on your newsfeed, and stay connected all day long.\n\nAnd when hunger strikes while chatting or working, you never have to leave the app! You can order in FoodPlay (Choy Chat Food Store) directly—selecting your favorite local comfort foods, sizzling dishes, and refreshing drinks for instant delivery straight to your doorstep.\n\nEverything you love is now in one seamless app: chat, video calls, group conversations, and direct food delivery with FoodPlay.',
-    author: 'Choy Chat Editorial Team',
-    coverImage: '/assets/images/hero_local_food_delivery_1795763680017.jpg',
+      'CHOY CHAT was built around a simple promise: staying in touch with the people who matter most should feel fast, personal, and genuinely safe. Whether you are sending a quick morning check-in to family, sharing snapshots on the community newsfeed, or jumping into a face-to-face HD video call, every thread stays synchronized in real time across devices.\n\nUnlike noisy social networks that expose your personal details, CHOY CHAT separates your public Display Name from your encrypted verification profile. Friends and local sellers see only the name and profile photo you choose, while your sensitive verification records stay locked inside our admin-only security vault.\n\nFrom one-on-one conversations and group chats to instant media sharing and conversation cleanup controls, CHOY CHAT serves as the living heart of the entire Choy ecosystem—connecting everyday talk directly to food, savings, work tools, loans, and friendly games.',
+    author: 'Choy Editorial Desk',
+    coverImage: '/assets/images/blog_choy_chat_1795933733557.jpg',
     readTimeMinutes: 4,
-    publishedAt: '2026-11-26T08:00:00.000Z',
+    publishedAt: '2026-11-28T08:00:00.000Z',
   },
   {
-    id: 'blog_2',
-    slug: 'video-calls-and-food-delivery-on-choy-chat',
-    title: 'Catch Up Over HD Video Call on Choy Chat, Then Order in FoodPlay When You Hunger',
-    category: 'Delivery Tips',
+    id: 'blog_choyfood',
+    slug: 'choyfood-fresh-local-kitchens-and-direct-neighborhood-delivery',
+    title: 'CHOYFOOD: Freshly Cooked Neighborhood Favorites Delivered Piping Hot to Your Door',
+    category: 'CHOYFOOD',
     excerpt:
-      'Connect face-to-face with friends and family using Choy Chat video calls, and when everyone gets hungry, order straight from FoodPlay together.',
+      'Discover charcoal-grilled chicken inasal, sizzling pork sisig, savory batchoy, and barkada bilaos cooked by trusted local kitchens and delivered fast while you chat.',
     content:
-      'Nothing beats seeing your loved ones smile across the screen. With Choy Chat’s built-in HD video calling, you can share stories, laugh together, and plan your day in real-time.\n\nWhen your conversation gets long and hunger kicks in, you can order in FoodPlay directly without switching apps. Browse local kitchens, pick your favorite meals, and enjoy hot food delivered while your chat continues.\n\nChoy Chat and FoodPlay make connecting with family and satisfying your cravings effortless.',
-    author: 'Choy Chat Food Desk',
-    coverImage: '/assets/images/blog_restaurant_kitchen_1795763680437.jpg',
+      'Hunger rarely waits until you finish your conversation. With CHOYFOOD built directly into the Choy platform, you can browse freshly cooked dishes from verified neighborhood kitchens without juggling extra apps or hidden platform markups.\n\nEvery partner kitchen prepares meals to order—packing crispy favorites in vented containers and keeping rich broths separate from noodles so every bite arrives just as the chef intended. Live order tracking and direct chat with community riders make gate landmarks and special requests effortless.\n\nPair your meal with Choy Wallet cashless checkout or QR pay for instant confirmation, whether you are ordering a solo lunch at work or coordinating a weekend barkada bilao for the whole family.',
+    author: 'ChoyFood Culinary Desk',
+    coverImage: '/assets/images/blog_choyfood_1795933734372.jpg',
+    readTimeMinutes: 4,
+    publishedAt: '2026-11-27T09:30:00.000Z',
+  },
+  {
+    id: 'blog_choy_invest',
+    slug: 'choy-invest-transparent-community-plans-and-steady-growth',
+    title: 'CHOY INVEST: Building Steady Everyday Wealth with Transparent Portfolio Tracking',
+    category: 'CHOY INVEST',
+    excerpt:
+      'Put your idle savings to work through clear, easy-to-follow investment plans, transparent yield schedules, and real-time portfolio growth visibility inside your Choy account.',
+    content:
+      'Growing your hard-earned money should never require confusing jargon or opaque spreadsheets. CHOY INVEST brings disciplined saving and structured investment plans right into the dashboard you already use every day.\n\nMembers can compare available plans side by side, review lock-in durations and projected returns up front, and monitor active holdings with clear payout timelines. Every deposit, maturity date, and earned return is recorded in an auditable ledger so you always know where your funds stand.\n\nWhether you are setting aside a portion of your monthly paycheck or reinvesting side-business earnings, CHOY INVEST helps turn consistent small contributions into meaningful long-term financial momentum.',
+    author: 'Choy Wealth & Markets Desk',
+    coverImage: '/assets/images/blog_choy_invest_1795933736095.jpg',
     readTimeMinutes: 5,
-    publishedAt: '2026-11-25T09:30:00.000Z',
+    publishedAt: '2026-11-26T10:15:00.000Z',
   },
   {
-    id: 'blog_3',
-    slug: 'group-chats-and-foodplay-ordering-for-barkada',
-    title: 'Group Chats, Video Calls, and Direct FoodPlay Ordering for the Whole Barkada',
-    category: 'Restaurant Spotlight',
+    id: 'blog_choy_dtr_compute',
+    slug: 'choy-dtr-compute-accurate-daily-time-records-and-instant-payroll',
+    title: 'CHOY DTR COMPUTE: Effortless Daily Time Records, Overtime Math, and Clean Payroll Summaries',
+    category: 'CHOY DTR COMPUTE',
     excerpt:
-      'Coordinate hangouts in Choy Chat group chats, start a video call, and order in FoodPlay directly when everyone is hungry.',
+      'Eliminate manual timesheet errors with automatic daily hours tracking, late and overtime calculation, shift logs, and export-ready pay period breakdowns.',
     content:
-      'Planning a barkada get-together or family feast is easy with Choy Chat. Set up group chats, chat with everyone at once, or jump into a group video call.\n\nWhen the group gets hungry during your chat, you can order in FoodPlay directly from your favorite local kitchens. No need to argue about where to order or switch between different apps.\n\nFrom chatting and video calling to direct food delivery with FoodPlay, Choy Chat handles all your daily needs in one place.',
-    author: 'Choy Chat Community Team',
-    coverImage: '/assets/images/blog_packaging_tips_1795763682155.jpg',
+      'Tracking daily time-in, time-out, breaks, and overtime on paper notebooks or fragile spreadsheets costs teams hours every payday. CHOY DTR COMPUTE streamlines attendance logging and wage computation into a single reliable workspace.\n\nRecord morning and afternoon shifts, automatically calculate regular hours, overtime differentials, rest-day rates, and deductions, and review clean cutoff summaries before payroll day arrives. Both individual workers verifying their own pay and small business owners managing staff rosters gain total clarity.\n\nWith synchronized cloud storage and clear daily breakdowns, CHOY DTR COMPUTE ensures every minute worked is accurately counted and transparently paid.',
+    author: 'Choy Productivity Desk',
+    coverImage: '/assets/images/blog_choy_dtr_compute_1795933737355.jpg',
     readTimeMinutes: 4,
-    publishedAt: '2026-11-24T11:00:00.000Z',
+    publishedAt: '2026-11-25T11:00:00.000Z',
   },
   {
-    id: 'blog_4',
-    slug: 'meet-the-riders-bringing-foodplay-meals-fast',
-    title: 'Fast Delivery from FoodPlay While You Chat with Loved Ones on Choy Chat',
-    category: 'Rider Stories',
+    id: 'blog_choy_loan',
+    slug: 'choy-loan-fair-community-credit-amortization-and-smart-reminders',
+    title: 'CHOY LOAN: Transparent Community Lending with Clear Calculators, Amortization, and PDF Receipts',
+    category: 'CHOY LOAN',
     excerpt:
-      'Our dedicated riders bring your FoodPlay orders fast while you enjoy messaging and video calling your loved ones on Choy Chat.',
+      'Access flexible 30 to 60-day community loans with 2% interest every 5 days (3% per 5 days beyond 30 days), balance paydown charts, 3-day due reminders, and downloadable PDF receipts.',
     content:
-      'While you are busy messaging your loved ones or catching up on video calls, our trusted delivery riders are making sure your FoodPlay orders arrive hot and fresh.\n\nWith verified accounts, secure chats, and insulated thermal boxes, Choy Chat and FoodPlay ensure every meal gets to your table safely and quickly.\n\nStay connected, chat all day, and order in FoodPlay whenever hunger strikes.',
-    author: 'Choy Chat Rider Community',
-    coverImage: '/assets/images/blog_delivery_rider_1795763682277.jpg',
+      'Unexpected bills, small-business restocking, and family milestones sometimes call for quick, trustworthy financial support. CHOY LOAN replaces guesswork with complete transparency from the very first calculation to the final paid installment.\n\nBefore applying, borrowers can test loan amounts and terms using the built-in Monthly Loan Payment Calculator. Once active, the Loan Payment History dashboard provides an interactive balance paydown chart, a full projected amortization schedule, recurring 3-day due-date alerts, and one-click official PDF receipts for every payment made.\n\nBacked by verified Philippine ID onboarding, direct bank or GCash QR settlement, and clear admin review, CHOY LOAN makes responsible borrowing straightforward and stress-free.',
+    author: 'Choy Finance & Credit Desk',
+    coverImage: '/assets/images/blog_choy_loan_1795933737827.jpg',
+    readTimeMinutes: 5,
+    publishedAt: '2026-11-24T08:45:00.000Z',
+  },
+  {
+    id: 'blog_choy_games',
+    slug: 'choy-games-tong-its-swipe-sorting-and-live-swertres-billiard-draws',
+    title: 'CHOY GAMES: Classic Tong-Its Card Action and Live Swertres Billiard-Ball Draws',
+    category: 'CHOY GAMES',
+    excerpt:
+      'Unwind with friends through smooth swipe-to-swap Tong-Its card play, smart group sorting, and authentic billiard-ball Swertres draw results updated with exact timestamps.',
+    content:
+      'Every great community needs a place to relax, share friendly competition, and celebrate lucky wins together. CHOY GAMES brings beloved Filipino pastimes directly into your Choy dashboard with crisp visuals and responsive controls.\n\nChallenge friends or practice your strategy in Tong-Its featuring intuitive swipe card swapping and one-tap group sorting so your hand is always organized for melds and sapaw plays. Meanwhile, follow live Swertres draws presented in vibrant billiard-ball style with exact draw dates and timestamps published cleanly on the community feed.\n\nWhether you have five minutes on a coffee break or a lively evening with the barkada, CHOY GAMES keeps the fun fair, social, and always one tap away.',
+    author: 'Choy Games & Community Desk',
+    coverImage: '/assets/images/blog_choy_games_1795933738609.jpg',
     readTimeMinutes: 4,
-    publishedAt: '2026-11-22T10:15:00.000Z',
-  },
-  {
-    id: 'blog_5',
-    slug: 'tips-for-smooth-choy-chat-experience-and-foodplay-ordering',
-    title: 'Top Tips for Messaging Loved Ones and Ordering in FoodPlay on Choy Chat',
-    category: 'Delivery Tips',
-    excerpt:
-      'Make the most of Choy Chat messaging, video calls, and direct FoodPlay food ordering with these simple tips.',
-    content:
-      'Get the best experience on Choy Chat by keeping your app updated. Send photos, voice notes, and make smooth video calls to your loved ones anytime.\n\nWhen you hunger during long conversations, tap over to FoodPlay to order fresh meals instantly with Choy Wallet cashless checkout.\n\nChat, call, and eat—all in one place with Choy Chat and FoodPlay.',
-    author: 'Choy Chat Support',
-    coverImage: '/assets/images/blog_packaging_tips_1795763682155.jpg',
-    readTimeMinutes: 3,
-    publishedAt: '2026-11-20T08:00:00.000Z',
-  },
-  {
-    id: 'blog_6',
-    slug: 'safe-messaging-and-secure-foodplay-ordering-on-choy-chat',
-    title: 'Safe Messaging, Video Calls, and Secure FoodPlay Ordering on Choy Chat',
-    category: 'Safety & Privacy',
-    excerpt:
-      'Enjoy secure messaging, private video calls, and safe FoodPlay food ordering backed by Choy Chat privacy protection.',
-    content:
-      'Your privacy and security matter. Choy Chat protects your conversations, video calls, and personal details while letting you interact freely with friends and family.\n\nWhen you order in FoodPlay directly, your payments and delivery details are secure, and your legal real name is safely protected in our encrypted vault.\n\nMessage your loved ones, enjoy video calls, and order in FoodPlay with complete peace of mind on Choy Chat.',
-    author: 'Choy Chat Trust & Safety',
-    coverImage: '/assets/images/hero_local_food_delivery_1795763680017.jpg',
-    readTimeMinutes: 3,
-    publishedAt: '2026-11-18T14:00:00.000Z',
+    publishedAt: '2026-11-23T14:00:00.000Z',
   },
 ];
 
@@ -226,8 +290,16 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
   onFirstRunAdminSubmit,
   onCustomerRegisterSubmit,
 }) => {
-  const [page, setPage] = useState<PublicPageId>('home');
+  const [page, setPage] = useState<PublicPageId>(() =>
+    capturePendingReferralCodeFromUrl() ? 'auth' : 'home'
+  );
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    if (capturePendingReferralCodeFromUrl()) {
+      setAuthMode('register');
+    }
+  }, [setAuthMode]);
   const [articles, setArticles] = useState<PublicBlogPost[]>(FALLBACK_PUBLIC_ARTICLES);
   const [featuredFood, setFeaturedFood] = useState<FeaturedFoodDish[]>(FALLBACK_FEATURED_FOOD);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -254,23 +326,28 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data && Array.isArray(data.posts) && data.posts.length > 0) {
-          const normalized: PublicBlogPost[] = data.posts.map((p: Record<string, unknown>) => ({
-            id: String(p.id || ''),
-            slug: String(p.slug || ''),
-            title: String(p.title || ''),
-            category: (p.category as PublicBlogPost['category']) || 'Delivery Tips',
-            excerpt: String(p.excerpt || ''),
-            content: Array.isArray(p.content)
-              ? p.content.map((para) => String(para || '').trim()).filter(Boolean).join('\n\n')
-              : String(p.content || ''),
-            author: String(p.author || 'Choy Chat Editorial Team'),
-            coverImage: String(p.coverImage || '/assets/images/hero_local_food_delivery_1795763680017.jpg').replace(
-              /^\/src\/assets\/images\//,
-              '/assets/images/'
-            ),
-            readTimeMinutes: Number(p.readTimeMinutes ?? p.readTimeMin ?? 4) || 4,
-            publishedAt: String(p.publishedAt || new Date().toISOString()),
-          }));
+          const normalized: PublicBlogPost[] = data.posts.map((p: Record<string, unknown>) => {
+            const rawCat = String(p.category || 'CHOY CHAT') as PublicBlogCategory;
+            const validCat: PublicBlogCategory = BLOG_CATEGORIES.includes(rawCat)
+              ? rawCat
+              : 'CHOY CHAT';
+            return {
+              id: String(p.id || ''),
+              slug: String(p.slug || ''),
+              title: String(p.title || ''),
+              category: validCat,
+              excerpt: String(p.excerpt || ''),
+              content: Array.isArray(p.content)
+                ? p.content.map((para) => String(para || '').trim()).filter(Boolean).join('\n\n')
+                : String(p.content || ''),
+              author: String(p.author || 'Choy Editorial Desk'),
+              coverImage: String(
+                p.coverImage || '/assets/images/blog_choy_chat_1795933733557.jpg'
+              ).replace(/^\/src\/assets\/images\//, '/assets/images/'),
+              readTimeMinutes: Number(p.readTimeMinutes ?? p.readTimeMin ?? 4) || 4,
+              publishedAt: String(p.publishedAt || new Date().toISOString()),
+            };
+          });
           setArticles(normalized);
         }
         if (data && Array.isArray(data.featuredFood) && data.featuredFood.length > 0) {
@@ -280,12 +357,20 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
       .catch(() => {});
   }, []);
 
-  const categories = ['All', 'Delivery Tips', 'Restaurant Spotlight', 'Rider Stories', 'Safety & Privacy'];
+  const categories: Array<'All' | PublicBlogCategory> = ['All', ...BLOG_CATEGORIES];
 
   const filteredArticles = useMemo(() => {
     if (selectedCategory === 'All') return articles;
     return articles.filter((a) => a.category === selectedCategory);
   }, [articles, selectedCategory]);
+
+  const openBlogByCategory = (cat: 'All' | PublicBlogCategory) => {
+    setSelectedCategory(cat);
+    setSelectedArticle(null);
+    setPage('blog');
+    setMobileNavOpen(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const navigateTo = (target: PublicPageId, authDefault?: 'login' | 'register') => {
     setPage(target);
@@ -356,11 +441,11 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
 
   return (
     <div
-      className="min-h-screen bg-[#FAF9F6] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col"
+      className="min-h-screen bg-[#FAF9F6] dark:bg-[#040717] text-slate-900 dark:text-slate-100 flex flex-col"
       style={{ fontFamily: "'DM Sans', system-ui, -apple-system, sans-serif" }}
     >
       {/* Semantic Header — Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 h-16 bg-[#FAF9F6]/95 dark:bg-slate-950/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+      <header className="sticky top-0 z-40 h-16 bg-[#FAF9F6]/95 dark:bg-[#060C1F]/95 backdrop-blur border-b border-slate-200 dark:border-[#1A294B]">
         <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
           {/* Left: Single-element brand wordmark */}
           <button
@@ -368,9 +453,11 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
             onClick={() => navigateTo('home')}
             className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
           >
-            <span className="w-8 h-8 rounded-lg bg-[#0D4F2B] text-white font-extrabold text-sm flex items-center justify-center">
-              C
-            </span>
+            <img
+              src="/pwa-192x192.png"
+              alt="Choy Chat"
+              className="w-8 h-8 rounded-lg object-cover border border-blue-500/45 shadow-xs"
+            />
             <span
               className="text-lg font-extrabold tracking-tight text-slate-950 dark:text-white"
               style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
@@ -478,55 +565,54 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
                 <div className="lg:col-span-6 space-y-6">
                   <p className="text-xs font-semibold uppercase tracking-widest text-[#0D4F2B] dark:text-emerald-400">
-                    Local Food Delivery · Neighborhood Marketplace · Private Messaging
+                    Private Chat · Local Food · Choy Wallet · CHOY STORE Rewards
                   </p>
                   <h1
-                    className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.1] text-slate-950 dark:text-white"
+                    className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.08] text-slate-950 dark:text-white text-balance"
                     style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
                   >
-                    Fresh meals from local kitchens, delivered with privacy first.
+                    Chat, order local food, and earn real rewards in one fast app.
                   </h1>
                   <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-                    Choy Chat connects households, independent neighborhood restaurants, and trusted local riders in one fast web app. Order with a public Display Name while your legal verification stays encrypted and admin-only.
+                    Choy Chat brings private messaging, HD video calls, neighborhood kitchens, Choy Wallet, and CHOY STORE gift redemptions together—plus automatic Invite &amp; Earn coins and free VIP Crown coupons.
                   </p>
 
                   <div className="flex flex-wrap items-center gap-3 pt-1">
                     <button
                       type="button"
                       onClick={() => navigateTo('auth', 'register')}
-                      className="px-6 py-3 rounded-xl bg-[#EA580C] hover:bg-[#DC4F08] text-white text-sm font-bold inline-flex items-center gap-2 transition"
+                      className="px-6 py-3 rounded-xl bg-[#EA580C] hover:bg-[#DC4F08] text-white text-sm font-bold inline-flex items-center gap-2 whitespace-nowrap transition"
                     >
-                      <span>Create Customer Account</span>
+                      <span>Create Free Account</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateTo('blog')}
-                      className="px-6 py-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:border-slate-400 text-slate-900 dark:text-white text-sm font-semibold inline-flex items-center gap-2 transition"
+                    <a
+                      href="#promo-ad-kit"
+                      className="px-6 py-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 hover:border-slate-400 text-slate-900 dark:text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap transition"
                     >
                       <BookOpen className="w-4 h-4 text-[#0D4F2B] dark:text-emerald-400" />
-                      <span>Read Delivery Guides</span>
-                    </button>
+                      <span>Download Promo Posters</span>
+                    </a>
                   </div>
 
-                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-4 max-w-md">
+                  <div className="pt-4 border-t border-slate-200 dark:border-slate-800 grid grid-cols-3 gap-4 max-w-lg">
+                    <div>
+                      <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
+                        120 CHOY
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">First 3 Invites Reward</div>
+                    </div>
+                    <div>
+                      <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
+                        2 Free
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">1-Mo VIP Crowns (4th &amp; 5th)</div>
+                    </div>
                     <div>
                       <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
                         100%
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Private ID Vault</div>
-                    </div>
-                    <div>
-                      <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
-                        AES-256
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Encrypted Legal Names</div>
-                    </div>
-                    <div>
-                      <div className="text-xl font-extrabold text-slate-950 dark:text-white font-mono tabular-nums">
-                        {articles.length}+
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-slate-400">Local Food Guides</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">Admin-Verified Cash-In</div>
                     </div>
                   </div>
                 </div>
@@ -534,13 +620,136 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
                 <div className="lg:col-span-6">
                   <figure className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 shadow-sm">
                     <img
-                      src="/assets/images/hero_local_food_delivery_1795763680017.jpg"
-                      alt="Fresh local street food counter and delivery bags ready for neighborhood dispatch"
+                      src={promoAllInOneImg}
+                      alt="Friends enjoying freshly cooked local food and drinks while sharing Choy Chat together"
                       referrerPolicy="no-referrer"
-                      className="w-full aspect-video object-cover"
+                      className="w-full aspect-[4/3] object-cover"
                     />
                   </figure>
                 </div>
+              </div>
+            </section>
+
+            {/* Why Customers Switch to Choy Chat — High-Converting Visual Campaign */}
+            <section
+              aria-labelledby="why-join-heading"
+              className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-16 space-y-10"
+            >
+              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-t border-slate-200 dark:border-slate-800 pt-10">
+                <div className="space-y-2 max-w-2xl">
+                  <div className="text-xs font-semibold text-[#0D4F2B] dark:text-emerald-400">
+                    <span>Why Join Choy Chat</span>
+                    <span className="mx-2 text-slate-400" aria-hidden="true">·</span>
+                    <span>Real Rewards</span>
+                    <span className="mx-2 text-slate-400" aria-hidden="true">·</span>
+                    <span>Verified Security</span>
+                  </div>
+                  <h2
+                    id="why-join-heading"
+                    className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white text-balance"
+                    style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                  >
+                    More than a messenger—every chat, order, and invite works for you.
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('auth', 'register')}
+                  className="px-5 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap self-start md:self-auto transition"
+                >
+                  <span>Join Choy Chat Free</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Asymmetric 2-Column Proof Grid: Invite & Earn + CHOY STORE */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+                {/* Left Marquee Card (7 cols): Invite & Earn Reward Ladder */}
+                <div className="lg:col-span-7 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between">
+                  <div className="relative aspect-[16/9] bg-slate-900 overflow-hidden">
+                    <img
+                      src={promoRewardsImg}
+                      alt="Gold Choy reward coins and emerald metallic VIP Crown card on dark stone"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/40 to-transparent" />
+                    <div className="absolute bottom-4 left-5 right-5 space-y-1">
+                      <div className="text-xs font-semibold text-amber-300">
+                        01. Invite &amp; Earn · Automatic Achievement Table
+                      </div>
+                      <h3
+                        className="text-xl sm:text-2xl font-extrabold text-white text-balance"
+                        style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                      >
+                        Invite 5 Friends, Claim 120 Coins &amp; 2 Free Monthly VIP Crowns
+                      </h3>
+                    </div>
+                  </div>
+                  <div className="p-5 sm:p-6 space-y-4">
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Every friend who signs up with your code on a unique device automatically unlocks rewards inside your Achievement Table—including Crown coupons you can activate whenever you choose.
+                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      {[
+                        { step: '1st Invite', reward: '20 Coins' },
+                        { step: '2nd Invite', reward: '40 Coins' },
+                        { step: '3rd Invite', reward: '60 Coins' },
+                        { step: '4th Invite', reward: '1-Mo Starter' },
+                        { step: '5th Invite', reward: '1-Mo Enterprise' },
+                      ].map((tier) => (
+                        <div key={tier.step} className="py-1">
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">{tier.step}</div>
+                          <div className="text-xs font-bold font-mono tabular-nums text-slate-950 dark:text-amber-300 mt-0.5">
+                            {tier.reward}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Card (5 cols): CHOY STORE & Verified Desk */}
+                <div className="lg:col-span-5 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between">
+                  <div className="relative aspect-[4/3] bg-slate-900 overflow-hidden">
+                    <img
+                      src={promoStoreImg}
+                      alt="CHOY STORE redeemable rewards including matte tumbler, hoodie, cafe box, and voucher card"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/35 to-transparent" />
+                    <div className="absolute bottom-4 left-5 right-5 space-y-1">
+                      <div className="text-xs font-semibold text-emerald-300">
+                        02. CHOY STORE · Real Redemptions
+                      </div>
+                      <h3
+                        className="text-xl font-extrabold text-white text-balance"
+                        style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                      >
+                        Redeem Coins for Load, GCash Vouchers &amp; Merch
+                      </h3>
+                    </div>
+                  </div>
+                  <div className="p-5 sm:p-6 space-y-3">
+                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                      Exchange Choy Coins directly inside CHOY STORE with live order tracking, unique claim codes, on-duty Agent assistance, and Admin-only official Cash-In receiving accounts.
+                    </p>
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+                      <span className="text-slate-500 dark:text-slate-400">Cash-In Safety</span>
+                      <span className="font-semibold text-[#0D4F2B] dark:text-emerald-400">
+                        Official Admin Account Only
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Embedded Shareable Promo Posters & Copy Kit */}
+              <div id="promo-ad-kit" className="pt-4 scroll-mt-20">
+                <PromoAdKitPanel
+                  onCreateAccount={() => navigateTo('auth', 'register')}
+                />
               </div>
             </section>
 
@@ -597,122 +806,285 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
               </div>
             </section>
 
-            {/* Public SEO Blog & Featured Food Section on Homepage */}
+            {/* Editorial Magazine Blog Section on Homepage — 6 Dedicated Choy Blogs */}
             <section
               aria-labelledby="home-blog-heading"
-              className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-10"
+              className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-16 space-y-12"
             >
-              <div className="flex flex-wrap items-end justify-between gap-4">
-                <div className="space-y-1.5">
-                  <p className="text-xs font-semibold uppercase tracking-widest text-[#EA580C]">
-                    Choy Chat &amp; Food Journal
-                  </p>
-                  <h2
-                    id="home-blog-heading"
-                    className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-950 dark:text-white"
-                    style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
-                  >
-                    Choy Chat Highlights, Must-Try Local Food &amp; Rider Stories
-                  </h2>
-                  <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300">
-                    Explore how Choy Chat connects neighborhood messaging with freshly cooked food delivery, featured local dishes, and community riders.
-                  </p>
+              {/* Editorial Masthead */}
+              <div className="border-t-2 border-slate-950 dark:border-white pt-6 pb-5 border-b border-slate-200 dark:border-slate-800 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
+                  <span>THE CHOY JOURNAL · SIX DEDICATED ECOSYSTEM BLOGS</span>
+                  <span>EDITION 01 · 2026</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => navigateTo('blog')}
-                  className="text-sm font-semibold text-[#0D4F2B] dark:text-emerald-400 hover:underline inline-flex items-center gap-1"
-                >
-                  <span>Browse all {articles.length} articles</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Lead Choy Chat + Food Spotlight Article */}
-              {articles[0] && (
-                <article className="rounded-3xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 grid grid-cols-1 lg:grid-cols-12 shadow-xs">
+                <div className="flex flex-wrap items-end justify-between gap-4">
+                  <div className="space-y-1.5 max-w-2xl">
+                    <h2
+                      id="home-blog-heading"
+                      className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white"
+                      style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                    >
+                      Six Stories Powering Everyday Community Life
+                    </h2>
+                    <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300">
+                      Explore dedicated dispatches covering CHOY CHAT, CHOYFOOD, CHOY INVEST, CHOY DTR COMPUTE, CHOY LOAN, and CHOY GAMES.
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => openArticle(articles[0])}
-                    className="lg:col-span-6 block w-full overflow-hidden bg-slate-100 dark:bg-slate-800 text-left"
+                    onClick={() => openBlogByCategory('All')}
+                    className="text-sm font-semibold text-[#0D4F2B] dark:text-emerald-400 hover:underline inline-flex items-center gap-1.5 pb-1"
                   >
-                    <img
-                      src={articles[0].coverImage}
-                      alt={articles[0].title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full min-h-[240px] aspect-[16/10] lg:aspect-auto object-cover hover:scale-[1.02] transition duration-300"
-                    />
+                    <span>Open Full Journal</span>
+                    <ArrowRight className="w-4 h-4" />
                   </button>
-                  <div className="lg:col-span-6 p-6 sm:p-8 flex flex-col justify-between space-y-5">
-                    <div className="space-y-3">
-                      <div className="text-xs text-slate-500 dark:text-slate-400">
-                        <span className="font-semibold text-[#EA580C]">Choy Chat Spotlight</span>
-                        <span className="mx-1.5">·</span>
-                        <span className="font-semibold text-[#0D4F2B] dark:text-emerald-400">
-                          {articles[0].category}
-                        </span>
-                        <span className="mx-1.5">·</span>
-                        <time dateTime={articles[0].publishedAt}>{formatDate(articles[0].publishedAt)}</time>
-                        <span className="mx-1.5">·</span>
-                        <span>{articles[0].readTimeMinutes} min read</span>
-                      </div>
-                      <h3
-                        className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white leading-tight"
-                        style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                </div>
+
+                {/* 6-Blog Direct Directory Strip (Underline Editorial Tabs, Zero Pills) */}
+                <div className="flex items-center gap-x-6 gap-y-2 flex-wrap pt-2 border-t border-slate-200/80 dark:border-slate-800/80">
+                  {BLOG_CATEGORIES.map((cat) => {
+                    const meta = BLOG_CATEGORY_META[cat];
+                    const matchingArticle = articles.find((a) => a.category === cat);
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => (matchingArticle ? openArticle(matchingArticle) : openBlogByCategory(cat))}
+                        className="group py-1 text-xs font-bold tracking-wider uppercase text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white inline-flex items-center gap-1.5 transition"
                       >
+                        <span className="font-mono text-[11px] text-slate-400 dark:text-slate-500">
+                          {meta.issue}
+                        </span>
+                        <span className="border-b border-transparent group-hover:border-current pb-0.5">
+                          {cat}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Cover Story Spread (01 — CHOY CHAT) */}
+              {articles[0] && (() => {
+                const lead = articles[0];
+                const leadMeta = BLOG_CATEGORY_META[lead.category] || BLOG_CATEGORY_META['CHOY CHAT'];
+                return (
+                  <article className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch border-b border-slate-200 dark:border-slate-800 pb-12">
+                    <button
+                      type="button"
+                      onClick={() => openArticle(lead)}
+                      className="lg:col-span-7 block w-full overflow-hidden rounded-2xl bg-slate-200 dark:bg-slate-800 text-left group"
+                    >
+                      <img
+                        src={lead.coverImage}
+                        alt={lead.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full aspect-[16/9] object-cover group-hover:scale-[1.02] transition duration-500"
+                      />
+                    </button>
+                    <div className="lg:col-span-5 flex flex-col justify-between py-1 space-y-6">
+                      <div className="space-y-4">
+                        <div className="flex items-baseline justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                          <span className={`text-xs font-extrabold uppercase tracking-[0.18em] ${leadMeta.accentClass}`}>
+                            {lead.category}
+                          </span>
+                          <span className="font-mono text-2xl font-light text-slate-300 dark:text-slate-700 tabular-nums">
+                            {leadMeta.issue}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 dark:text-slate-400">
+                          <span>{leadMeta.subtitle}</span>
+                          <span className="mx-2">·</span>
+                          <time dateTime={lead.publishedAt}>{formatDate(lead.publishedAt)}</time>
+                          <span className="mx-2">·</span>
+                          <span>{lead.readTimeMinutes} min read</span>
+                        </p>
+                        <h3
+                          className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white leading-[1.15]"
+                          style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => openArticle(lead)}
+                            className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                          >
+                            {lead.title}
+                          </button>
+                        </h3>
+                        <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
+                          {lead.excerpt}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-slate-200 dark:border-slate-800">
+                        <span className="text-xs text-slate-500 dark:text-slate-400">
+                          By <strong className="font-semibold text-slate-800 dark:text-slate-200">{lead.author}</strong>
+                        </span>
                         <button
                           type="button"
-                          onClick={() => openArticle(articles[0])}
-                          className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                          onClick={() => openArticle(lead)}
+                          className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white hover:text-[#0D4F2B] dark:hover:text-emerald-400 inline-flex items-center gap-1.5 border-b-2 border-slate-950 dark:border-white hover:border-[#0D4F2B] dark:hover:border-emerald-400 pb-0.5 transition"
                         >
-                          {articles[0].title}
+                          <span>Read Dispatch</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
                         </button>
-                      </h3>
-                      <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-                        {articles[0].excerpt}
-                      </p>
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => openArticle(articles[0])}
-                        className="px-5 py-2.5 rounded-xl bg-[#0D4F2B] hover:bg-[#0A3E22] text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
-                      >
-                        <span>Read Choy Chat Feature</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => navigateTo('auth', 'register')}
-                        className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 hover:border-slate-400 text-slate-800 dark:text-slate-200 text-xs font-semibold transition"
-                      >
-                        Order Food on Choy Chat
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              )}
+                  </article>
+                );
+              })()}
 
-              {/* Featured Food Showcase Strip */}
-              <div className="space-y-4">
+              {/* Issues 02 & 03 — Two-Column Feature Spread (CHOYFOOD & CHOY INVEST) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-10 border-b border-slate-200 dark:border-slate-800 pb-12">
+                {articles.slice(1, 3).map((post, idx) => {
+                  const meta = BLOG_CATEGORY_META[post.category] || {
+                    issue: String(idx + 2).padStart(2, '0'),
+                    subtitle: 'Choy Ecosystem',
+                    accentClass: 'text-[#0D4F2B] dark:text-emerald-400',
+                    ctaLabel: 'Explore',
+                  };
+                  return (
+                    <article key={post.id} className="flex flex-col space-y-4 group">
+                      <button
+                        type="button"
+                        onClick={() => openArticle(post)}
+                        className="block w-full overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800 text-left"
+                      >
+                        <img
+                          src={post.coverImage}
+                          alt={post.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full aspect-[16/9] object-cover group-hover:scale-[1.02] transition duration-500"
+                        />
+                      </button>
+                      <div className="flex-1 flex flex-col justify-between space-y-4">
+                        <div className="space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className={`font-extrabold uppercase tracking-[0.16em] ${meta.accentClass}`}>
+                              {meta.issue} · {post.category}
+                            </span>
+                            <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
+                              {post.readTimeMinutes} min read
+                            </span>
+                          </div>
+                          <h3
+                            className="text-xl sm:text-2xl font-bold tracking-tight text-slate-950 dark:text-white leading-snug"
+                            style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => openArticle(post)}
+                              className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                            >
+                              {post.title}
+                            </button>
+                          </h3>
+                          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
+                            {post.excerpt}
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between pt-3 border-t border-slate-200/80 dark:border-slate-800 text-xs">
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {formatDate(post.publishedAt)} · {post.author}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openArticle(post)}
+                            className="font-bold text-slate-900 dark:text-white hover:text-[#0D4F2B] dark:hover:text-emerald-400 inline-flex items-center gap-1"
+                          >
+                            <span>Read</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {/* Issues 04, 05 & 06 — Three-Column Editorial Row (CHOY DTR COMPUTE, CHOY LOAN, CHOY GAMES) */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+                {articles.slice(3, 6).map((post, idx) => {
+                  const meta = BLOG_CATEGORY_META[post.category] || {
+                    issue: String(idx + 4).padStart(2, '0'),
+                    subtitle: 'Choy Ecosystem',
+                    accentClass: 'text-[#0D4F2B] dark:text-emerald-400',
+                    ctaLabel: 'Explore',
+                  };
+                  return (
+                    <article
+                      key={post.id}
+                      className="flex flex-col space-y-3.5 group md:border-r md:last:border-r-0 md:pr-6 md:last:pr-0 border-slate-200 dark:border-slate-800"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openArticle(post)}
+                        className="block w-full overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800 text-left"
+                      >
+                        <img
+                          src={post.coverImage}
+                          alt={post.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full aspect-[16/10] object-cover group-hover:scale-[1.03] transition duration-500"
+                        />
+                      </button>
+                      <div className="flex-1 flex flex-col justify-between space-y-3">
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-extrabold uppercase tracking-[0.16em] flex items-center justify-between gap-2">
+                            <span className={meta.accentClass}>
+                              {meta.issue} · {post.category}
+                            </span>
+                            <span className="font-mono font-normal text-slate-400">
+                              {post.readTimeMinutes}m
+                            </span>
+                          </div>
+                          <h3 className="text-lg font-bold text-slate-950 dark:text-white leading-snug">
+                            <button
+                              type="button"
+                              onClick={() => openArticle(post)}
+                              className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                            >
+                              {post.title}
+                            </button>
+                          </h3>
+                          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
+                            {post.excerpt}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openArticle(post)}
+                          className="text-xs font-bold text-slate-900 dark:text-white hover:text-[#0D4F2B] dark:hover:text-emerald-400 inline-flex items-center gap-1 pt-1"
+                        >
+                          <span>Read full blog</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              {/* CHOYFOOD Live Kitchen Showcase Strip */}
+              <div className="pt-8 border-t border-slate-200 dark:border-slate-800 space-y-4">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
+                    <p className="text-[11px] font-extrabold uppercase tracking-[0.18em] text-[#EA580C]">
+                      CHOYFOOD LIVE MENU PREVIEW
+                    </p>
                     <h3
                       className="text-xl font-bold text-slate-950 dark:text-white"
                       style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
                     >
-                      Featured Food on Choy Chat
+                      Fresh Dishes Ready to Order Inside CHOYFOOD
                     </h3>
-                    <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                      Freshly cooked favorites available inside the Choy Chat Food Store after sign-in.
-                    </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => navigateTo('auth', 'register')}
                     className="text-xs font-semibold text-[#EA580C] hover:underline inline-flex items-center gap-1"
                   >
-                    <span>Open Food Store</span>
+                    <span>Sign In to Order</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -721,7 +1093,7 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
                   {featuredFood.slice(0, 4).map((dish) => (
                     <article
                       key={dish.id}
-                      className="rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col"
+                      className="rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col"
                     >
                       <img
                         src={dish.imageUrl}
@@ -757,62 +1129,6 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
                     </article>
                   ))}
                 </div>
-              </div>
-
-              {/* Remaining Choy Chat & Food Blog Cards */}
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {articles.slice(1, 7).map((post) => (
-                  <article
-                    key={post.id}
-                    className="rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col hover:border-slate-300 dark:hover:border-slate-700 transition"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => openArticle(post)}
-                      className="block w-full overflow-hidden bg-slate-100 dark:bg-slate-800 text-left"
-                    >
-                      <img
-                        src={post.coverImage}
-                        alt={post.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full aspect-[4/3] object-cover hover:scale-[1.02] transition duration-300"
-                      />
-                    </button>
-                    <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
-                      <div className="space-y-2">
-                        <div className="text-xs text-slate-500 dark:text-slate-400">
-                          <span className="font-semibold text-[#0D4F2B] dark:text-emerald-400">
-                            {post.category}
-                          </span>
-                          <span className="mx-1.5">·</span>
-                          <time dateTime={post.publishedAt}>{formatDate(post.publishedAt)}</time>
-                          <span className="mx-1.5">·</span>
-                          <span>{post.readTimeMinutes} min read</span>
-                        </div>
-                        <h3 className="text-lg font-bold text-slate-950 dark:text-white leading-snug">
-                          <button
-                            type="button"
-                            onClick={() => openArticle(post)}
-                            className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
-                          >
-                            {post.title}
-                          </button>
-                        </h3>
-                        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
-                          {post.excerpt}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => openArticle(post)}
-                        className="text-xs font-semibold text-[#0D4F2B] dark:text-emerald-400 inline-flex items-center gap-1 hover:underline"
-                      >
-                        <span>Read full article</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </article>
-                ))}
               </div>
             </section>
 
@@ -852,231 +1168,634 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
         )}
 
         {/* ================================================================ */}
-        {/* BLOG LISTING & ARTICLE READER                                    */}
+        {/* THE CHOY JOURNAL — EDITORIAL BLOG LISTING & ARTICLE READER        */}
         {/* ================================================================ */}
         {page === 'blog' && (
-          <section className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-8">
-            {selectedArticle ? (
-              <article className="space-y-6">
-                <button
-                  type="button"
-                  onClick={() => setSelectedArticle(null)}
-                  className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0D4F2B] dark:text-emerald-400 hover:underline"
-                >
-                  <ArrowLeft className="w-4 h-4" />
-                  <span>Back to all articles</span>
-                </button>
-
-                <header className="space-y-3">
-                  <div className="text-xs text-slate-500 dark:text-slate-400">
-                    <span className="font-semibold text-[#0D4F2B] dark:text-emerald-400">
-                      {selectedArticle.category}
-                    </span>
-                    <span className="mx-2">·</span>
-                    <time dateTime={selectedArticle.publishedAt}>
-                      {formatDate(selectedArticle.publishedAt)}
-                    </time>
-                    <span className="mx-2">·</span>
-                    <span>{selectedArticle.readTimeMinutes} min read</span>
-                    <span className="mx-2">·</span>
-                    <span>By {selectedArticle.author}</span>
-                  </div>
-                  <h1
-                    className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white leading-tight"
-                    style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
-                  >
-                    {selectedArticle.title}
-                  </h1>
-                  <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed">
-                    {selectedArticle.excerpt}
-                  </p>
-                </header>
-
-                <figure className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900">
-                  <img
-                    src={selectedArticle.coverImage}
-                    alt={selectedArticle.title}
-                    referrerPolicy="no-referrer"
-                    className="w-full max-h-[440px] object-cover"
-                  />
-                </figure>
-
-                <div className="space-y-5 text-base leading-8 text-slate-800 dark:text-slate-200 max-w-3xl">
-                  {selectedArticle.content.split(/\n\n+/).map((para, idx) => (
-                    <p key={idx}>{para}</p>
-                  ))}
-                </div>
-
-                <div className="pt-8 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
-                  <p className="text-sm text-slate-600 dark:text-slate-400">
-                    Want to explore verified local kitchens in your neighborhood?
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => navigateTo('auth', 'register')}
-                    className="px-5 py-2.5 rounded-xl bg-[#0D4F2B] hover:bg-[#0A3E22] text-white text-sm font-semibold transition"
-                  >
-                    Join Choy Chat Free
-                  </button>
-                </div>
-              </article>
-            ) : (
-              <>
-                <header className="space-y-3 border-b border-slate-200 dark:border-slate-800 pb-6">
-                  <p className="text-xs font-semibold uppercase tracking-widest text-[#EA580C]">
-                    Choy Chat &amp; Local Food Journal
-                  </p>
-                  <h1
-                    className="text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950 dark:text-white"
-                    style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
-                  >
-                    Choy Chat Highlights, Fresh Local Food &amp; Community Delivery Stories
-                  </h1>
-                  <p className="text-base text-slate-600 dark:text-slate-300 max-w-2xl">
-                    Discover how Choy Chat unites local messaging, group food ordering, neighborhood comfort dishes, and trusted community riders in one platform.
-                  </p>
-
-                  <div className="flex flex-wrap gap-2 pt-2">
-                    {categories.map((cat) => (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-12">
+            {selectedArticle ? (() => {
+              const activeMeta =
+                BLOG_CATEGORY_META[selectedArticle.category] || BLOG_CATEGORY_META['CHOY CHAT'];
+              const paragraphs = selectedArticle.content.split(/\n\n+/).filter(Boolean);
+              const otherArticles = articles.filter((a) => a.id !== selectedArticle.id).slice(0, 6);
+              return (
+                <article className="space-y-10">
+                  <div className="max-w-3xl mx-auto space-y-6">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
                       <button
-                        key={cat}
                         type="button"
-                        onClick={() => setSelectedCategory(cat)}
-                        className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-                          selectedCategory === cat
-                            ? 'bg-[#0D4F2B] text-white'
-                            : 'bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-slate-400'
-                        }`}
+                        onClick={() => setSelectedArticle(null)}
+                        className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
                       >
-                        {cat}
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>All 6 Ecosystem Blogs</span>
                       </button>
-                    ))}
-                  </div>
-                </header>
+                      <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                        ISSUE {activeMeta.issue} · THE CHOY JOURNAL
+                      </span>
+                    </div>
 
-                {/* Choy Chat Food Highlights inside the Blog Page */}
-                <section aria-labelledby="blog-food-menu-heading" className="space-y-4">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <div>
-                      <h2
-                        id="blog-food-menu-heading"
-                        className="text-xl font-bold text-slate-950 dark:text-white"
+                    <header className="space-y-4">
+                      <div className="text-xs flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500 dark:text-slate-400">
+                        <span className={`font-extrabold uppercase tracking-[0.18em] ${activeMeta.accentClass}`}>
+                          {selectedArticle.category}
+                        </span>
+                        <span>·</span>
+                        <span>{activeMeta.subtitle}</span>
+                      </div>
+
+                      <h1
+                        className="text-3xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white leading-[1.1]"
                         style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
                       >
-                        Featured Food to Order on Choy Chat
-                      </h2>
-                      <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-                        Taste what local partner kitchens are cooking today inside the Choy Chat Food Store.
+                        {selectedArticle.title}
+                      </h1>
+
+                      <p className="text-lg sm:text-xl text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {selectedArticle.excerpt}
+                      </p>
+
+                      <div className="pt-4 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+                        <div>
+                          By <strong className="font-semibold text-slate-900 dark:text-white">{selectedArticle.author}</strong>
+                        </div>
+                        <div className="flex items-center gap-2 font-mono">
+                          <time dateTime={selectedArticle.publishedAt}>
+                            {formatDate(selectedArticle.publishedAt)}
+                          </time>
+                          <span>·</span>
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5" /> {selectedArticle.readTimeMinutes} min read
+                          </span>
+                        </div>
+                      </div>
+                    </header>
+                  </div>
+
+                  <figure className="max-w-5xl mx-auto space-y-2.5">
+                    <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-200 dark:bg-slate-800">
+                      <img
+                        src={selectedArticle.coverImage}
+                        alt={selectedArticle.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full aspect-[16/9] object-cover"
+                      />
+                    </div>
+                    <figcaption className="text-xs text-slate-500 dark:text-slate-400 flex items-center justify-between gap-2 px-1">
+                      <span>{selectedArticle.category} — {activeMeta.subtitle}</span>
+                      <span className="font-mono">Choy Journal Photography</span>
+                    </figcaption>
+                  </figure>
+
+                  <div className="max-w-3xl mx-auto space-y-6 text-base sm:text-lg leading-8 text-slate-800 dark:text-slate-200">
+                    {paragraphs.map((para, idx) => (
+                      <p
+                        key={idx}
+                        className={
+                          idx === 0
+                            ? 'first-letter:text-5xl first-letter:font-extrabold first-letter:float-left first-letter:mr-3 first-letter:mt-1 first-letter:leading-none first-letter:text-[#0D4F2B] dark:first-letter:text-emerald-400'
+                            : ''
+                        }
+                      >
+                        {para}
+                      </p>
+                    ))}
+                  </div>
+
+                  {/* Editorial Callout Bar */}
+                  <div className="max-w-3xl mx-auto pt-8 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <p className={`text-xs font-extrabold uppercase tracking-[0.18em] ${activeMeta.accentClass}`}>
+                        {selectedArticle.category}
+                      </p>
+                      <p className="text-sm text-slate-600 dark:text-slate-300">
+                        Sign in or register free to access {selectedArticle.category} inside your Choy dashboard.
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => navigateTo('auth', 'register')}
-                      className="text-xs font-semibold text-[#EA580C] hover:underline inline-flex items-center gap-1"
+                      className="px-5 py-2.5 rounded-xl bg-[#0D4F2B] hover:bg-[#0A3E22] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-sm font-semibold transition"
                     >
-                      <span>Create Account to Order</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
+                      {activeMeta.ctaLabel}
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    {featuredFood.slice(0, 4).map((dish) => (
-                      <article
-                        key={dish.id}
-                        className="rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col"
-                      >
-                        <img
-                          src={dish.imageUrl}
-                          alt={dish.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full aspect-[4/3] object-cover bg-slate-100 dark:bg-slate-800"
-                        />
-                        <div className="p-3.5 flex-1 flex flex-col justify-between space-y-2.5">
-                          <div className="space-y-1">
-                            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-                              {dish.sellerName}
-                            </div>
-                            <h3 className="text-sm font-bold text-slate-950 dark:text-white leading-snug">
-                              {dish.title}
-                            </h3>
-                            <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
-                              {dish.description}
-                            </p>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                            <span className="text-sm font-extrabold text-[#0D4F2B] dark:text-emerald-400 font-mono tabular-nums">
-                              ₱{Number(dish.price || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                            </span>
+                  {/* Continue Reading: Other Choy Ecosystem Blogs */}
+                  {otherArticles.length > 0 && (
+                    <div className="pt-10 border-t-2 border-slate-950 dark:border-white space-y-6">
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h2
+                          className="text-xl font-extrabold tracking-tight text-slate-950 dark:text-white"
+                          style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                        >
+                          Continue Reading — More from The Choy Journal
+                        </h2>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedArticle(null)}
+                          className="text-xs font-bold uppercase tracking-wider text-[#0D4F2B] dark:text-emerald-400 hover:underline"
+                        >
+                          View All Dispatches
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                        {otherArticles.map((post) => {
+                          const m = BLOG_CATEGORY_META[post.category] || BLOG_CATEGORY_META['CHOY CHAT'];
+                          return (
                             <button
+                              key={post.id}
                               type="button"
-                              onClick={() => navigateTo('auth', 'login')}
-                              className="text-xs font-semibold text-[#EA580C] hover:underline"
+                              onClick={() => openArticle(post)}
+                              className="text-left group space-y-2.5 border-t border-slate-200 dark:border-slate-800 pt-4"
                             >
-                              Order
+                              <div className={`text-[11px] font-extrabold uppercase tracking-[0.16em] ${m.accentClass}`}>
+                                {m.issue} · {post.category}
+                              </div>
+                              <div className="text-base font-bold text-slate-950 dark:text-white group-hover:text-[#0D4F2B] dark:group-hover:text-emerald-400 leading-snug transition">
+                                {post.title}
+                              </div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400">
+                                {formatDate(post.publishedAt)} · {post.readTimeMinutes} min read
+                              </div>
                             </button>
-                          </div>
-                        </div>
-                      </article>
-                    ))}
-                  </div>
-                </section>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                  {filteredArticles.map((post) => (
-                    <article
-                      key={post.id}
-                      className="rounded-2xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col"
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </article>
+              );
+            })() : (
+              <>
+                {/* Magazine Masthead Header */}
+                <header className="space-y-6">
+                  <div className="border-y-2 border-slate-950 dark:border-white py-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[0.22em] text-slate-500 dark:text-slate-400">
+                      <span>THE CHOY JOURNAL · OFFICIAL ECOSYSTEM PUBLICATION</span>
+                      <span>6 DEDICATED BLOGS · EDITION 01</span>
+                    </div>
+                    <h1
+                      className="text-4xl sm:text-5xl font-extrabold tracking-tight text-slate-950 dark:text-white"
+                      style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
                     >
-                      <button
-                        type="button"
-                        onClick={() => openArticle(post)}
-                        className="block w-full overflow-hidden bg-slate-100 dark:bg-slate-800 text-left"
-                      >
-                        <img
-                          src={post.coverImage}
-                          alt={post.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full aspect-[4/3] object-cover"
-                        />
-                      </button>
-                      <div className="p-5 flex-1 flex flex-col justify-between space-y-4">
-                        <div className="space-y-2">
-                          <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
-                            <span className="font-semibold text-[#0D4F2B] dark:text-emerald-400">
-                              {post.category}
-                            </span>
-                            <span>·</span>
-                            <time dateTime={post.publishedAt}>{formatDate(post.publishedAt)}</time>
-                            <span>·</span>
-                            <span className="inline-flex items-center gap-1">
-                              <Clock className="w-3 h-3" /> {post.readTimeMinutes} min
-                            </span>
+                      Choy Ecosystem Stories &amp; Guides
+                    </h1>
+                    <p className="text-base sm:text-lg text-slate-600 dark:text-slate-300 max-w-3xl">
+                      One dedicated editorial blog for every pillar of the platform: CHOY CHAT, CHOYFOOD, CHOY INVEST, CHOY DTR COMPUTE, CHOY LOAN, and CHOY GAMES.
+                    </p>
+                  </div>
+
+                  {/* Clean Horizontal Editorial Category Navigation (Underline Indicator, Zero Pills) */}
+                  <nav
+                    aria-label="Blog Categories"
+                    className="flex items-center gap-x-6 gap-y-2 flex-wrap border-b border-slate-200 dark:border-slate-800"
+                  >
+                    {categories.map((cat) => {
+                      const isActive = selectedCategory === cat;
+                      const issue = cat === 'All' ? null : BLOG_CATEGORY_META[cat].issue;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setSelectedCategory(cat)}
+                          className={`pb-3 text-xs font-bold uppercase tracking-[0.14em] border-b-2 -mb-px transition inline-flex items-center gap-1.5 ${
+                            isActive
+                              ? 'border-[#0D4F2B] dark:border-emerald-400 text-[#0D4F2B] dark:text-emerald-400'
+                              : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+                          }`}
+                        >
+                          {issue && <span className="font-mono text-[10px] opacity-65">{issue}</span>}
+                          <span>{cat === 'All' ? 'All 6 Blogs' : cat}</span>
+                        </button>
+                      );
+                    })}
+                  </nav>
+                </header>
+
+                {/* Magazine Layout when viewing All 6 Blogs */}
+                {selectedCategory === 'All' ? (
+                  <div className="space-y-14">
+                    {/* 01 — Lead Full-Width Editorial Spread */}
+                    {filteredArticles[0] && (() => {
+                      const lead = filteredArticles[0];
+                      const meta = BLOG_CATEGORY_META[lead.category] || BLOG_CATEGORY_META['CHOY CHAT'];
+                      return (
+                        <article className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch border-b border-slate-200 dark:border-slate-800 pb-12">
+                          <button
+                            type="button"
+                            onClick={() => openArticle(lead)}
+                            className="lg:col-span-7 block w-full overflow-hidden rounded-2xl bg-slate-200 dark:bg-slate-800 text-left group"
+                          >
+                            <img
+                              src={lead.coverImage}
+                              alt={lead.title}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full aspect-[16/9] object-cover group-hover:scale-[1.02] transition duration-500"
+                            />
+                          </button>
+                          <div className="lg:col-span-5 flex flex-col justify-between py-1 space-y-6">
+                            <div className="space-y-4">
+                              <div className="flex items-baseline justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                                <span className={`text-xs font-extrabold uppercase tracking-[0.18em] ${meta.accentClass}`}>
+                                  {lead.category}
+                                </span>
+                                <span className="font-mono text-3xl font-light text-slate-300 dark:text-slate-700 tabular-nums">
+                                  {meta.issue}
+                                </span>
+                              </div>
+                              <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
+                                <span>{meta.subtitle}</span>
+                                <span>·</span>
+                                <time dateTime={lead.publishedAt}>{formatDate(lead.publishedAt)}</time>
+                                <span>·</span>
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock className="w-3 h-3" /> {lead.readTimeMinutes} min
+                                </span>
+                              </div>
+                              <h2
+                                className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white leading-[1.15]"
+                                style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => openArticle(lead)}
+                                  className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                                >
+                                  {lead.title}
+                                </button>
+                              </h2>
+                              <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
+                                {lead.excerpt}
+                              </p>
+                            </div>
+                            <div className="flex items-center justify-between pt-4 border-t border-slate-200 dark:border-slate-800">
+                              <span className="text-xs text-slate-500 dark:text-slate-400">
+                                By <strong className="font-semibold text-slate-800 dark:text-slate-200">{lead.author}</strong>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => openArticle(lead)}
+                                className="text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white hover:text-[#0D4F2B] dark:hover:text-emerald-400 inline-flex items-center gap-1.5 border-b-2 border-slate-950 dark:border-white hover:border-[#0D4F2B] dark:hover:border-emerald-400 pb-0.5 transition"
+                              >
+                                <span>Read Cover Story</span>
+                                <ArrowRight className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
-                          <h2 className="text-xl font-bold text-slate-950 dark:text-white leading-snug">
+                        </article>
+                      );
+                    })()}
+
+                    {/* 02 & 03 — Two-Column Editorial Feature Pair */}
+                    {filteredArticles.length > 1 && (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-10 border-b border-slate-200 dark:border-slate-800 pb-12">
+                        {filteredArticles.slice(1, 3).map((post, idx) => {
+                          const meta = BLOG_CATEGORY_META[post.category] || {
+                            issue: String(idx + 2).padStart(2, '0'),
+                            subtitle: 'Choy Ecosystem',
+                            accentClass: 'text-[#0D4F2B] dark:text-emerald-400',
+                            ctaLabel: 'Explore',
+                          };
+                          return (
+                            <article key={post.id} className="flex flex-col space-y-4 group">
+                              <button
+                                type="button"
+                                onClick={() => openArticle(post)}
+                                className="block w-full overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800 text-left"
+                              >
+                                <img
+                                  src={post.coverImage}
+                                  alt={post.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full aspect-[16/9] object-cover group-hover:scale-[1.02] transition duration-500"
+                                />
+                              </button>
+                              <div className="flex-1 flex flex-col justify-between space-y-4">
+                                <div className="space-y-2.5">
+                                  <div className="flex items-center justify-between text-xs">
+                                    <span className={`font-extrabold uppercase tracking-[0.16em] ${meta.accentClass}`}>
+                                      {meta.issue} · {post.category}
+                                    </span>
+                                    <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
+                                      {post.readTimeMinutes} min read
+                                    </span>
+                                  </div>
+                                  <h2
+                                    className="text-xl sm:text-2xl font-bold tracking-tight text-slate-950 dark:text-white leading-snug"
+                                    style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => openArticle(post)}
+                                      className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                                    >
+                                      {post.title}
+                                    </button>
+                                  </h2>
+                                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                                    {post.excerpt}
+                                  </p>
+                                </div>
+                                <div className="flex items-center justify-between pt-3 border-t border-slate-200/80 dark:border-slate-800 text-xs">
+                                  <span className="text-slate-500 dark:text-slate-400">
+                                    {formatDate(post.publishedAt)} · {post.author}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => openArticle(post)}
+                                    className="font-bold text-slate-950 dark:text-white hover:text-[#0D4F2B] dark:hover:text-emerald-400 inline-flex items-center gap-1"
+                                  >
+                                    <span>Read blog</span>
+                                    <ArrowRight className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* 04, 05 & 06 — Three-Column Editorial Dispatch Row */}
+                    {filteredArticles.length > 3 && (
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+                        {filteredArticles.slice(3, 6).map((post, idx) => {
+                          const meta = BLOG_CATEGORY_META[post.category] || {
+                            issue: String(idx + 4).padStart(2, '0'),
+                            subtitle: 'Choy Ecosystem',
+                            accentClass: 'text-[#0D4F2B] dark:text-emerald-400',
+                            ctaLabel: 'Explore',
+                          };
+                          return (
+                            <article
+                              key={post.id}
+                              className="flex flex-col space-y-3.5 group md:border-r md:last:border-r-0 md:pr-6 md:last:pr-0 border-slate-200 dark:border-slate-800"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => openArticle(post)}
+                                className="block w-full overflow-hidden rounded-xl bg-slate-200 dark:bg-slate-800 text-left"
+                              >
+                                <img
+                                  src={post.coverImage}
+                                  alt={post.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full aspect-[16/10] object-cover group-hover:scale-[1.03] transition duration-500"
+                                />
+                              </button>
+                              <div className="flex-1 flex flex-col justify-between space-y-3">
+                                <div className="space-y-2">
+                                  <div className="text-[11px] font-extrabold uppercase tracking-[0.16em] flex items-center justify-between gap-2">
+                                    <span className={meta.accentClass}>
+                                      {meta.issue} · {post.category}
+                                    </span>
+                                    <span className="font-mono font-normal text-slate-400">
+                                      {post.readTimeMinutes}m
+                                    </span>
+                                  </div>
+                                  <h2 className="text-lg font-bold text-slate-950 dark:text-white leading-snug">
+                                    <button
+                                      type="button"
+                                      onClick={() => openArticle(post)}
+                                      className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                                    >
+                                      {post.title}
+                                    </button>
+                                  </h2>
+                                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                                    {post.excerpt}
+                                  </p>
+                                </div>
+                                <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 dark:border-slate-800 text-xs">
+                                  <time dateTime={post.publishedAt} className="text-slate-500 dark:text-slate-400">
+                                    {formatDate(post.publishedAt)}
+                                  </time>
+                                  <button
+                                    type="button"
+                                    onClick={() => openArticle(post)}
+                                    className="font-bold text-slate-950 dark:text-white hover:text-[#0D4F2B] dark:hover:text-emerald-400 inline-flex items-center gap-1"
+                                  >
+                                    <span>Read</span>
+                                    <ArrowRight className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            </article>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Extra Admin-Published Articles Archive (if more than 6 exist) */}
+                    {filteredArticles.length > 6 && (
+                      <div className="pt-8 border-t border-slate-200 dark:border-slate-800 space-y-5">
+                        <h2 className="text-xs font-extrabold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
+                          Latest Community Dispatches
+                        </h2>
+                        <div className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-b border-slate-200 dark:border-slate-800">
+                          {filteredArticles.slice(6).map((post) => {
+                            const meta = BLOG_CATEGORY_META[post.category] || BLOG_CATEGORY_META['CHOY CHAT'];
+                            return (
+                              <article
+                                key={post.id}
+                                className="py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                              >
+                                <div className="space-y-1 max-w-2xl">
+                                  <div className="text-xs flex items-center gap-2 text-slate-500 dark:text-slate-400">
+                                    <span className={`font-extrabold uppercase tracking-[0.15em] ${meta.accentClass}`}>
+                                      {post.category}
+                                    </span>
+                                    <span>·</span>
+                                    <time dateTime={post.publishedAt}>{formatDate(post.publishedAt)}</time>
+                                    <span>·</span>
+                                    <span>{post.readTimeMinutes} min read</span>
+                                  </div>
+                                  <h3 className="text-lg font-bold text-slate-950 dark:text-white">
+                                    <button
+                                      type="button"
+                                      onClick={() => openArticle(post)}
+                                      className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                                    >
+                                      {post.title}
+                                    </button>
+                                  </h3>
+                                  <p className="text-sm text-slate-600 dark:text-slate-300 line-clamp-2">
+                                    {post.excerpt}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => openArticle(post)}
+                                  className="shrink-0 text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white hover:text-[#0D4F2B] dark:hover:text-emerald-400 inline-flex items-center gap-1"
+                                >
+                                  <span>Read article</span>
+                                  <ArrowRight className="w-3.5 h-3.5" />
+                                </button>
+                              </article>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  /* Focused Single-Pillar Magazine View (CHOY CHAT / CHOYFOOD / CHOY INVEST / CHOY DTR COMPUTE / CHOY LOAN / CHOY GAMES) */
+                  <div className="space-y-10">
+                    {filteredArticles.length === 0 ? (
+                      <div className="py-16 text-center space-y-3 border border-slate-200 dark:border-slate-800 rounded-2xl">
+                        <p className="text-sm text-slate-600 dark:text-slate-300">
+                          No articles found in {selectedCategory} yet.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCategory('All')}
+                          className="text-xs font-bold uppercase tracking-wider text-[#0D4F2B] dark:text-emerald-400 hover:underline"
+                        >
+                          Show all 6 Choy blogs
+                        </button>
+                      </div>
+                    ) : (
+                      filteredArticles.map((post) => {
+                        const meta = BLOG_CATEGORY_META[post.category] || BLOG_CATEGORY_META['CHOY CHAT'];
+                        return (
+                          <article
+                            key={post.id}
+                            className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch border-b border-slate-200 dark:border-slate-800 pb-10"
+                          >
                             <button
                               type="button"
                               onClick={() => openArticle(post)}
-                              className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                              className="lg:col-span-7 block w-full overflow-hidden rounded-2xl bg-slate-200 dark:bg-slate-800 text-left group"
                             >
-                              {post.title}
+                              <img
+                                src={post.coverImage}
+                                alt={post.title}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full aspect-[16/9] object-cover group-hover:scale-[1.02] transition duration-500"
+                              />
                             </button>
-                          </h2>
-                          <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                            {post.excerpt}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => openArticle(post)}
-                          className="text-xs font-semibold text-[#0D4F2B] dark:text-emerald-400 inline-flex items-center gap-1 hover:underline"
+                            <div className="lg:col-span-5 flex flex-col justify-between py-1 space-y-5">
+                              <div className="space-y-3.5">
+                                <div className="flex items-baseline justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+                                  <span className={`text-xs font-extrabold uppercase tracking-[0.18em] ${meta.accentClass}`}>
+                                    {post.category}
+                                  </span>
+                                  <span className="font-mono text-2xl font-light text-slate-300 dark:text-slate-700">
+                                    {meta.issue}
+                                  </span>
+                                </div>
+                                <div className="text-xs text-slate-500 dark:text-slate-400">
+                                  <span>{meta.subtitle}</span>
+                                  <span className="mx-2">·</span>
+                                  <time dateTime={post.publishedAt}>{formatDate(post.publishedAt)}</time>
+                                  <span className="mx-2">·</span>
+                                  <span>{post.readTimeMinutes} min read</span>
+                                </div>
+                                <h2
+                                  className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-950 dark:text-white leading-tight"
+                                  style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => openArticle(post)}
+                                    className="text-left hover:text-[#0D4F2B] dark:hover:text-emerald-400 transition"
+                                  >
+                                    {post.title}
+                                  </button>
+                                </h2>
+                                <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
+                                  {post.excerpt}
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+                                <span className="text-xs text-slate-500 dark:text-slate-400">
+                                  By <strong className="font-semibold text-slate-800 dark:text-slate-200">{post.author}</strong>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => openArticle(post)}
+                                  className="px-5 py-2.5 rounded-xl bg-[#0D4F2B] hover:bg-[#0A3E22] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
+                                >
+                                  <span>Read Full Blog</span>
+                                  <ArrowRight className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+
+                {/* CHOYFOOD Highlight Strip at Footer of Blog Page */}
+                {(selectedCategory === 'All' || selectedCategory === 'CHOYFOOD') && (
+                  <section aria-labelledby="blog-food-menu-heading" className="pt-8 border-t border-slate-200 dark:border-slate-800 space-y-4">
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <div>
+                        <p className="text-[11px] font-extrabold uppercase tracking-[0.18em] text-[#EA580C]">
+                          CHOYFOOD PARTNER KITCHENS
+                        </p>
+                        <h2
+                          id="blog-food-menu-heading"
+                          className="text-xl font-bold text-slate-950 dark:text-white"
+                          style={{ fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif" }}
                         >
-                          <span>Read article</span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
+                          Featured Food Available Today on CHOYFOOD
+                        </h2>
                       </div>
-                    </article>
-                  ))}
-                </div>
+                      <button
+                        type="button"
+                        onClick={() => navigateTo('auth', 'register')}
+                        className="text-xs font-semibold text-[#EA580C] hover:underline inline-flex items-center gap-1"
+                      >
+                        <span>Create Account to Order</span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      {featuredFood.slice(0, 4).map((dish) => (
+                        <article
+                          key={dish.id}
+                          className="rounded-xl overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col"
+                        >
+                          <img
+                            src={dish.imageUrl}
+                            alt={dish.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full aspect-[4/3] object-cover bg-slate-100 dark:bg-slate-800"
+                          />
+                          <div className="p-3.5 flex-1 flex flex-col justify-between space-y-2.5">
+                            <div className="space-y-1">
+                              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                                {dish.sellerName}
+                              </div>
+                              <h3 className="text-sm font-bold text-slate-950 dark:text-white leading-snug">
+                                {dish.title}
+                              </h3>
+                              <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                                {dish.description}
+                              </p>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                              <span className="text-sm font-extrabold text-[#0D4F2B] dark:text-emerald-400 font-mono tabular-nums">
+                                ₱{Number(dish.price || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => navigateTo('auth', 'login')}
+                                className="text-xs font-semibold text-[#EA580C] hover:underline"
+                              >
+                                Order
+                              </button>
+                            </div>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </section>
+                )}
               </>
             )}
           </section>
@@ -1585,8 +2304,8 @@ export const PublicLandingPortal: React.FC<PublicLandingPortalProps> = ({
                 </button>
               </li>
               <li>
-                <button type="button" onClick={() => navigateTo('blog')} className="hover:text-slate-950 dark:hover:text-white">
-                  Food &amp; Rider Blog
+                <button type="button" onClick={() => openBlogByCategory('All')} className="hover:text-slate-950 dark:hover:text-white">
+                  The Choy Journal (6 Blogs)
                 </button>
               </li>
               <li>

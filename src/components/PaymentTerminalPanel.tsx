@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { SemaphoreOtpBox } from './SemaphoreOtpBox';
 import {
   Building2,
+  Camera,
   Check,
   CheckCircle2,
   Clock,
@@ -8,6 +10,7 @@ import {
   Copy,
   CreditCard,
   Delete,
+  Download,
   ExternalLink,
   Image as ImageIcon,
   Loader2,
@@ -26,13 +29,31 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import type { ChoyProgramsConfig } from './AdminChoySetupPanel';
 import type { UserDashboardData } from './UserDashboardPanels';
+import { WalletQrPaymentSection } from './WalletQrPaymentSection';
+import { WalletQrVisualScannerView } from './WalletQrVisualScannerView';
+
+interface DynamicQrSession {
+  qrRef: string;
+  amountPhp: number;
+  feePhp: number;
+  totalPhp: number;
+  channel: PaymentTerminalChannelId;
+  purpose: PaymentTerminalPurpose;
+  recipientLabel: string;
+  recipientAccount: string;
+  payloadUrl: string;
+  qrDataUrl: string;
+  createdAt: number;
+  expiresAt: number;
+}
 
 export type PaymentTerminalChannelId = 'gcash' | 'maya' | 'qrph' | 'bank_transfer' | 'online_card';
 export type PaymentTerminalPurpose = 'wallet_topup' | 'choy_coins' | 'order_payment' | 'pos_payment';
 export type PaymentTerminalStatus = 'pending' | 'approved' | 'rejected';
-export type PaymentTerminalView = 'terminal' | 'history' | 'admin';
+export type PaymentTerminalView = 'terminal' | 'wallet_qr' | 'scanner' | 'history' | 'admin';
 
 export interface PaymentTerminalConfig {
   enabled: boolean;
@@ -94,6 +115,7 @@ const DEFAULT_TERMINAL_CONFIG: PaymentTerminalConfig = {
   gcashEnabled: true,
   gcashName: 'Choy Chat Official',
   gcashNumber: '09361223978',
+  gcashQrUrl: '/assets/aistudio/GCash-MyQR-29112026141024.PNG_5de21dc0.jpg',
   mayaEnabled: true,
   mayaName: 'Choy Chat Official',
   mayaNumber: '0918 000 0000',
@@ -119,9 +141,9 @@ const PURPOSE_META: Record<
   { label: string; short: string; desc: string; icon: React.ComponentType<{ className?: string }> }
 > = {
   wallet_topup: {
-    label: 'Cash Wallet Top-Up',
-    short: 'Wallet Top-Up',
-    desc: 'Credits your ₱ Cash Wallet once verified',
+    label: 'Choy Wallet Top-Up',
+    short: 'Choy Wallet Top-Up',
+    desc: 'Credits your ₱ Choy Wallet once verified',
     icon: Wallet,
   },
   choy_coins: {
@@ -326,6 +348,12 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
   const [submittingCharge, setSubmittingCharge] = useState(false);
   const [lastCreatedTx, setLastCreatedTx] = useState<PaymentTerminalTx | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [dynamicQrSession, setDynamicQrSession] = useState<DynamicQrSession | null>(null);
+  const [generatingQr, setGeneratingQr] = useState(false);
+  const [qrModalTab, setQrModalTab] = useState<'dynamic' | 'merchant'>('dynamic');
+  const [qrSecondsLeft, setQrSecondsLeft] = useState(0);
+  const [initialWalletQrCode, setInitialWalletQrCode] = useState<string | null>(null);
+  const [walletQrPrefillAmount, setWalletQrPrefillAmount] = useState<number | undefined>(undefined);
 
   // History & Receipt Modal State
   const [statusFilter, setStatusFilter] = useState<'all' | PaymentTerminalStatus>('all');
@@ -339,6 +367,9 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
   const [rejectReasonMap, setRejectReasonMap] = useState<Record<string, string>>({});
 
   const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [paymentOtpToken, setPaymentOtpToken] = useState<string | null>(null);
+  const [paymentOtpRequired, setPaymentOtpRequired] = useState(false);
+  const [paymentOtpReset, setPaymentOtpReset] = useState(0);
 
   useEffect(() => {
     if (initialView === 'admin' && !isAdmin) {
@@ -474,6 +505,89 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
     void handleVerifyStripePayment(stripeTx, stripeSessionId || undefined);
   }, [handleVerifyStripePayment]);
 
+  // Pre-fill POS Terminal when opened from a scanned "Scan QR to Pay" code
+  const handledQrScanRef = useRef(false);
+  useEffect(() => {
+    if (handledQrScanRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('choy_pay') !== '1') return;
+    handledQrScanRef.current = true;
+
+    const rawAmt = Number(params.get('amt'));
+    const rawCh = params.get('ch') as PaymentTerminalChannelId | null;
+    const rawPurpose = params.get('purpose') as PaymentTerminalPurpose | null;
+    const rawQrRef = (params.get('qr_ref') || '').trim().slice(0, 80);
+    const rawNote = (params.get('note') || '').trim().slice(0, 240);
+
+    if (Number.isFinite(rawAmt) && rawAmt > 0) {
+      setAmountInput(Number.isInteger(rawAmt) ? String(rawAmt) : rawAmt.toFixed(2));
+    }
+    if (rawCh && rawCh in CHANNEL_META) {
+      setChannel(rawCh);
+    }
+    if (rawPurpose && rawPurpose in PURPOSE_META) {
+      setPurpose(rawPurpose);
+    }
+    if (rawQrRef) {
+      setPayerReference(rawQrRef);
+    }
+    if (rawNote) {
+      setNote(rawNote);
+    }
+
+    ['choy_pay', 'qr_ref', 'amt', 'total', 'ch', 'purpose', 'tid', 'note'].forEach((k) =>
+      params.delete(k)
+    );
+    const nextQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+
+    setView('terminal');
+    setNotice(
+      rawQrRef
+        ? `QR Payment ${rawQrRef} loaded! Confirm details and tap Submit Payment to complete.`
+        : 'QR Payment details loaded! Review amount and tap Submit Payment.'
+    );
+  }, []);
+
+  // Open App Wallet QR Pay flow when arriving via ?wallet_qr=WQR-XXXXXXXX
+  const handledWalletQrRef = useRef(false);
+  useEffect(() => {
+    if (handledWalletQrRef.current || typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const rawWalletQr = (params.get('wallet_qr') || '').trim().toUpperCase();
+    if (!rawWalletQr) return;
+    handledWalletQrRef.current = true;
+
+    params.delete('wallet_qr');
+    const nextQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+
+    if (/^WQR-[A-Z0-9]{6,12}$/.test(rawWalletQr)) {
+      setInitialWalletQrCode(rawWalletQr);
+      setView('wallet_qr');
+      setNotice(`App Wallet QR ${rawWalletQr} loaded! Verify details and confirm payment.`);
+    } else {
+      setErrorMsg('Invalid App Wallet QR link.');
+    }
+  }, []);
+
+  // Live countdown timer for active Scan QR to Pay session
+  useEffect(() => {
+    if (!dynamicQrSession) {
+      setQrSecondsLeft(0);
+      return;
+    }
+    const updateRemaining = () => {
+      const secs = Math.max(0, Math.ceil((dynamicQrSession.expiresAt - Date.now()) / 1000));
+      setQrSecondsLeft(secs);
+    };
+    updateRemaining();
+    const timer = window.setInterval(updateRemaining, 1000);
+    return () => window.clearInterval(timer);
+  }, [dynamicQrSession]);
+
   // Ensure active channel stays enabled when config loads
   const enabledChannels = useMemo(() => {
     const list: PaymentTerminalChannelId[] = [];
@@ -507,7 +621,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
     [parsedAmount, feePhp]
   );
 
-  const conversionRate = choyProgramsConfig.choyWallet?.conversionRate || 2;
+  const conversionRate = choyProgramsConfig.choyWallet?.conversionRate || 10;
   const choyCoinsPreview = useMemo(
     () => (purpose === 'choy_coins' ? Math.round(parsedAmount * conversionRate * 100) / 100 : 0),
     [purpose, parsedAmount, conversionRate]
@@ -611,6 +725,10 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
       setErrorMsg('Enter your payment Reference Number or upload your payment screenshot before submitting.');
       return;
     }
+    if (paymentOtpRequired && !paymentOtpToken) {
+      setErrorMsg('Please complete Semaphore SMS OTP verification before submitting your payment.');
+      return;
+    }
 
     setSubmittingCharge(true);
     try {
@@ -627,6 +745,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
           customerContact: customerContact.trim() || currentUser.phone || '',
           note: note.trim(),
           receiptImageUrl: receiptImageUrl || undefined,
+          otpToken: paymentOtpToken || undefined,
         }),
       });
       const data = await res.json();
@@ -640,6 +759,8 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
       setPayerReference('');
       setNote('');
       setReceiptImageUrl('');
+      setPaymentOtpToken(null);
+      setPaymentOtpReset((n) => n + 1);
       if (created.channel === 'gcash') {
         handleCopyText('gcash_direct', cleanGcashDigits);
         setNotice(
@@ -731,7 +852,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
         nextStatus === 'approved'
           ? `Approved ${updated.referenceCode}${
               updated.purpose === 'wallet_topup'
-                ? ` — credited ${formatPhp(updated.amountPhp)} to ${updated.userName}'s Cash Wallet.`
+                ? ` — credited ${formatPhp(updated.amountPhp)} to ${updated.userName}'s Choy Wallet.`
                 : updated.purpose === 'choy_coins'
                 ? ` — credited ${updated.choyCoinsPreview.toLocaleString()} CHOY Coins to ${updated.userName}.`
                 : '.'
@@ -772,7 +893,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
 
   const activeQrUrl =
     channel === 'gcash'
-      ? config.gcashQrUrl
+      ? config.gcashQrUrl || DEFAULT_TERMINAL_CONFIG.gcashQrUrl
       : channel === 'maya'
       ? config.mayaQrUrl
       : channel === 'qrph'
@@ -810,13 +931,128 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
     );
   };
 
+  const handleGenerateScanQr = async () => {
+    setErrorMsg(null);
+    setNotice(null);
+
+    if (parsedAmount < config.minAmountPhp || parsedAmount > config.maxAmountPhp) {
+      setErrorMsg(
+        `Enter an amount between ${formatPhp(config.minAmountPhp)} and ${formatPhp(config.maxAmountPhp)} before generating a payment QR code.`
+      );
+      return;
+    }
+
+    setGeneratingQr(true);
+    try {
+      const now = Date.now();
+      const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let nonce = '';
+      if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+        const bytes = new Uint8Array(6);
+        window.crypto.getRandomValues(bytes);
+        nonce = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+      } else {
+        nonce = Math.random().toString(36).slice(2, 8).toUpperCase();
+      }
+      const tidShort = (config.terminalId || 'POS').replace(/[^A-Z0-9]/gi, '').slice(0, 8).toUpperCase() || 'POS';
+      const dateTag = new Date(now).toISOString().slice(2, 10).replace(/-/g, '');
+      const qrRef = `QR-${tidShort}-${dateTag}-${nonce}`;
+
+      const recipientLabel =
+        channel === 'gcash'
+          ? config.gcashName || config.merchantName
+          : channel === 'maya'
+          ? config.mayaName || config.merchantName
+          : channel === 'qrph'
+          ? config.qrphLabel || config.merchantName
+          : channel === 'bank_transfer'
+          ? `${config.bankName} · ${config.bankAccountName}`
+          : config.merchantName;
+
+      const recipientAccount =
+        channel === 'gcash'
+          ? cleanGcashDigits
+          : channel === 'maya'
+          ? config.mayaNumber
+          : channel === 'qrph'
+          ? config.terminalId
+          : channel === 'bank_transfer'
+          ? config.bankAccountNumber
+          : 'Online Card / Stripe';
+
+      const origin =
+        typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : 'https://choychat.app/';
+      const qrUrl = new URL(origin);
+      qrUrl.searchParams.set('choy_pay', '1');
+      qrUrl.searchParams.set('qr_ref', qrRef);
+      qrUrl.searchParams.set('amt', parsedAmount.toFixed(2));
+      qrUrl.searchParams.set('total', totalPhp.toFixed(2));
+      qrUrl.searchParams.set('ch', channel);
+      qrUrl.searchParams.set('purpose', purpose);
+      qrUrl.searchParams.set('tid', config.terminalId);
+      if (note.trim()) {
+        qrUrl.searchParams.set('note', note.trim().slice(0, 80));
+      }
+
+      const payloadUrl = qrUrl.toString();
+      const qrDataUrl = await QRCode.toDataURL(payloadUrl, {
+        width: 320,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: {
+          dark: '#04180A',
+          light: '#FFFFFF',
+        },
+      });
+
+      setDynamicQrSession({
+        qrRef,
+        amountPhp: parsedAmount,
+        feePhp,
+        totalPhp,
+        channel,
+        purpose,
+        recipientLabel,
+        recipientAccount,
+        payloadUrl,
+        qrDataUrl,
+        createdAt: now,
+        expiresAt: now + 10 * 60 * 1000,
+      });
+      setQrModalTab('dynamic');
+    } catch {
+      setErrorMsg('Failed to generate transaction QR code. Please try again.');
+    } finally {
+      setGeneratingQr(false);
+    }
+  };
+
+  const handleDownloadDynamicQr = () => {
+    if (!dynamicQrSession) return;
+    const link = document.createElement('a');
+    link.href = dynamicQrSession.qrDataUrl;
+    link.download = `ChoyPOS-${dynamicQrSession.qrRef}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleApplyQrRefToForm = () => {
+    if (!dynamicQrSession) return;
+    setPayerReference(dynamicQrSession.qrRef);
+    setDynamicQrSession(null);
+    setNotice(
+      `QR reference ${dynamicQrSession.qrRef} applied for ${formatPhp(dynamicQrSession.totalPhp)}. Confirm payment and tap Submit Payment.`
+    );
+  };
+
   const formatReceiptText = (tx: PaymentTerminalTx) =>
     [
       `=== ${config.merchantName} ===`,
       `Terminal ID: ${config.terminalId}`,
       `Receipt Ref: ${tx.referenceCode}`,
       `Date: ${new Date(tx.createdAt).toLocaleString()}`,
-      `Status: ${tx.status.toUpperCase()}`,
+      `Status: ${String(tx.status || 'pending').toUpperCase()}`,
       `Customer: ${tx.customerName}${tx.customerContact ? ` (${tx.customerContact})` : ''}`,
       `Purpose: ${PURPOSE_META[tx.purpose].label}`,
       `Channel: ${CHANNEL_META[tx.channel].label}`,
@@ -857,7 +1093,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
                 </span>
               </div>
               <p className="text-xs text-emerald-100/80 mt-0.5">
-                Online Payment Terminal • Cash Wallet: <strong className="font-mono">{formatPhp(dashboard.walletBalance)}</strong> • CHOY Wallet:{' '}
+                Online Payment Terminal • Choy Wallet: <strong className="font-mono">{formatPhp(dashboard.walletBalance)}</strong> • Choy Coins:{' '}
                 <strong className="font-mono">{Number(dashboard.choyWalletBalance || 0).toLocaleString()} CHOY</strong>
               </p>
             </div>
@@ -867,25 +1103,49 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
             <button
               type="button"
               onClick={() => setView('terminal')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
                 view === 'terminal'
                   ? 'bg-[#FF5A1F] text-white shadow-sm'
                   : 'bg-white/10 text-white/90 hover:bg-white/15'
               }`}
             >
-              <CreditCard className="w-3.5 h-3.5" />
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
               POS Terminal
             </button>
             <button
               type="button"
+              onClick={() => setView('wallet_qr')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
+                view === 'wallet_qr'
+                  ? 'bg-[#2563EB] text-white shadow-sm'
+                  : 'bg-white/10 text-white/90 hover:bg-white/15'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
+              Wallet QR
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('scanner')}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
+                view === 'scanner'
+                  ? 'bg-amber-400 text-slate-950 shadow-sm'
+                  : 'bg-white/10 text-amber-200 hover:bg-white/15'
+              }`}
+            >
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              Scan QR
+            </button>
+            <button
+              type="button"
               onClick={() => setView('history')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition whitespace-nowrap shrink-0 ${
                 view === 'history'
                   ? 'bg-[#FF5A1F] text-white shadow-sm'
                   : 'bg-white/10 text-white/90 hover:bg-white/15'
               }`}
             >
-              <Receipt className="w-3.5 h-3.5" />
+              <Receipt className="w-3.5 h-3.5 shrink-0" />
               Receipts ({transactions.length})
             </button>
             {isAdmin && (
@@ -1045,8 +1305,43 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
                   </button>
                 </div>
 
+                {/* In-Person Dynamic QR Generator CTA */}
+                <button
+                  type="button"
+                  disabled={generatingQr}
+                  onClick={() => void handleGenerateScanQr()}
+                  className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 active:scale-[0.99] text-slate-950 font-black text-xs sm:text-sm shadow-lg flex items-center justify-center gap-2 transition disabled:opacity-60 whitespace-nowrap"
+                >
+                  {generatingQr ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Generating Payment QR...
+                    </>
+                  ) : (
+                    <>
+                      <QrCode className="w-4 h-4 shrink-0" />
+                      {totalPhp > 0 ? `Scan QR to Pay • ${formatPhp(totalPhp)}` : 'Scan QR to Pay'}
+                    </>
+                  )}
+                </button>
+
+                {/* Direct App Wallet-to-Wallet QR CTA */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWalletQrPrefillAmount(parsedAmount > 0 ? parsedAmount : undefined);
+                    setView('wallet_qr');
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:from-[#1D4ED8] hover:to-[#0284C7] active:scale-[0.99] text-white font-bold text-xs sm:text-sm shadow-md flex items-center justify-center gap-2 transition whitespace-nowrap"
+                >
+                  <Wallet className="w-4 h-4 shrink-0" />
+                  {parsedAmount > 0
+                    ? `Accept App Wallet QR • ${formatPhp(parsedAmount)}`
+                    : 'Accept App Wallet QR'}
+                </button>
+
                 <p className="text-[11px] text-emerald-200/75 leading-relaxed">
-                  Min {formatPhp(config.minAmountPhp)} • Max {formatPhp(config.maxAmountPhp)}. You can tap keypad buttons or type directly into the screen.
+                  Min {formatPhp(config.minAmountPhp)} • Max {formatPhp(config.maxAmountPhp)}. You can tap keypad buttons, type directly into the screen, or generate a direct App Wallet QR code.
                 </p>
               </div>
 
@@ -1408,10 +1703,22 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
                     )}
                   </div>
 
+                  <SemaphoreOtpBox
+                    purpose="payment"
+                    authToken={authToken}
+                    defaultPhone={customerContact || currentUser.phone || ''}
+                    label="Verification (SMS OTP, Email OTP, or Wallet PIN / Face ID)"
+                    resetTrigger={paymentOtpReset}
+                    onStatusChange={({ configured, verifiedToken }) => {
+                      setPaymentOtpRequired(configured);
+                      setPaymentOtpToken(verifiedToken);
+                    }}
+                  />
+
                   {/* Submit Button */}
                   <button
                     type="submit"
-                    disabled={submittingCharge || parsedAmount <= 0}
+                    disabled={submittingCharge || parsedAmount <= 0 || (paymentOtpRequired && !paymentOtpToken)}
                     className="w-full py-3.5 px-5 rounded-xl bg-[#FF5A1F] hover:bg-[#e54f18] text-white font-extrabold text-sm shadow-md flex items-center justify-center gap-2 transition disabled:opacity-50"
                   >
                     {submittingCharge ? (
@@ -1518,6 +1825,46 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
             </form>
           )}
         </div>
+      )}
+
+      {/* ========================================================
+          VIEW 1B: APP WALLET QR PAYMENTS (RECEIVE & PAY)
+         ======================================================== */}
+      {view === 'wallet_qr' && (
+        <WalletQrPaymentSection
+          currentUser={currentUser}
+          dashboard={dashboard}
+          getAuthHeaders={getAuthHeaders}
+          initialAmount={walletQrPrefillAmount}
+          initialPayCode={initialWalletQrCode}
+          onClearInitialPayCode={() => setInitialWalletQrCode(null)}
+          onOwnDashboardUpdated={onOwnDashboardUpdated}
+          onNotify={(msg) => {
+            setErrorMsg(null);
+            setNotice(msg);
+          }}
+          onError={(msg) => {
+            setNotice(null);
+            setErrorMsg(msg || null);
+          }}
+        />
+      )}
+
+      {/* ========================================================
+          VIEW 1C: VISUAL CAMERA QR SCANNER (SCAN USER WALLETS)
+         ======================================================== */}
+      {view === 'scanner' && (
+        <WalletQrVisualScannerView
+          currentUser={currentUser}
+          dashboard={dashboard}
+          getAuthHeaders={getAuthHeaders}
+          onOwnDashboardUpdated={onOwnDashboardUpdated}
+          onOpenReceiveQr={() => setView('wallet_qr')}
+          onNotify={(msg) => {
+            setErrorMsg(null);
+            setNotice(msg);
+          }}
+        />
       )}
 
       {/* ========================================================
@@ -1698,7 +2045,7 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
                     Pending Online Payments Queue ({pendingTransactions.length})
                   </h3>
                   <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                    Approving a Cash Wallet Top-Up or CHOY Coins payment automatically credits the member&apos;s balance once.
+                    Approving a Choy Wallet Top-Up or Choy Coins payment automatically credits the member&apos;s balance once.
                   </p>
                 </div>
               </div>
@@ -2348,6 +2695,224 @@ export const PaymentTerminalPanel: React.FC<PaymentTerminalPanelProps> = ({
                 <Printer className="w-3.5 h-3.5" />
                 Print
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================
+          IN-PERSON "SCAN QR TO PAY" DYNAMIC TRANSACTION QR MODAL
+         ======================================================== */}
+      {dynamicQrSession && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setDynamicQrSession(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-emerald-950 border border-emerald-200 dark:border-emerald-800 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="bg-[#0E4B1D] text-white px-5 py-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/30 flex items-center justify-center shrink-0">
+                  <QrCode className="w-5 h-5 text-emerald-300" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-extrabold truncate">Scan QR to Pay</div>
+                  <div className="font-mono text-[11px] text-emerald-200 truncate">
+                    {dynamicQrSession.qrRef}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDynamicQrSession(null)}
+                aria-label="Close Scan QR modal"
+                className="p-1.5 rounded-lg hover:bg-white/10 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {/* Amount & Validity Banner */}
+              <div className="text-center pb-3 border-b border-dashed border-emerald-200 dark:border-emerald-800">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                  {config.merchantName} · {config.terminalId}
+                </div>
+                <div className="font-mono tabular-nums text-3xl font-black text-emerald-950 dark:text-white mt-1">
+                  {formatPhp(dynamicQrSession.totalPhp)}
+                </div>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                  <span>{PURPOSE_META[dynamicQrSession.purpose].label}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{CHANNEL_META[dynamicQrSession.channel].label}</span>
+                  {dynamicQrSession.feePhp > 0 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono">Incl. {formatPhp(dynamicQrSession.feePhp)} fee</span>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {/* Optional Switcher if Admin uploaded a Static Merchant QR for this channel */}
+              {activeQrUrl && (
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-emerald-100/80 dark:bg-emerald-900/60">
+                  <button
+                    type="button"
+                    onClick={() => setQrModalTab('dynamic')}
+                    className={`py-1.5 px-3 rounded-lg text-xs font-extrabold transition ${
+                      qrModalTab === 'dynamic'
+                        ? 'bg-white dark:bg-emerald-950 text-emerald-950 dark:text-white shadow-sm'
+                        : 'text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    Transaction QR
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQrModalTab('merchant')}
+                    className={`py-1.5 px-3 rounded-lg text-xs font-extrabold transition ${
+                      qrModalTab === 'merchant'
+                        ? 'bg-white dark:bg-emerald-950 text-emerald-950 dark:text-white shadow-sm'
+                        : 'text-emerald-700 dark:text-emerald-300'
+                    }`}
+                  >
+                    {CHANNEL_META[dynamicQrSession.channel].label} Static QR
+                  </button>
+                </div>
+              )}
+
+              {/* Crisp Scannable QR Display */}
+              <div className="flex flex-col items-center justify-center">
+                <div className="relative p-3.5 rounded-2xl bg-white border-2 border-emerald-500/40 shadow-md">
+                  <img
+                    src={
+                      qrModalTab === 'merchant' && activeQrUrl
+                        ? activeQrUrl
+                        : dynamicQrSession.qrDataUrl
+                    }
+                    alt={`Payment QR code for ${formatPhp(dynamicQrSession.totalPhp)}`}
+                    className={`w-56 h-56 sm:w-64 sm:h-64 object-contain ${
+                      qrModalTab === 'dynamic' && qrSecondsLeft === 0 ? 'opacity-25 blur-[1px]' : ''
+                    }`}
+                  />
+                  {qrModalTab === 'dynamic' && qrSecondsLeft === 0 && (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center">
+                      <span className="text-xs font-black uppercase text-rose-700 bg-white/95 px-3 py-1 rounded-lg border border-rose-300 shadow">
+                        QR Session Expired
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateScanQr()}
+                        className="px-3.5 py-2 rounded-xl bg-[#0E4B1D] hover:bg-[#145e27] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Generate Fresh QR
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Live Validity Timer */}
+                {qrModalTab === 'dynamic' && (
+                  <div className="mt-2.5 flex items-center gap-1.5 text-xs font-mono tabular-nums">
+                    <Clock
+                      className={`w-3.5 h-3.5 ${
+                        qrSecondsLeft <= 60
+                          ? 'text-rose-500'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    />
+                    <span
+                      className={
+                        qrSecondsLeft <= 60
+                          ? 'font-bold text-rose-600 dark:text-rose-400'
+                          : 'font-semibold text-emerald-800 dark:text-emerald-200'
+                      }
+                    >
+                      {qrSecondsLeft > 0
+                        ? `Valid for ${String(Math.floor(qrSecondsLeft / 60)).padStart(2, '0')}:${String(
+                            qrSecondsLeft % 60
+                          ).padStart(2, '0')}`
+                        : 'Session expired — generate a new QR'}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Payment Destination Summary */}
+              <div className="rounded-xl bg-emerald-50 dark:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800 p-3 space-y-1.5 text-xs">
+                <div className="flex justify-between gap-2">
+                  <span className="text-emerald-700 dark:text-emerald-400">Recipient</span>
+                  <span className="font-bold text-emerald-950 dark:text-white text-right">
+                    {dynamicQrSession.recipientLabel}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-emerald-700 dark:text-emerald-400">Account / Terminal</span>
+                  <span className="font-mono font-bold text-emerald-950 dark:text-white">
+                    {dynamicQrSession.recipientAccount}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-emerald-700 dark:text-emerald-400">Unique QR Ref</span>
+                  <span className="font-mono font-bold text-emerald-950 dark:text-white">
+                    {dynamicQrSession.qrRef}
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-center text-emerald-700 dark:text-emerald-300/90 leading-relaxed">
+                Have the customer scan this QR with their phone camera to pre-fill the exact amount &amp; reference, or apply the QR reference below to log the payment at this counter.
+              </p>
+
+              {/* Primary Confirmation Action */}
+              <button
+                type="button"
+                onClick={handleApplyQrRefToForm}
+                className="w-full py-3 px-4 rounded-xl bg-[#FF5A1F] hover:bg-[#e54f18] text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow transition"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                Use QR Reference &amp; Continue
+              </button>
+            </div>
+
+            {/* Modal Footer Utility Actions */}
+            <div className="px-5 py-3 bg-emerald-50 dark:bg-emerald-900/40 border-t border-emerald-200 dark:border-emerald-800 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => void handleGenerateScanQr()}
+                disabled={generatingQr}
+                className="px-3 py-1.5 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-900 dark:text-emerald-100 inline-flex items-center gap-1.5 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/60 transition"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${generatingQr ? 'animate-spin' : ''}`} />
+                New QR
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCopyText('qr_link', dynamicQrSession.payloadUrl)}
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-900 dark:text-emerald-100 inline-flex items-center gap-1.5"
+                >
+                  {copiedKey === 'qr_link' ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                  {copiedKey === 'qr_link' ? 'Copied' : 'Copy Link'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadDynamicQr}
+                  className="px-3 py-1.5 rounded-xl bg-[#0E4B1D] hover:bg-[#145e27] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Save PNG
+                </button>
+              </div>
             </div>
           </div>
         </div>

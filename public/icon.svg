@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgMidnight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#12244D" />
+      <stop offset="48%" stop-color="#0A1124" />
+      <stop offset="100%" stop-color="#040717" />
+    </linearGradient>
+    <radialGradient id="topGlow" cx="28%" cy="22%" r="70%">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.34" />
+      <stop offset="60%" stop-color="#1D4ED8" stop-opacity="0.08" />
+      <stop offset="100%" stop-color="#040717" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="backBubble" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+    <linearGradient id="frontBubble" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#E2ECFF" />
+    </linearGradient>
+    <linearGradient id="accentDot" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FB923C" />
+      <stop offset="100%" stop-color="#EA580C" />
+    </linearGradient>
+  </defs>
+
+  <!-- Deep Midnight Navy Blue Dashboard Background -->
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bgMidnight)" />
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#topGlow)" />
+
+  <!-- Subtle Electric-Blue Inner Rim -->
+  <rect x="18" y="18" width="476" height="476" rx="96" fill="none" stroke="#3B82F6" stroke-opacity="0.32" stroke-width="4" />
+
+  <!-- Secondary Reply Speech Bubble (Sapphire to Sky Blue) -->
+  <rect x="206" y="114" width="204" height="148" rx="46" fill="url(#backBubble)" />
+  <polygon points="348,252 394,292 382,238" fill="#1D4ED8" />
+
+  <!-- Primary Chat Speech Bubble (Crisp High-Contrast White) -->
+  <rect x="102" y="182" width="244" height="176" rx="54" fill="url(#frontBubble)" />
+  <polygon points="154,344 108,396 196,354" fill="#E6EFFF" />
+
+  <!-- Three Signal Dots inside Primary Chat Bubble -->
+  <circle cx="170" cy="270" r="19" fill="#0A1124" />
+  <circle cx="224" cy="270" r="19" fill="#1D4ED8" />
+  <circle cx="278" cy="270" r="19" fill="url(#accentDot)" />
+</svg>

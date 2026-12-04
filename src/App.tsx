@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import messagesIconImg from './assets/images/sidebar_icon_messages_1795937255298.jpg';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Home,
@@ -63,6 +64,7 @@ import {
   BellOff,
   Forward,
   Check,
+  CheckCheck,
   ArrowLeft,
   Music,
   MapPin,
@@ -100,7 +102,22 @@ import {
   Gamepad2,
   CalendarClock,
   Trophy,
-  Ticket
+  Ticket,
+  Banknote,
+  Bookmark,
+  BookmarkCheck,
+  Lock,
+  Star,
+  StickyNote,
+  Mail,
+  MailOpen,
+  Gift,
+  Split,
+  Clapperboard,
+  Zap,
+  Reply,
+  Pin,
+  PinOff,
 } from 'lucide-react';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -120,11 +137,27 @@ import {
   InvestPanel,
   type InvestPanelView,
 } from './components/InvestPanel';
+import { LoanPanel } from './components/LoanPanel';
+import { ChoyStorePanel } from './components/ChoyStorePanel';
+import { AchievementPanel } from './components/AchievementPanel';
+import { AdminCsvDiaryPanel } from './components/AdminCsvDiaryPanel';
+import { AgentCenterPanel } from './components/AgentCenterPanel';
+import { PromoAdKitPanel } from './components/PromoAdKitPanel';
+import { copyCsvToClipboard, exportAndLogCsv } from './utils/adminCsvDiary';
+import { getOrCreateClientDeviceId, clearPendingReferralCode } from './utils/deviceFingerprint';
+import { SidebarRealisticIcon, type SidebarIconId } from './components/SidebarRealisticIcon';
+import { getSwertresDrawWindow } from './components/SwertresBallRow';
+import {
+  PhilippinesLottoBoard,
+  type PcsoLiveSnapshot,
+} from './components/PhilippinesLottoBoard';
 import {
   SecurityStudio,
   type StudioAnnouncementItem,
   type StudioAnnouncementTarget,
 } from './components/SecurityStudio';
+import { WalletBiometricSettingsCard } from './components/WalletBiometricSettingsCard';
+import type { WalletActionResponse } from './utils/walletBiometrics';
 import { GitHubIntelligence } from './components/GitHubIntelligence';
 import { ChatVideoPlayer } from './components/ChatVideoPlayer';
 import { CallDurationTimer, type CallTimeLimitSeconds } from './components/CallDurationTimer';
@@ -149,7 +182,14 @@ import {
   type MusicTrackItem,
   type LongVideoItem,
 } from './components/MediaLibraryPanels';
+import { GoogleDriveVideoBar } from './components/GoogleDriveVideoBar';
+import {
+  isGoogleDriveBackendReady,
+  MAX_GOOGLE_DRIVE_VIDEO_BYTES,
+  uploadVideoToGoogleDrive,
+} from './services/googleDriveVideoService';
 import { ImageZoomModal } from './components/ImageZoomModal';
+import { ChatImageMessage, resolveR2ImageProxyUrl } from './components/ChatImageMessage';
 import { useThemePreferences } from './hooks/useThemePreferences';
 import { COLOR_THEME_LIST, THEME_PRESETS } from './themePresets';
 import {
@@ -164,6 +204,7 @@ import {
 import { PublicLandingPortal } from './components/PublicLandingPortal';
 import { AdminCommandDashboard } from './components/AdminCommandDashboard';
 import { GamesPanel } from './components/GamesPanel';
+import { UserDiaryPanel } from './components/UserDiaryPanel';
 import { EmployeeDtrPanel } from './components/EmployeeDtrPanel';
 import { ProfileCoverMediaBar } from './components/ProfileCoverMediaBar';
 import { playWelcomeToChoyChatVoice } from './utils/welcomeVoice';
@@ -177,6 +218,14 @@ import {
   renderAppIconWithEmojiFile,
   shareEmojiLinkWithAppImage,
 } from './utils/emojiLinkShare';
+import {
+  loadLoanReminderPrefs,
+  readCachedLoanDueItems,
+  runRecurringLoanDueCheck,
+} from './utils/loanDueNotifications';
+import { NotificationCenterModal, type NotificationItem } from './components/NotificationCenterModal';
+import { TransactionReceiptModal, type TransactionReceiptData } from './components/TransactionReceiptModal';
+import { SubscriptionCrownBadge, isSubscriptionActive } from './components/SubscriptionCrownBadge';
 import { auth as firebaseAuth, type User as FirebaseUser } from './firebase';
 import {
   connectFirebaseGoogleAdmin,
@@ -189,6 +238,21 @@ import {
   syncSnapshotToFirestore,
   type CloudBackupSnapshot,
 } from './services/firebaseCloudSync';
+import { AppStarRatingModal } from './components/AppStarRatingModal';
+import {
+  ProfileNotesStrip,
+  ProfileNoteComposerModal,
+  isProfileNoteActive,
+  formatNoteTimeLeft,
+  type ProfileNoteRecord,
+} from './components/ProfileNoteComponents';
+import {
+  ChatAngpaoSplitModal,
+  ChatAngpaoCard,
+  ChatSplitBillCard,
+  type ChatAngpaoData,
+  type ChatSplitBillData,
+} from './components/ChatAngpaoSplitModal';
 
 type SelectableNewsfeed = 'feed_a' | 'feed_b' | 'feed_c' | 'feed_bc';
 type PostNewsfeed = SelectableNewsfeed | 'both';
@@ -202,6 +266,7 @@ interface CurrentUser {
   blockedUsers: string[];
   avatar?: string;
   newsfeed?: SelectableNewsfeed;
+  readReceiptsEnabled?: boolean;
 }
 
 interface UserAccount {
@@ -235,6 +300,13 @@ interface PostComment {
   createdAt: string;
 }
 
+interface PostStoryReaction {
+  userId: string;
+  userName: string;
+  emoji: string;
+  createdAt: string;
+}
+
 interface Post {
   id: string;
   authorId: string;
@@ -242,14 +314,51 @@ interface Post {
   content: string;
   mediaUrl?: string;
   mediaType?: 'text' | 'image' | 'video';
+  musicUrl?: string;
+  musicTitle?: string;
   timestamp: string;
-  category: 'feed' | 'myday' | 'video';
+  createdAtIso?: string;
+  category: 'feed' | 'myday' | 'video' | 'reel';
   newsfeed?: PostNewsfeed;
   likes: string[];
   comments: PostComment[];
+  storyReactions?: PostStoryReaction[];
   shares: number;
   views: number;
   viewedBy: string[];
+}
+
+function isStoryWithin24h(post: Pick<Post, 'createdAtIso'>): boolean {
+  if (!post.createdAtIso) return true;
+  const createdMs = Date.parse(post.createdAtIso);
+  if (!Number.isFinite(createdMs)) return true;
+  return Date.now() - createdMs <= 24 * 60 * 60 * 1000;
+}
+
+function formatStoryTimeLeft(post: Pick<Post, 'createdAtIso'>): string {
+  if (!post.createdAtIso) return '24h';
+  const createdMs = Date.parse(post.createdAtIso);
+  if (!Number.isFinite(createdMs)) return '24h';
+  const msLeft = Math.max(0, createdMs + 24 * 60 * 60 * 1000 - Date.now());
+  const hrsLeft = Math.ceil(msLeft / (60 * 60 * 1000));
+  if (hrsLeft <= 1) {
+    const minsLeft = Math.max(1, Math.ceil(msLeft / (60 * 1000)));
+    return `${minsLeft}m left`;
+  }
+  return `${hrsLeft}h left`;
+}
+
+interface MessageReadReceipt {
+  userId: string;
+  userName: string;
+  seenAt: string;
+}
+
+interface MessageReplyRef {
+  id: string;
+  senderName: string;
+  text: string;
+  mediaType?: string;
 }
 
 interface Message {
@@ -261,10 +370,12 @@ interface Message {
   mediaUrl?: string;
   mediaType?: 'text' | 'image' | 'video' | 'audio' | 'file';
   transcript?: string;
+  replyTo?: MessageReplyRef;
   time: string;
   createdAtMs: number;
   isMe?: boolean;
   reactions?: string[];
+  seenBy?: MessageReadReceipt[];
   isLocalOnly?: boolean;
   isQueuedOffline?: boolean;
 }
@@ -278,6 +389,7 @@ interface QueuedOfflineMessage {
   mediaUrl?: string;
   mediaType: 'text' | 'image' | 'video' | 'audio' | 'file';
   transcript?: string;
+  replyTo?: MessageReplyRef;
   time: string;
   createdAtMs: number;
 }
@@ -368,6 +480,62 @@ interface RtcSignalPayload {
 }
 
 const DEFAULT_AVATAR = '/pwa-512x512.png';
+// Clean blank neutral profile canvas so new users decide their own profile photo (never forces app logo)
+const BLANK_USER_AVATAR =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' rx='24' fill='%23e2e8f0'/%3E%3C/svg%3E";
+const NAV_PERSIST_KEY = 'choychat_nav_state_v3';
+const VALID_PERSISTED_TABS = new Set<string>([
+  'dashboard',
+  'saved',
+  'user_created_name',
+  'groupchat',
+  'wallet',
+  'choy_pro',
+  'choy_wallet',
+  'choy_store',
+  'achievements',
+  'subscription',
+  'rules',
+  'acknowledgment',
+  'marketplace',
+  'payment_terminal',
+  'invest',
+  'loan',
+  'feed',
+  'profile',
+  'messages',
+  'games',
+  'employee_dtr',
+  'ledger',
+  'analytics',
+  'admin_dashboard',
+  'admin_approvals',
+  'admin_knowledge',
+  'admin_prices',
+  'admin_newsfeeds',
+  'admin_choy_setup',
+  'admin_security',
+  'admin_agents',
+  'admin_csv_diary',
+  'agent_desk',
+  'promo_kit',
+  'choyai',
+  'github',
+  'people',
+  'videos',
+  'diary',
+]);
+const readPersistedNavState = (): Record<string, unknown> => {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(NAV_PERSIST_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+};
 const CHAT_ROOMS = ['VIP Group', 'Choy Admin'] as const;
 
 function getChannelsForNewsfeedClient(nf?: string): Set<'a' | 'b' | 'c'> {
@@ -613,17 +781,22 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<
     | 'dashboard'
+    | 'saved'
     | 'user_created_name'
     | 'groupchat'
     | 'wallet'
     | 'choy_pro'
     | 'choy_wallet'
+    | 'choy_store'
+    | 'achievements'
     | 'subscription'
     | 'rules'
     | 'acknowledgment'
     | 'marketplace'
+    | 'business_invoices'
     | 'payment_terminal'
     | 'invest'
+    | 'loan'
     | 'feed'
     | 'profile'
     | 'messages'
@@ -638,20 +811,60 @@ export default function App() {
     | 'admin_newsfeeds'
     | 'admin_choy_setup'
     | 'admin_security'
+    | 'admin_agents'
+    | 'admin_csv_diary'
+    | 'agent_desk'
+    | 'promo_kit'
     | 'choyai'
     | 'github'
     | 'people'
     | 'videos'
+    | 'diary'
   >(() => {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
-      if (params.has('stripe_tx')) return 'payment_terminal';
+      if (params.has('stripe_tx') || params.has('choy_pay') || params.has('wallet_qr')) return 'payment_terminal';
+      if (params.has('stripe_sub') || params.has('stripe_sub_cancelled')) return 'subscription';
+      const saved = readPersistedNavState();
+      if (typeof saved.activeTab === 'string' && VALID_PERSISTED_TABS.has(saved.activeTab)) {
+        return saved.activeTab as 'feed';
+      }
     }
     return 'feed';
   });
-  const [adminChoySetupTab, setAdminChoySetupTab] = useState<AdminChoySetupTab>('choy_pro');
-  const [paymentTerminalView, setPaymentTerminalView] = useState<PaymentTerminalView>('terminal');
-  const [investView, setInvestView] = useState<InvestPanelView>('dashboard');
+  const [adminChoySetupTab, setAdminChoySetupTab] = useState<AdminChoySetupTab>(() => {
+    const saved = readPersistedNavState();
+    const v = saved.adminChoySetupTab;
+    return v === 'feature_toggles' || v === 'choy_pro' || v === 'choy_promo' || v === 'choy_wallet' || v === 'betting_monitor'
+      ? v
+      : 'choy_pro';
+  });
+  const [paymentTerminalView, setPaymentTerminalView] = useState<PaymentTerminalView>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.has('wallet_qr')) return 'wallet_qr';
+      if (params.has('choy_pay')) return 'terminal';
+    }
+    const saved = readPersistedNavState();
+    return saved.paymentTerminalView === 'admin'
+      ? 'admin'
+      : saved.paymentTerminalView === 'wallet_qr'
+      ? 'wallet_qr'
+      : 'terminal';
+  });
+  const [investView, setInvestView] = useState<InvestPanelView>(() => {
+    const saved = readPersistedNavState();
+    return saved.investView === 'admin' ? 'admin' : 'dashboard';
+  });
+  const [loanView, setLoanView] = useState<'dashboard' | 'history' | 'admin'>(() => {
+    const saved = readPersistedNavState();
+    return saved.loanView === 'admin' ? 'admin' : saved.loanView === 'history' ? 'history' : 'dashboard';
+  });
+  const [choyStoreView, setChoyStoreView] = useState<'store' | 'orders' | 'admin'>(() => {
+    const saved = readPersistedNavState();
+    return saved.choyStoreView === 'admin' ? 'admin' : saved.choyStoreView === 'orders' ? 'orders' : 'store';
+  });
+  const [unclaimedAchievementsCount, setUnclaimedAchievementsCount] = useState(0);
   const [choyProgramsConfig, setChoyProgramsConfig] = useState<ChoyProgramsConfig>(DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG);
   const [isUserSidebarGroupOpen, setIsUserSidebarGroupOpen] = useState(true);
   const [userDashboardData, setUserDashboardData] = useState<UserDashboardData>({
@@ -663,20 +876,47 @@ export default function App() {
     subscriptionPlan: 'free',
     subscriptionStatus: 'active',
     subscriptionAutoRenew: false,
+    hasWalletPin: false,
+    walletPinLockEnabled: true,
+    bookmarkedPostIds: [],
     transactions: [],
     updatedAt: new Date().toISOString(),
   });
+  const [isWalletUnlocked, setIsWalletUnlocked] = useState(false);
 
   const handleSetUserDashboardData = (next: Partial<UserDashboardData>) => {
     setUserDashboardData((prev) => ({
       ...prev,
       ...next,
-      walletBalance: 0,
-      choyWalletBalance: 0,
+      walletBalance:
+        next.walletBalance !== undefined && Number.isFinite(Number(next.walletBalance))
+          ? Math.max(0, Number(next.walletBalance))
+          : prev.walletBalance,
+      choyWalletBalance:
+        next.choyWalletBalance !== undefined && Number.isFinite(Number(next.choyWalletBalance))
+          ? Math.max(0, Number(next.choyWalletBalance))
+          : prev.choyWalletBalance,
     }));
   };
+
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('choy_zero_all_coins_v2') !== 'done') {
+        const keysToReset: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('choy_user_coins_')) keysToReset.push(k);
+        }
+        keysToReset.forEach((k) => localStorage.setItem(k, '0'));
+        localStorage.setItem('choy_zero_all_coins_v2', 'done');
+        window.dispatchEvent(new Event('choy:reset-local-coins'));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [userDashboardMeta, setUserDashboardMeta] = useState<
-    Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string }>
+    Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string; subscriptionStatus?: string }>
   >({});
   const [isUserDashboardBusy, setIsUserDashboardBusy] = useState(false);
   const [userDashboardError, setUserDashboardError] = useState('');
@@ -757,6 +997,125 @@ export default function App() {
   const [isPushSubscribed, setIsPushSubscribed] = useState(false);
   const [isSubscribingPush, setIsSubscribingPush] = useState(false);
   const [pushBannerDismissed, setPushBannerDismissed] = useState(false);
+  const [notifications, setNotifications] = useState<NotificationItem[]>(() => {
+    try {
+      const saved = localStorage.getItem('choychat_notifications_v1');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return [
+      {
+        id: 'notif-1',
+        title: 'Welcome to Choy Chat v4!',
+        message: 'Explore Choy Wallet, Roleta Games, User Diary, Loan, and Invest features.',
+        timestamp: new Date().toISOString(),
+        isRead: false,
+        category: 'system',
+      },
+      {
+        id: 'notif-2',
+        title: 'Security Studio Update',
+        message: 'PIN lock and PWA security settings are fully active.',
+        timestamp: new Date(Date.now() - 3600000).toISOString(),
+        isRead: false,
+        category: 'announcement',
+      },
+    ];
+  });
+  const [isNotificationModalOpen, setIsNotificationModalOpen] = useState(false);
+  const [activeTransactionReceipt, setActiveTransactionReceipt] = useState<TransactionReceiptData | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('choychat_notifications_v1', JSON.stringify(notifications));
+    } catch {
+      // ignore
+    }
+  }, [notifications]);
+
+  const unreadNotificationCount = notifications.filter((n) => !n.isRead).length;
+
+  const handleMarkNotificationRead = async (id: string, isRead: boolean) => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, isRead } : n))
+    );
+    if (!authToken) return;
+    try {
+      const res = await fetch('/api/choy/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ id, isRead }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.notifications)) {
+        setNotifications(data.notifications as NotificationItem[]);
+      }
+    } catch {
+      // keep optimistic update
+    }
+  };
+
+  const handleDeleteNotification = async (id: string) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    if (!authToken) return;
+    try {
+      const res = await fetch(`/api/choy/notifications/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.notifications)) {
+        setNotifications(data.notifications as NotificationItem[]);
+      }
+    } catch {
+      // keep optimistic update
+    }
+  };
+
+  const handleMarkAllNotificationsRead = async () => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    if (!authToken) return;
+    try {
+      const res = await fetch('/api/choy/notifications/read', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ all: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.notifications)) {
+        setNotifications(data.notifications as NotificationItem[]);
+      }
+    } catch {
+      // keep optimistic update
+    }
+  };
+
+  const handleClearAllNotifications = async () => {
+    setNotifications([]);
+    if (!authToken) return;
+    try {
+      await fetch('/api/choy/notifications/all', {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+      });
+    } catch {
+      // ignore
+    }
+  };
   const pendingAutoAnswerCallIdRef = useRef<string | null>(null);
   const [openCommentsByPost, setOpenCommentsByPost] = useState<Record<string, boolean>>({});
   const [commentDraftsByPost, setCommentDraftsByPost] = useState<Record<string, string>>({});
@@ -790,7 +1149,9 @@ export default function App() {
 
   const [aiChatInput, setAiChatInput] = useState('');
   const [isChoyAIThinking, setIsChoyAIThinking] = useState(false);
-  const [aiChatMessages, setAiChatMessages] = useState<{ sender: 'user' | 'ai'; text: string }[]>([]);
+  const [aiChatMessages, setAiChatMessages] = useState<
+    { sender: 'user' | 'ai'; text: string; isError?: boolean; retryQuestion?: string }[]
+  >([]);
   const choyAiTabEndRef = useRef<HTMLDivElement>(null);
   const choyAiPopupEndRef = useRef<HTMLDivElement>(null);
 
@@ -799,9 +1160,22 @@ export default function App() {
   const [newPostText, setNewPostText] = useState('');
   const [newPostMedia, setNewPostMedia] = useState('');
   const [newPostMediaName, setNewPostMediaName] = useState('');
+  const [newPostMusicUrl, setNewPostMusicUrl] = useState('');
+  const [newPostMusicTitle, setNewPostMusicTitle] = useState('');
+  const [activeStoryModalPost, setActiveStoryModalPost] = useState<Post | null>(null);
+  const [storyReactingId, setStoryReactingId] = useState<string | null>(null);
+  const [chatAngpaos, setChatAngpaos] = useState<ChatAngpaoData[]>([]);
+  const [chatSplitBills, setChatSplitBills] = useState<ChatSplitBillData[]>([]);
+  const [angpaoSplitModalMode, setAngpaoSplitModalMode] = useState<'angpao' | 'split' | null>(null);
+  const [claimingAngpaoId, setClaimingAngpaoId] = useState<string | null>(null);
+  const [payingSplitId, setPayingSplitId] = useState<string | null>(null);
   const [newPostType, setNewPostType] = useState<'text' | 'image' | 'video'>('text');
-  const [newPostCategory, setNewPostCategory] = useState<'feed' | 'myday' | 'video'>('feed');
-  const [feedCategoryFilter, setFeedCategoryFilter] = useState<'all' | 'image' | 'video' | 'music' | 'people'>('all');
+  const [newPostCategory, setNewPostCategory] = useState<'feed' | 'myday' | 'video' | 'reel'>('feed');
+  const [feedCategoryFilter, setFeedCategoryFilter] = useState<'all' | 'image' | 'video' | 'reel' | 'music' | 'people'>(() => {
+    const saved = readPersistedNavState();
+    const v = saved.feedCategoryFilter;
+    return v === 'image' || v === 'video' || v === 'reel' || v === 'music' || v === 'people' ? v : 'all';
+  });
   const [mediaMusicTracks, setMediaMusicTracks] = useState<MusicTrackItem[]>([]);
   const [mediaLongVideos, setMediaLongVideos] = useState<LongVideoItem[]>([]);
   const [postUploadProgress, setPostUploadProgress] = useState<number | null>(null);
@@ -831,9 +1205,29 @@ export default function App() {
   }, [newsfeedConfig]);
   const postFileInputRef = useRef<HTMLInputElement>(null);
 
-  const [activeChat, setActiveChat] = useState<string>('VIP Group');
-  const [activeChatMobileView, setActiveChatMobileView] = useState(false);
+  const [activeChat, setActiveChat] = useState<string>(() => {
+    const saved = readPersistedNavState();
+    return typeof saved.activeChat === 'string' && saved.activeChat.trim() ? saved.activeChat : 'VIP Group';
+  });
+  const [activeChatMobileView, setActiveChatMobileView] = useState<boolean>(() => {
+    const saved = readPersistedNavState();
+    return saved.activeChatMobileView === true;
+  });
+  const [deleteConvoTarget, setDeleteConvoTarget] = useState<{ room: string; label: string } | null>(null);
+  const [isDeletingConvo, setIsDeletingConvo] = useState(false);
+  const [pcsoLiveSnapshot, setPcsoLiveSnapshot] = useState<PcsoLiveSnapshot | null>(null);
+  const [pcsoLoading, setPcsoLoading] = useState<boolean>(true);
+  const [pcsoRefreshing, setPcsoRefreshing] = useState<boolean>(false);
+  const [pcsoError, setPcsoError] = useState<string | null>(null);
+  const [swertresDrawWindow, setSwertresDrawWindow] = useState(() => getSwertresDrawWindow(Date.now()));
   const [pinnedChatRooms, setPinnedChatRooms] = useState<string[]>([]);
+  const [pinnedMessagesByRoom, setPinnedMessagesByRoom] = useState<
+    Record<string, { roomId: string; messageId: string; senderName: string; text: string; pinnedBy: string; pinnedAt: string }>
+  >({});
+  const [typingByRoom, setTypingByRoom] = useState<Record<string, Array<{ userId: string; userName: string }>>>({});
+  const [replyingToMessage, setReplyingToMessage] = useState<Message | null>(null);
+  const lastTypingPingAtRef = useRef<number>(0);
+  const typingIdleTimerRef = useRef<number | null>(null);
   const [chatGroups, setChatGroups] = useState<ChatGroupItem[]>([]);
   const [activeGroupCalls, setActiveGroupCalls] = useState<ActiveGroupCallItem[]>([]);
   const [isCreateGroupModalOpen, setIsCreateGroupModalOpen] = useState(false);
@@ -894,6 +1288,38 @@ export default function App() {
       return {};
     }
   });
+  const [manuallyUnreadRooms, setManuallyUnreadRooms] = useState<Record<string, boolean>>(() => {
+    try {
+      const saved = localStorage.getItem('choychat_manual_unread_rooms_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [isChatHeaderMenuOpen, setIsChatHeaderMenuOpen] = useState(false);
+  const chatHeaderMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isChatHeaderMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (chatHeaderMenuRef.current && !chatHeaderMenuRef.current.contains(e.target as Node)) {
+        setIsChatHeaderMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsChatHeaderMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isChatHeaderMenuOpen]);
+
+  useEffect(() => {
+    setIsChatHeaderMenuOpen(false);
+  }, [activeChat]);
 
   const queuedMessagesForUi: Message[] = currentUser
     ? offlineQueue
@@ -930,16 +1356,59 @@ export default function App() {
     setSeenRoomMap((prev) => {
       if (prev[room] === latest.id) return prev;
       const next = { ...prev, [room]: latest.id };
-      localStorage.setItem('choychat_seen_rooms_v1', JSON.stringify(next));
+      try {
+        localStorage.setItem('choychat_seen_rooms_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
       return next;
     });
   }, [getLatestMessageForRoom]);
 
+  const markRoomUnread = useCallback((room: string) => {
+    setManuallyUnreadRooms((prev) => {
+      if (prev[room]) return prev;
+      const next = { ...prev, [room]: true };
+      try {
+        localStorage.setItem('choychat_manual_unread_rooms_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    setSeenRoomMap((prev) => {
+      if (!(room in prev)) return prev;
+      const next = { ...prev };
+      delete next[room];
+      try {
+        localStorage.setItem('choychat_seen_rooms_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const markRoomRead = useCallback((room: string) => {
+    setManuallyUnreadRooms((prev) => {
+      if (!prev[room]) return prev;
+      const next = { ...prev };
+      delete next[room];
+      try {
+        localStorage.setItem('choychat_manual_unread_rooms_v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+    markRoomSeen(room);
+  }, [markRoomSeen]);
+
   useEffect(() => {
-    if (activeChat) {
+    if (activeChat && !manuallyUnreadRooms[activeChat]) {
       markRoomSeen(activeChat);
     }
-  }, [activeChat, markRoomSeen]);
+  }, [activeChat, manuallyUnreadRooms, markRoomSeen]);
 
   useEffect(() => {
     const clampToViewport = () => {
@@ -1251,6 +1720,14 @@ export default function App() {
   const [isMediaGalleryOpen, setIsMediaGalleryOpen] = useState(false);
   const [zoomedImage, setZoomedImage] = useState<{ src: string; caption?: string } | null>(null);
   const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
+  const [readReceiptsEnabled, setReadReceiptsEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('choychat_read_receipts_v1') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+  const [isSavingReadReceipts, setIsSavingReadReceipts] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const isDrawingRef = useRef(false);
   const lastDrawPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -1271,6 +1748,7 @@ export default function App() {
   const [ledgerSearchQuery, setLedgerSearchQuery] = useState('');
   const [ledgerColorFilter, setLedgerColorFilter] = useState<'all' | 'blue' | 'red'>('all');
   const [isAddInventoryExpanded, setIsAddInventoryExpanded] = useState(false);
+  const [ledgerFormError, setLedgerFormError] = useState<string | null>(null);
 
   const [isChoyAIPopupOpen, setIsChoyAIPopupOpen] = useState(false);
   const [askChoyPos, setAskChoyPos] = useState<{ x: number; y: number } | null>(() => {
@@ -1279,7 +1757,9 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved) as { x?: unknown; y?: unknown };
         if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-          return { x: parsed.x, y: parsed.y };
+          const clampedX = Math.max(8, Math.min(window.innerWidth - 84, parsed.x));
+          const clampedY = Math.max(8, Math.min(window.innerHeight - 96, parsed.y));
+          return { x: clampedX, y: clampedY };
         }
       }
     } catch {}
@@ -1295,10 +1775,26 @@ export default function App() {
     moved: boolean;
   }>({ active: false, pointerId: -1, startX: 0, startY: 0, originX: 0, originY: 0, moved: false });
 
+  useEffect(() => {
+    const handleViewportResize = () => {
+      setAskChoyPos((prev) => {
+        if (!prev) return null;
+        const clampedX = Math.max(8, Math.min(window.innerWidth - 84, prev.x));
+        const clampedY = Math.max(8, Math.min(window.innerHeight - 96, prev.y));
+        if (clampedX === prev.x && clampedY === prev.y) return prev;
+        return { x: clampedX, y: clampedY };
+      });
+    };
+    window.addEventListener('resize', handleViewportResize);
+    return () => window.removeEventListener('resize', handleViewportResize);
+  }, []);
+
   const handleAskChoyPointerDown = (e: React.PointerEvent) => {
     e.stopPropagation();
     const target = e.currentTarget as HTMLElement;
-    target.setPointerCapture(e.pointerId);
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {}
     const rect = target.getBoundingClientRect();
     askChoyDragRef.current = {
       active: true,
@@ -1315,11 +1811,12 @@ export default function App() {
     if (!askChoyDragRef.current.active || e.pointerId !== askChoyDragRef.current.pointerId) return;
     const dx = e.clientX - askChoyDragRef.current.startX;
     const dy = e.clientY - askChoyDragRef.current.startY;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
-      askChoyDragRef.current.moved = true;
+    if (!askChoyDragRef.current.moved && Math.hypot(dx, dy) < 8) {
+      return;
     }
-    const nextX = Math.max(8, Math.min(window.innerWidth - 80, askChoyDragRef.current.originX + dx));
-    const nextY = Math.max(8, Math.min(window.innerHeight - 90, askChoyDragRef.current.originY + dy));
+    askChoyDragRef.current.moved = true;
+    const nextX = Math.max(8, Math.min(window.innerWidth - 84, askChoyDragRef.current.originX + dx));
+    const nextY = Math.max(8, Math.min(window.innerHeight - 96, askChoyDragRef.current.originY + dy));
     const nextPos = { x: nextX, y: nextY };
     setAskChoyPos(nextPos);
     try {
@@ -1329,10 +1826,15 @@ export default function App() {
 
   const handleAskChoyPointerUp = (e: React.PointerEvent) => {
     if (!askChoyDragRef.current.active || e.pointerId !== askChoyDragRef.current.pointerId) return;
+    const wasMoved = askChoyDragRef.current.moved;
     askChoyDragRef.current.active = false;
+    askChoyDragRef.current.moved = false;
     try {
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
     } catch {}
+    if (!wasMoved) {
+      setIsChoyAIPopupOpen(true);
+    }
   };
   const [shareCopied, setShareCopied] = useState(false);
   const [emojiLinks, setEmojiLinks] = useState<EmojiLinkItem[]>([]);
@@ -1341,6 +1843,10 @@ export default function App() {
   const [appIconShareNotice, setAppIconShareNotice] = useState('');
   const [isPrivacyModalOpen, setIsPrivacyModalOpen] = useState(false);
   const [securitySyncTick, setSecuritySyncTick] = useState(0);
+  const [agentSyncTick, setAgentSyncTick] = useState(0);
+  const [csvDiarySyncTick, setCsvDiarySyncTick] = useState(0);
+  const [isActiveAgent, setIsActiveAgent] = useState(false);
+  const [copiedLedgerCsv, setCopiedLedgerCsv] = useState(false);
   const [deletingUserIds, setDeletingUserIds] = useState<string[]>([]);
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
   const [showDeleteAccountSetup, setShowDeleteAccountSetup] = useState(false);
@@ -1360,6 +1866,13 @@ export default function App() {
   const [forwardingTarget, setForwardingTarget] = useState<string | null>(null);
   const [forwardedTargets, setForwardedTargets] = useState<string[]>([]);
   const profileAvatarInputRef = useRef<HTMLInputElement | null>(null);
+  const [profileNotes, setProfileNotes] = useState<Record<string, ProfileNoteRecord>>({});
+  const [showProfileNoteModal, setShowProfileNoteModal] = useState(false);
+  const [showStarRatingModal, setShowStarRatingModal] = useState(false);
+  const [myAppRating, setMyAppRating] = useState<{ rating: number; comment: string } | null>(null);
+  const [ratingDismissedForSession, setRatingDismissedForSession] = useState(false);
+  const [sessionMinutesElapsed, setSessionMinutesElapsed] = useState(0);
+  const loginSessionStartRef = useRef<number>(Date.now());
   const soundCtxRef = useRef<AudioContext | null>(null);
   const syncSeqRef = useRef(0);
   const syncInFlightRef = useRef(false);
@@ -1509,16 +2022,124 @@ export default function App() {
     setTimeout(() => setSyncNotice(''), 3500);
   };
 
+  // Persist active dashboard/view so browser refresh stays on the exact same screen
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        NAV_PERSIST_KEY,
+        JSON.stringify({
+          activeTab,
+          activeChat,
+          activeChatMobileView,
+          investView,
+          loanView,
+          choyStoreView,
+          paymentTerminalView,
+          adminChoySetupTab,
+          feedCategoryFilter,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [
+    activeTab,
+    activeChat,
+    activeChatMobileView,
+    investView,
+    loanView,
+    choyStoreView,
+    paymentTerminalView,
+    adminChoySetupTab,
+    feedCategoryFilter,
+  ]);
+
+  // Live 1-second Swertres 1-hour-window check + server sync for Newsfeed Swertres official result
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setSwertresDrawWindow(getSwertresDrawWindow(Date.now()));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Recurring background 3-day Loan repayment due-date check (Browser Notification API)
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const runBgCheck = () => {
+      const prefs = loadLoanReminderPrefs(currentUser.id);
+      if (!prefs.enabled) return;
+      const cachedItems = readCachedLoanDueItems(currentUser.id);
+      if (cachedItems.length === 0) return;
+      runRecurringLoanDueCheck(currentUser.id, cachedItems, prefs, () => {
+        setActiveTab('loan');
+        setLoanView('history');
+      });
+    };
+    runBgCheck();
+    const intervalId = window.setInterval(runBgCheck, 5 * 60 * 1000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') runBgCheck();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [currentUser?.id]);
+
+  const loadLivePcsoResults = useCallback(
+    async (forceRefresh = false) => {
+      if (!currentUser) return;
+      if (forceRefresh) {
+        setPcsoRefreshing(true);
+      } else {
+        setPcsoLoading((prev) => (pcsoLiveSnapshot ? false : prev));
+      }
+      try {
+        const headers: Record<string, string> = {};
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const url = forceRefresh
+          ? '/api/choy/pcso/live?refresh=1'
+          : '/api/choy/pcso/live';
+        const res = await fetch(url, { credentials: 'include', headers });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.pcso) {
+          setPcsoError(data?.error || 'Unable to sync live PCSO results right now.');
+          return;
+        }
+        setPcsoLiveSnapshot(data.pcso as PcsoLiveSnapshot);
+        setPcsoError(null);
+      } catch {
+        setPcsoError('Unable to reach live PCSO feed right now.');
+      } finally {
+        setPcsoLoading(false);
+        setPcsoRefreshing(false);
+      }
+    },
+    [currentUser, authToken, pcsoLiveSnapshot]
+  );
+
+  useEffect(() => {
+    if (!currentUser) return;
+    void loadLivePcsoResults(false);
+    const poll = window.setInterval(() => {
+      void loadLivePcsoResults(false);
+    }, 120000);
+    return () => {
+      window.clearInterval(poll);
+    };
+  }, [currentUser, authToken]);
+
   const getUserAvatar = useCallback(
     (target?: { id?: string; name?: string; avatar?: string } | null): string => {
-      if (!target) return DEFAULT_AVATAR;
+      if (!target) return BLANK_USER_AVATAR;
       const cleanName = (target.name || '').trim().toLowerCase();
       if (
         currentUser &&
         ((target.id && target.id === currentUser.id) ||
           (cleanName && cleanName === currentUser.name.trim().toLowerCase()))
       ) {
-        if (currentUser.avatar && currentUser.avatar.trim()) {
+        if (currentUser.avatar && currentUser.avatar.trim() && currentUser.avatar.trim() !== DEFAULT_AVATAR) {
           return currentUser.avatar.trim();
         }
       }
@@ -1527,19 +2148,19 @@ export default function App() {
           (target.id && u.id === target.id) ||
           (cleanName && u.name.trim().toLowerCase() === cleanName)
       );
-      if (matched?.avatar && matched.avatar.trim()) {
+      if (matched?.avatar && matched.avatar.trim() && matched.avatar.trim() !== DEFAULT_AVATAR) {
         return matched.avatar.trim();
       }
-      if (target.avatar && target.avatar.trim()) {
+      if (target.avatar && target.avatar.trim() && target.avatar.trim() !== DEFAULT_AVATAR) {
         return target.avatar.trim();
       }
-      return DEFAULT_AVATAR;
+      return BLANK_USER_AVATAR;
     },
     [currentUser, usersList]
   );
 
   const isCustomAvatar = (url?: string | null): boolean =>
-    Boolean(url && url.trim() && url.trim() !== DEFAULT_AVATAR);
+    Boolean(url && url.trim() && url.trim() !== DEFAULT_AVATAR && url.trim() !== BLANK_USER_AVATAR);
 
   const openUserProfile = useCallback(
     (target: {
@@ -1596,6 +2217,34 @@ export default function App() {
     [currentUser, getUserAvatar, isAdmin, usersList]
   );
 
+  const getUserSubscriptionInfo = useCallback(
+    (target: { id?: string | null; name?: string | null }) => {
+      const cleanId = (target.id || '').trim();
+      const cleanNameLower = (target.name || '').trim().toLowerCase();
+      if (
+        currentUser &&
+        ((cleanId && cleanId === currentUser.id) ||
+          (cleanNameLower && cleanNameLower === currentUser.name.trim().toLowerCase()))
+      ) {
+        return {
+          isSubscribed: isSubscriptionActive(userDashboardData),
+          plan: userDashboardData.subscriptionPlan,
+        };
+      }
+      let resolvedId = cleanId;
+      if (!resolvedId && cleanNameLower) {
+        const matched = usersList.find((u) => u.name.trim().toLowerCase() === cleanNameLower);
+        if (matched?.id) resolvedId = matched.id;
+      }
+      const meta = resolvedId ? userDashboardMeta[resolvedId] : undefined;
+      return {
+        isSubscribed: isSubscriptionActive(meta),
+        plan: meta?.subscriptionPlan,
+      };
+    },
+    [currentUser, userDashboardData, userDashboardMeta, usersList]
+  );
+
   const handleMessageUser = useCallback((userName: string) => {
     const cleanName = userName.trim();
     if (!cleanName) return;
@@ -1647,17 +2296,22 @@ export default function App() {
 
   type AppTabId =
     | 'dashboard'
+    | 'saved'
     | 'user_created_name'
     | 'groupchat'
     | 'wallet'
     | 'choy_pro'
     | 'choy_wallet'
+    | 'choy_store'
+    | 'achievements'
     | 'subscription'
     | 'rules'
     | 'acknowledgment'
     | 'marketplace'
+    | 'business_invoices'
     | 'payment_terminal'
     | 'invest'
+    | 'loan'
     | 'feed'
     | 'profile'
     | 'messages'
@@ -1672,13 +2326,18 @@ export default function App() {
     | 'admin_newsfeeds'
     | 'admin_choy_setup'
     | 'admin_security'
+    | 'admin_agents'
+    | 'admin_csv_diary'
+    | 'agent_desk'
+    | 'promo_kit'
     | 'choyai'
     | 'github'
     | 'people'
-    | 'videos';
+    | 'videos'
+    | 'diary';
   type AppNavSnapshot = {
     tab: AppTabId;
-    feedFilter: 'all' | 'image' | 'video' | 'music' | 'people';
+    feedFilter: 'all' | 'image' | 'video' | 'reel' | 'music' | 'people';
     chatMobileView: boolean;
   };
   const navHistoryRef = useRef<AppNavSnapshot[]>([]);
@@ -1694,8 +2353,25 @@ export default function App() {
     if (!currentUser) {
       navHistoryRef.current = [];
       setNavHistoryCount(0);
+      setIsWalletUnlocked(false);
     }
   }, [currentUser]);
+
+  // Automatically re-lock Wallet whenever user navigates away from Wallet / Choy Wallet
+  useEffect(() => {
+    if (activeTab !== 'wallet' && activeTab !== 'choy_wallet') {
+      setIsWalletUnlocked(false);
+    }
+  }, [activeTab]);
+
+  // Auto-lock Wallet session after 5 minutes for safety
+  useEffect(() => {
+    if (!isWalletUnlocked) return;
+    const timer = window.setTimeout(() => {
+      setIsWalletUnlocked(false);
+    }, 5 * 60 * 1000);
+    return () => window.clearTimeout(timer);
+  }, [isWalletUnlocked]);
 
   useEffect(() => {
     const prev = prevNavSnapRef.current;
@@ -1744,6 +2420,8 @@ export default function App() {
       forwardingMessage ||
       isAppIconShareModalOpen ||
       isPrivacyModalOpen ||
+      showProfileNoteModal ||
+      showStarRatingModal ||
       isChoyAIPopupOpen ||
       isMenuDrawerOpen ||
       isSearchOpen
@@ -1765,6 +2443,7 @@ export default function App() {
     if (tab === 'marketplace') return !featureToggles.marketplace;
     if (tab === 'wallet') return !featureToggles.wallet;
     if (tab === 'choy_wallet') return !featureToggles.choyWallet;
+    if (tab === 'choy_store') return !featureToggles.choyStore;
     if (tab === 'choy_pro') return !featureToggles.choyPro;
     if (tab === 'subscription') return !featureToggles.subscription;
     if (tab === 'payment_terminal') return !featureToggles.paymentTerminal;
@@ -1774,27 +2453,35 @@ export default function App() {
     if (tab === 'acknowledgment') return !featureToggles.acknowledgment;
     if (tab === 'rules') return !featureToggles.rules;
     if (tab === 'invest') return !featureToggles.invest;
+    if (tab === 'loan') return !featureToggles.loan;
     if (tab === 'games') return !featureToggles.games;
     return false;
   };
 
-  const activeTabBlockedComingSoon = Boolean(currentUser && currentUser.role !== 'admin' && isTabFeatureDisabled(activeTab));
+  const activeTabBlockedComingSoon = Boolean(
+    currentUser && currentUser.role !== 'admin' && isTabFeatureDisabled(activeTab)
+  );
 
   const getTabDisplayName = (tab: AppTabId, feedFilter: AppNavSnapshot['feedFilter']): string => {
     if (tab === 'dashboard') return 'Newsfeed';
+    if (tab === 'saved') return 'Saved Posts';
     if (tab === 'user_created_name') return 'Created Name';
     if (tab === 'groupchat') return 'Groupchat';
-    if (tab === 'wallet') return 'Wallet';
+    if (tab === 'wallet') return 'Choy Wallet';
     if (tab === 'choy_pro') return 'Choy Pro';
-    if (tab === 'choy_wallet') return 'Choy Wallet';
+    if (tab === 'choy_wallet') return 'Choy Coins';
+    if (tab === 'choy_store') return 'CHOY STORE';
+    if (tab === 'achievements') return 'Achievement';
     if (tab === 'subscription') return 'Subscription';
     if (tab === 'rules') return 'Rules';
     if (tab === 'acknowledgment') return 'Acknowledgment';
     if (tab === 'marketplace') return 'Food Store & Marketplace';
     if (tab === 'payment_terminal') return 'Payment Terminal';
     if (tab === 'invest') return 'Invest';
+    if (tab === 'loan') return 'Loan';
     if (tab === 'feed') {
       if (feedFilter === 'music') return 'Music';
+      if (feedFilter === 'reel') return 'Reels';
       if (feedFilter === 'video') return 'Videos';
       if (feedFilter === 'image') return 'Photos';
       if (feedFilter === 'people') return 'People';
@@ -1806,6 +2493,10 @@ export default function App() {
     if (tab === 'profile') return 'Profile';
     if (tab === 'games') return 'Games & Entertainment';
     if (tab === 'employee_dtr') return 'Employee DTR';
+    if (tab === 'agent_desk') return 'Agent Duty Desk';
+    if (tab === 'admin_agents') return 'Set Up: Create Agent';
+    if (tab === 'admin_csv_diary') return 'Admin CSV Diary';
+    if (tab === 'promo_kit') return 'Promo Ad Kit';
     if (tab === 'ledger') return 'Ledger';
     if (tab === 'analytics') return 'Analytics';
     if (tab === 'admin_dashboard') return 'Admin Dashboard';
@@ -1824,6 +2515,8 @@ export default function App() {
     if (selectedProfileUser) return 'Close Profile';
     if (forwardingMessage) return 'Close Forward';
     if (isAppIconShareModalOpen || isPrivacyModalOpen) return 'Close';
+    if (showProfileNoteModal) return 'Close Note';
+    if (showStarRatingModal) return 'Close Rating';
     if (isChoyAIPopupOpen) return 'Close Choy AI';
     if (isMenuDrawerOpen) return 'Close Menu';
     if (isSearchOpen) return 'Close Search';
@@ -1876,6 +2569,14 @@ export default function App() {
     }
     if (isPrivacyModalOpen) {
       setIsPrivacyModalOpen(false);
+      return;
+    }
+    if (showProfileNoteModal) {
+      setShowProfileNoteModal(false);
+      return;
+    }
+    if (showStarRatingModal) {
+      handleDismissRating();
       return;
     }
     if (isChoyAIPopupOpen) {
@@ -1932,6 +2633,8 @@ export default function App() {
     forwardingMessage,
     isAppIconShareModalOpen,
     isPrivacyModalOpen,
+    showProfileNoteModal,
+    showStarRatingModal,
     isChoyAIPopupOpen,
     isMenuDrawerOpen,
     isSearchOpen,
@@ -2123,6 +2826,14 @@ export default function App() {
       if (data.user) {
         setCurrentUser(data.user);
         setBlockedUsers(Array.isArray(data.user.blockedUsers) ? data.user.blockedUsers : []);
+        if (typeof data.user.readReceiptsEnabled === 'boolean') {
+          setReadReceiptsEnabled(data.user.readReceiptsEnabled);
+          try {
+            localStorage.setItem('choychat_read_receipts_v1', String(data.user.readReceiptsEnabled));
+          } catch {
+            // ignore storage quota errors
+          }
+        }
       }
       if (Array.isArray(data.posts)) {
         setPosts(
@@ -2132,13 +2843,16 @@ export default function App() {
             author: {
               name: String(p.authorName || 'Choy User'),
               handle: String(p.authorHandle || '@choychat'),
-              avatar: String(p.authorAvatar || DEFAULT_AVATAR)
+              avatar: String(p.authorAvatar || BLANK_USER_AVATAR)
             },
             content: String(p.content || ''),
             mediaUrl: typeof p.mediaUrl === 'string' ? p.mediaUrl : undefined,
             mediaType: (p.mediaType as 'text' | 'image' | 'video') || 'text',
+            musicUrl: typeof p.musicUrl === 'string' ? p.musicUrl : undefined,
+            musicTitle: typeof p.musicTitle === 'string' ? p.musicTitle : undefined,
             timestamp: formatIsoTime(typeof p.createdAt === 'string' ? p.createdAt : undefined),
-            category: (p.category as 'feed' | 'myday' | 'video') || 'feed',
+            createdAtIso: typeof p.createdAt === 'string' ? p.createdAt : undefined,
+            category: (p.category as 'feed' | 'myday' | 'video' | 'reel') || 'feed',
             newsfeed: (
               p.newsfeed === 'feed_a' ||
               p.newsfeed === 'feed_b' ||
@@ -2159,11 +2873,25 @@ export default function App() {
                   createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
                 })).filter((c) => c.id && c.text)
               : [],
+            storyReactions: Array.isArray(p.storyReactions)
+              ? (p.storyReactions as Array<Record<string, unknown>>).map((sr) => ({
+                  userId: String(sr.userId || ''),
+                  userName: String(sr.userName || 'Member'),
+                  emoji: String(sr.emoji || '❤️'),
+                  createdAt: typeof sr.createdAt === 'string' ? sr.createdAt : new Date().toISOString(),
+                })).filter((sr) => sr.userId)
+              : [],
             shares: Math.max(0, Number(p.shares) || 0),
             views: Math.max(0, Number(p.views) || 0),
             viewedBy: Array.isArray(p.viewedBy) ? p.viewedBy.map(String) : [],
           }))
         );
+      }
+      if (Array.isArray(data.chatAngpaos)) {
+        setChatAngpaos(data.chatAngpaos as ChatAngpaoData[]);
+      }
+      if (Array.isArray(data.chatSplitBills)) {
+        setChatSplitBills(data.chatSplitBills as ChatSplitBillData[]);
       }
       if (Array.isArray(data.chatGroups)) {
         setChatGroups(data.chatGroups as ChatGroupItem[]);
@@ -2185,10 +2913,31 @@ export default function App() {
           mediaUrl: typeof m.mediaUrl === 'string' ? m.mediaUrl : undefined,
           mediaType: (m.mediaType as Message['mediaType']) || 'text',
           transcript: typeof m.transcript === 'string' ? m.transcript : undefined,
+          replyTo:
+            m.replyTo && typeof m.replyTo === 'object'
+              ? {
+                  id: String((m.replyTo as Record<string, unknown>).id || ''),
+                  senderName: String((m.replyTo as Record<string, unknown>).senderName || 'Member'),
+                  text: String((m.replyTo as Record<string, unknown>).text || ''),
+                  mediaType:
+                    typeof (m.replyTo as Record<string, unknown>).mediaType === 'string'
+                      ? String((m.replyTo as Record<string, unknown>).mediaType)
+                      : undefined,
+                }
+              : undefined,
           time: formatIsoTime(typeof m.createdAt === 'string' ? m.createdAt : undefined),
           createdAtMs: typeof m.createdAt === 'string' ? new Date(m.createdAt).getTime() : Date.now(),
           isMe: m.senderId === myId,
-          reactions: Array.isArray(m.reactions) ? (m.reactions as string[]) : []
+          reactions: Array.isArray(m.reactions) ? (m.reactions as string[]) : [],
+          seenBy: Array.isArray(m.seenBy)
+            ? (m.seenBy as Array<Record<string, unknown>>)
+                .map((r) => ({
+                  userId: String(r.userId || '').trim(),
+                  userName: String(r.userName || 'Member').trim() || 'Member',
+                  seenAt: typeof r.seenAt === 'string' ? r.seenAt : '',
+                }))
+                .filter((r) => Boolean(r.userId))
+            : [],
         }));
 
         if (initialMsgSyncDoneRef.current) {
@@ -2278,7 +3027,7 @@ export default function App() {
         setUserDashboardMeta(
           data.userDashboardMeta as Record<
             string,
-            { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string }
+            { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string; subscriptionStatus?: string }
           >
         );
       }
@@ -2290,6 +3039,9 @@ export default function App() {
       }
       if (Array.isArray(data.longVideos)) {
         setMediaLongVideos(data.longVideos as LongVideoItem[]);
+      }
+      if (data.profileNotes && typeof data.profileNotes === 'object') {
+        setProfileNotes(data.profileNotes as Record<string, ProfileNoteRecord>);
       }
       if (data.settings) {
         setUnitPrices({
@@ -2332,6 +3084,43 @@ export default function App() {
     }
   }, [authToken, apiFetch, xhrGetJson, playMessageNotificationTune]);
 
+  const fetchChatExtras = useCallback(async () => {
+    if (!authToken) return;
+    try {
+      const data = await apiFetch('/api/choy/chat-extras');
+      if (Array.isArray(data?.angpaos)) setChatAngpaos(data.angpaos as ChatAngpaoData[]);
+      if (Array.isArray(data?.splitBills)) setChatSplitBills(data.splitBills as ChatSplitBillData[]);
+      if (data?.pinnedMessages && typeof data.pinnedMessages === 'object') {
+        setPinnedMessagesByRoom(data.pinnedMessages);
+      }
+      if (data?.typingByRoom && typeof data.typingByRoom === 'object') {
+        setTypingByRoom(data.typingByRoom);
+      }
+    } catch {
+      // non-blocking
+    }
+  }, [authToken, apiFetch]);
+
+  const fetchServerNotifications = useCallback(async () => {
+    if (!authToken) return;
+    try {
+      const data = await apiFetch('/api/choy/notifications');
+      if (Array.isArray(data?.notifications)) {
+        setNotifications(data.notifications as NotificationItem[]);
+      }
+    } catch {
+      // non-blocking
+    }
+  }, [authToken, apiFetch]);
+
+  useEffect(() => {
+    if (!authToken || activeTab !== 'messages' || Object.keys(typingByRoom).length === 0) return;
+    const timer = window.setTimeout(() => {
+      void fetchChatExtras();
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [authToken, activeTab, typingByRoom, fetchChatExtras]);
+
   // 3. Initial sync + Real-Time SSE stream + Adaptive Polling Fallback (Messages + Calls)
   useEffect(() => {
     if (!authToken) {
@@ -2344,6 +3133,8 @@ export default function App() {
       return;
     }
     fetchSyncedState(true);
+    void fetchChatExtras();
+    void fetchServerNotifications();
 
     const abortController = new AbortController();
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2389,8 +3180,25 @@ export default function App() {
               }
             }
             if (eventName === 'sync') {
-              fetchSyncedState(true);
-              setSecuritySyncTick((prev) => prev + 1);
+              let syncTopic = '';
+              if (dataLines.length > 0) {
+                try {
+                  const parsed = JSON.parse(dataLines.join('\n')) as { topic?: string };
+                  syncTopic = String(parsed?.topic || '');
+                } catch {
+                  // ignore
+                }
+              }
+              if (syncTopic === 'typing') {
+                void fetchChatExtras();
+              } else {
+                fetchSyncedState(true);
+                void fetchChatExtras();
+                void fetchServerNotifications();
+                setSecuritySyncTick((prev) => prev + 1);
+                setAgentSyncTick((prev) => prev + 1);
+                setCsvDiarySyncTick((prev) => prev + 1);
+              }
             } else if (eventName === 'gps') {
               window.dispatchEvent(new CustomEvent('choy-gps-ping'));
             } else if (eventName === 'rtc' && dataLines.length > 0) {
@@ -2423,6 +3231,8 @@ export default function App() {
       if (now - lastFallbackPollMs >= targetGapMs) {
         lastFallbackPollMs = now;
         void fetchSyncedState();
+        void fetchChatExtras();
+        void fetchServerNotifications();
       }
     }, 2000);
 
@@ -2431,6 +3241,8 @@ export default function App() {
       if (document.visibilityState === 'visible') {
         lastFallbackPollMs = Date.now();
         void fetchSyncedState(true);
+        void fetchChatExtras();
+        void fetchServerNotifications();
       }
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
@@ -2443,7 +3255,7 @@ export default function App() {
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [authToken, fetchSyncedState]);
+  }, [authToken, fetchSyncedState, fetchChatExtras, fetchServerNotifications]);
 
   // 2b. Firebase Cloud Sync & Auto-Backup / Auto-Restore (Admin Google Session)
   useEffect(() => {
@@ -2782,6 +3594,7 @@ export default function App() {
       mediaUrl?: string;
       mediaType: 'text' | 'image' | 'video' | 'audio' | 'file';
       transcript?: string;
+      replyTo?: MessageReplyRef;
     }) => {
       if (!currentUser) return null;
       const now = Date.now();
@@ -2794,6 +3607,7 @@ export default function App() {
         mediaUrl: payload.mediaUrl,
         mediaType: payload.mediaType,
         transcript: payload.transcript,
+        replyTo: payload.replyTo,
         time: new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         createdAtMs: now,
       };
@@ -2829,6 +3643,7 @@ export default function App() {
               mediaUrl: item.mediaUrl || undefined,
               mediaType: item.mediaUrl ? item.mediaType : 'text',
               transcript: item.mediaType === 'audio' ? item.transcript || 'Voice message transcription' : undefined,
+              replyTo: item.replyTo,
             }),
           });
           sentCount += 1;
@@ -3068,8 +3883,16 @@ export default function App() {
       roomId?: string;
       callId?: string;
       callerName?: string;
+      loanId?: string;
+      loanViewTarget?: 'dashboard' | 'history';
       action?: string;
     }) => {
+      if (params.kind === 'loan_due') {
+        setActiveTab('loan');
+        setLoanView(params.loanViewTarget === 'dashboard' ? 'dashboard' : 'history');
+        return;
+      }
+
       if (params.kind === 'call' && params.callId) {
         const targetRoom = (params.callerName || params.roomId || 'VIP Group').trim();
         setActiveChat(targetRoom);
@@ -3104,7 +3927,15 @@ export default function App() {
     const urlParams = new URLSearchParams(window.location.search);
     const openChatParam = urlParams.get('openChat');
     const incomingCallParam = urlParams.get('incomingCall');
-    if (incomingCallParam) {
+    const openLoanParam = urlParams.get('openLoan');
+    if (openLoanParam === 'history' || openLoanParam === 'dashboard') {
+      applyNotificationRoute({
+        kind: 'loan_due',
+        loanId: urlParams.get('loanId') || undefined,
+        loanViewTarget: openLoanParam,
+      });
+      window.history.replaceState({}, '', '/');
+    } else if (incomingCallParam) {
       applyNotificationRoute({
         kind: 'call',
         callId: incomingCallParam,
@@ -3126,6 +3957,7 @@ export default function App() {
         roomId?: string;
         callId?: string;
         callerName?: string;
+        loanId?: string;
         action?: string;
       };
       if (msg && msg.type === 'CHOY_NOTIFICATION_ACTION') {
@@ -4563,6 +5395,154 @@ export default function App() {
     };
   }, [highlightedMsgId, activeTab, activeChat, activeChatMobileView]);
 
+  const pendingSeenAckIdsRef = useRef<Set<string>>(new Set());
+  const acknowledgedSeenIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    pendingSeenAckIdsRef.current.clear();
+    acknowledgedSeenIdsRef.current.clear();
+  }, [currentUser?.id]);
+
+  const handleToggleReadReceipts = useCallback(async () => {
+    if (isSavingReadReceipts) return;
+    const prevValue = readReceiptsEnabled;
+    const nextValue = !prevValue;
+
+    setReadReceiptsEnabled(nextValue);
+    setCurrentUser((prev) => (prev ? { ...prev, readReceiptsEnabled: nextValue } : prev));
+    try {
+      localStorage.setItem('choychat_read_receipts_v1', String(nextValue));
+    } catch {
+      // ignore storage errors
+    }
+
+    if (!currentUser) {
+      showNotice(
+        nextValue
+          ? 'Read Receipts turned ON'
+          : 'Read Receipts turned OFF — your read status is private'
+      );
+      return;
+    }
+
+    setIsSavingReadReceipts(true);
+    try {
+      const result = await apiFetch('/api/choy/privacy/read-receipts', {
+        method: 'PUT',
+        body: JSON.stringify({ enabled: nextValue }),
+      });
+      const confirmed =
+        typeof result?.readReceiptsEnabled === 'boolean' ? result.readReceiptsEnabled : nextValue;
+      setReadReceiptsEnabled(confirmed);
+      setCurrentUser((prev) => (prev ? { ...prev, readReceiptsEnabled: confirmed } : prev));
+      try {
+        localStorage.setItem('choychat_read_receipts_v1', String(confirmed));
+      } catch {
+        // ignore storage errors
+      }
+      showNotice(
+        confirmed
+          ? 'Read Receipts ON — others can see when you open messages'
+          : 'Read Receipts OFF — your read status is now private'
+      );
+    } catch {
+      setReadReceiptsEnabled(prevValue);
+      setCurrentUser((prev) => (prev ? { ...prev, readReceiptsEnabled: prevValue } : prev));
+      try {
+        localStorage.setItem('choychat_read_receipts_v1', String(prevValue));
+      } catch {
+        // ignore storage errors
+      }
+      showNotice('Could not update Read Receipts setting. Please try again.');
+    } finally {
+      setIsSavingReadReceipts(false);
+    }
+  }, [isSavingReadReceipts, readReceiptsEnabled, currentUser, apiFetch, showNotice]);
+
+  const syncActiveRoomReadReceipts = useCallback(() => {
+    if (!currentUser || !readReceiptsEnabled || activeTab !== 'messages') return;
+    const room = activeChat.trim();
+    if (!room) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    if (typeof window !== 'undefined' && window.innerWidth < 768 && !activeChatMobileView) return;
+
+    const unseenIncoming = cloudMessages.filter((m) => {
+      if (m.isMe || m.isLocalOnly || m.isQueuedOffline) return false;
+      if (m.senderId === currentUser.id || m.senderId === 'system') return false;
+      if (!messageBelongsToRoom(m, room, currentUser.name)) return false;
+      if (pendingSeenAckIdsRef.current.has(m.id) || acknowledgedSeenIdsRef.current.has(m.id)) {
+        return false;
+      }
+      return !(m.seenBy || []).some((entry) => entry.userId === currentUser.id);
+    });
+
+    if (unseenIncoming.length === 0) return;
+
+    const unseenIdSet = new Set(unseenIncoming.map((m) => m.id));
+    unseenIdSet.forEach((id) => pendingSeenAckIdsRef.current.add(id));
+    const seenAtIso = new Date().toISOString();
+
+    setCloudMessages((prev) =>
+      prev.map((m) => {
+        if (!unseenIdSet.has(m.id)) return m;
+        const existing = m.seenBy || [];
+        if (existing.some((entry) => entry.userId === currentUser.id)) return m;
+        return {
+          ...m,
+          seenBy: [
+            ...existing,
+            { userId: currentUser.id, userName: currentUser.name, seenAt: seenAtIso },
+          ],
+        };
+      })
+    );
+
+    void apiFetch('/api/choy/messages/seen', {
+      method: 'POST',
+      body: JSON.stringify({ roomId: room }),
+    })
+      .then((res) => {
+        if (res?.ok && !res?.skippedByPrivacy) {
+          unseenIdSet.forEach((id) => acknowledgedSeenIdsRef.current.add(id));
+        }
+      })
+      .catch(() => {
+        // Retry automatically on next focus, room switch, or sync
+      })
+      .finally(() => {
+        unseenIdSet.forEach((id) => pendingSeenAckIdsRef.current.delete(id));
+      });
+  }, [
+    activeTab,
+    activeChat,
+    activeChatMobileView,
+    cloudMessages,
+    currentUser,
+    readReceiptsEnabled,
+    apiFetch,
+  ]);
+
+  useEffect(() => {
+    syncActiveRoomReadReceipts();
+  }, [syncActiveRoomReadReceipts]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState !== 'hidden') {
+        syncActiveRoomReadReceipts();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('resize', handleVisibilityOrFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('resize', handleVisibilityOrFocus);
+    };
+  }, [syncActiveRoomReadReceipts]);
+
   const jumpToSearchResultMessage = useCallback(
     (m: Message) => {
       const targetRoom = getMessageRoomTargetId(m, currentUser?.name || '');
@@ -4772,23 +5752,62 @@ export default function App() {
     };
   }, [cleanupVideoCallResources]);
 
-  // Photo Editor Canvas Loader (preserves aspect ratio & accurate pixel coordinates)
+  // Photo Editor Canvas Loader (preserves aspect ratio, white backdrop, and safe CORS fallback)
   useEffect(() => {
-    if (isPhotoEditorOpen && msgMediaUrl && canvasRef.current) {
-      const canvas = canvasRef.current;
-      const ctx = canvas.getContext('2d');
+    if (!isPhotoEditorOpen || !msgMediaUrl || !canvasRef.current) return;
+    let cancelled = false;
+    const canvas = canvasRef.current;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const drawLoadedImg = (loadedImg: HTMLImageElement) => {
+      if (cancelled) return;
+      const w = loadedImg.naturalWidth || loadedImg.width || 1;
+      const h = loadedImg.naturalHeight || loadedImg.height || 1;
+      const maxDim = 900;
+      const scale = Math.min(1, maxDim / Math.max(w, h));
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(loadedImg, 0, 0, canvas.width, canvas.height);
+      setEditorUndoStack([]);
+    };
+
+    const loadImg = (srcToLoad: string, useCors: boolean, onFail?: () => void) => {
       const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => {
-        const maxDim = 900;
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
-        setEditorUndoStack([]);
-      };
-      img.src = msgMediaUrl;
+      if (useCors) {
+        img.crossOrigin = 'anonymous';
+      }
+      img.onload = () => drawLoadedImg(img);
+      img.onerror = () => onFail?.();
+      img.src = srcToLoad;
+    };
+
+    const isInlineOrSameOrigin =
+      msgMediaUrl.startsWith('data:') ||
+      msgMediaUrl.startsWith('blob:') ||
+      msgMediaUrl.startsWith('/');
+
+    if (isInlineOrSameOrigin) {
+      loadImg(msgMediaUrl, false);
+    } else {
+      const proxyUrl = resolveR2ImageProxyUrl(msgMediaUrl);
+      loadImg(msgMediaUrl, true, () => {
+        if (cancelled) return;
+        if (proxyUrl) {
+          loadImg(proxyUrl, false, () => {
+            if (!cancelled) loadImg(msgMediaUrl, false);
+          });
+        } else {
+          loadImg(msgMediaUrl, false);
+        }
+      });
     }
+
+    return () => {
+      cancelled = true;
+    };
   }, [isPhotoEditorOpen, msgMediaUrl]);
 
   const handleFirstRunAdminSetup = async (e: React.FormEvent) => {
@@ -4973,21 +5992,46 @@ export default function App() {
     };
   }, [currentUser?.id]);
 
+  // Fetch unclaimed Achievement count on sign-in so sidebar counter stays live
+  useEffect(() => {
+    if (!currentUser?.id) {
+      setUnclaimedAchievementsCount(0);
+      return;
+    }
+    let cancelled = false;
+    const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    fetch('/api/choy/achievements/state', { credentials: 'include', headers })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data && typeof data.unclaimedCount === 'number') {
+          setUnclaimedAchievementsCount(data.unclaimedCount);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, authToken]);
+
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
     setAuthSubmitting(true);
     try {
-
+      const deviceId = getOrCreateClientDeviceId();
       const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
       const body =
         authMode === 'register'
-          ? { name: authName.trim(), phone: authPhone.trim(), pin: authPin.trim() }
-          : { phone: authPhone.trim(), pin: authPin.trim() };
+          ? { name: authName.trim(), phone: authPhone.trim(), pin: authPin.trim(), deviceId }
+          : { phone: authPhone.trim(), pin: authPin.trim(), deviceId };
       const res = await fetch(endpoint, {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Choy-Device-Id': deviceId,
+        },
         body: JSON.stringify(body)
       });
       const data = await res.json();
@@ -5018,17 +6062,20 @@ export default function App() {
     setLoginError('');
     setAuthSubmitting(true);
     try {
+      const deviceId = payload.deviceId || getOrCreateClientDeviceId();
       const res = await fetch('/api/auth/register', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           'X-Requested-With': 'XMLHttpRequest',
+          'X-Choy-Device-Id': deviceId,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, deviceId }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Customer registration failed');
+      clearPendingReferralCode();
       setAuthToken(data.token);
       setCurrentUser(data.user);
       setAuthPin('');
@@ -5052,6 +6099,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    const logoutUid = currentUser?.id;
     fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
     setAuthToken(null);
     setCurrentUser(null);
@@ -5063,6 +6111,20 @@ export default function App() {
     setLedgerRows([]);
     setLeaderboard([]);
     setBlockedUsers([]);
+    setProfileNotes({});
+    setMyAppRating(null);
+    setRatingDismissedForSession(false);
+    setSessionMinutesElapsed(0);
+    setShowStarRatingModal(false);
+    setShowProfileNoteModal(false);
+    try {
+      window.localStorage.removeItem(NAV_PERSIST_KEY);
+      if (logoutUid) {
+        window.sessionStorage.removeItem(`choychat_login_ts_${logoutUid}`);
+      }
+    } catch {
+      // ignore
+    }
     setActiveTab('feed');
     checkAuthStatus();
   };
@@ -5091,76 +6153,184 @@ export default function App() {
   const isAudioFile = (file: File) =>
     file.type.startsWith('audio/') || /\.(mp3|wav|ogg|webm|m4a|aac|flac)$/i.test(file.name || '');
 
-  const compressImageToBlob = (file: File): Promise<{ blob: Blob; dataUrl: string }> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('Failed to read image file'));
-      reader.onload = () => {
-        const rawDataUrl = String(reader.result || '');
-        const img = new Image();
-        img.onerror = () => {
-          if (rawDataUrl.startsWith('data:image/') && rawDataUrl.length <= 2_500_000) {
-            resolve({ blob: file, dataUrl: rawDataUrl });
-          } else {
-            reject(new Error('Unsupported or corrupted image file. Please try JPG, PNG, or WebP.'));
-          }
-        };
-        img.onload = () => {
-          let maxDim = 1280;
-          let quality = 0.82;
-          let dataUrl = '';
-          let finalCanvas: HTMLCanvasElement | null = null;
-
-          for (let attempt = 0; attempt < 4; attempt++) {
-            let { width, height } = img;
-            if (width > maxDim || height > maxDim) {
-              if (width >= height) {
-                height = Math.max(1, Math.round((height * maxDim) / width));
-                width = maxDim;
-              } else {
-                width = Math.max(1, Math.round((width * maxDim) / height));
-                height = maxDim;
-              }
-            }
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) {
-              resolve({ blob: file, dataUrl: rawDataUrl });
-              return;
-            }
-            ctx.drawImage(img, 0, 0, width, height);
-            dataUrl = canvas.toDataURL('image/jpeg', quality);
-            finalCanvas = canvas;
-            if (dataUrl.length <= 1_600_000) break;
-            maxDim = Math.round(maxDim * 0.72);
-            quality = Math.max(0.5, quality - 0.12);
-          }
-
-          if (!finalCanvas) {
-            resolve({ blob: file, dataUrl: rawDataUrl });
-            return;
-          }
-          finalCanvas.toBlob(
-            (blob) => {
-              resolve({ blob: blob || file, dataUrl });
-            },
-            'image/jpeg',
-            quality
-          );
-        };
-        img.src = rawDataUrl;
-      };
-      reader.readAsDataURL(file);
-    });
-
   const readFileAsDataUrl = (file: File): Promise<string> =>
     new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = () => reject(new Error('Failed to read file'));
       reader.onload = () => resolve(String(reader.result || ''));
       reader.readAsDataURL(file);
+    });
+
+  const dataUrlToBlob = (dataUrl: string, fallbackMime = 'image/jpeg'): Blob | null => {
+    try {
+      const commaIdx = dataUrl.indexOf(',');
+      if (commaIdx === -1) return null;
+      const header = dataUrl.slice(0, commaIdx);
+      const base64 = dataUrl.slice(commaIdx + 1);
+      const mimeMatch = header.match(/^data:([^;]+)/i);
+      const mime = mimeMatch?.[1]?.toLowerCase() || fallbackMime;
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new Blob([bytes], { type: mime });
+    } catch {
+      return null;
+    }
+  };
+
+  const isCanvasSolidBlack = (ctx: CanvasRenderingContext2D, width: number, height: number): boolean => {
+    try {
+      const steps = 7;
+      for (let gy = 0; gy < steps; gy++) {
+        const y = Math.min(height - 1, Math.max(0, Math.floor(((gy + 0.5) * height) / steps)));
+        for (let gx = 0; gx < steps; gx++) {
+          const x = Math.min(width - 1, Math.max(0, Math.floor(((gx + 0.5) * width) / steps)));
+          const px = ctx.getImageData(x, y, 1, 1).data;
+          if (px[0] > 0 || px[1] > 0 || px[2] > 0) {
+            return false;
+          }
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const compressImageWithOptions = async (
+    file: File,
+    opts: { initialMaxDim: number; initialQuality: number; targetDataUrlLength: number; minQuality: number; maxFallbackRawLength: number }
+  ): Promise<{ blob: Blob; dataUrl: string }> => {
+    const fallbackToRaw = async () => {
+      const rawDataUrl = await readFileAsDataUrl(file);
+      if (rawDataUrl.startsWith('data:image/') && rawDataUrl.length <= opts.maxFallbackRawLength) {
+        return { blob: file, dataUrl: rawDataUrl };
+      }
+      throw new Error('Unsupported or corrupted image file. Please try JPG, PNG, or WebP.');
+    };
+
+    // Prefer createImageBitmap (native EXIF orientation + low mobile RAM) then ObjectURL + img.decode()
+    let bitmap: ImageBitmap | null = null;
+    let imgEl: HTMLImageElement | null = null;
+    let objectUrl: string | null = null;
+
+    try {
+      if (typeof createImageBitmap === 'function') {
+        try {
+          bitmap = await createImageBitmap(file);
+        } catch {
+          bitmap = null;
+        }
+      }
+
+      if (!bitmap) {
+        objectUrl = URL.createObjectURL(file);
+        imgEl = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const img = new Image();
+          img.onload = async () => {
+            try {
+              if (typeof img.decode === 'function') {
+                await img.decode().catch(() => {});
+              }
+            } catch {
+              // ignore decode errors if image already loaded
+            }
+            resolve(img);
+          };
+          img.onerror = () => reject(new Error('Image load failed'));
+          img.src = objectUrl!;
+        });
+      }
+
+      const source = bitmap || imgEl;
+      const srcWidth = bitmap ? bitmap.width : imgEl?.naturalWidth || imgEl?.width || 0;
+      const srcHeight = bitmap ? bitmap.height : imgEl?.naturalHeight || imgEl?.height || 0;
+      if (!source || srcWidth <= 0 || srcHeight <= 0) {
+        return await fallbackToRaw();
+      }
+
+      let maxDim = opts.initialMaxDim;
+      let quality = opts.initialQuality;
+      let dataUrl = '';
+      let finalCanvas: HTMLCanvasElement | null = null;
+      let finalCtx: CanvasRenderingContext2D | null = null;
+
+      for (let attempt = 0; attempt < 4; attempt++) {
+        let width = srcWidth;
+        let height = srcHeight;
+        if (width > maxDim || height > maxDim) {
+          if (width >= height) {
+            height = Math.max(1, Math.round((height * maxDim) / width));
+            width = maxDim;
+          } else {
+            width = Math.max(1, Math.round((width * maxDim) / height));
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d', { alpha: false }) || canvas.getContext('2d');
+        if (!ctx) {
+          return await fallbackToRaw();
+        }
+        // Always paint solid white before drawing so transparent PNG/WebP images never turn black in JPEG
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(source, 0, 0, width, height);
+
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+        finalCanvas = canvas;
+        finalCtx = ctx;
+        if (dataUrl.length <= opts.targetDataUrlLength) break;
+        maxDim = Math.round(maxDim * 0.72);
+        quality = Math.max(opts.minQuality, quality - 0.12);
+      }
+
+      if (!finalCanvas || !finalCtx || !dataUrl.startsWith('data:image/')) {
+        return await fallbackToRaw();
+      }
+
+      // Guard against silent mobile GPU black-frame canvas failures
+      if (isCanvasSolidBlack(finalCtx, finalCanvas.width, finalCanvas.height)) {
+        const rawDataUrl = await readFileAsDataUrl(file).catch(() => '');
+        if (rawDataUrl.startsWith('data:image/') && rawDataUrl.length <= opts.maxFallbackRawLength) {
+          return { blob: file, dataUrl: rawDataUrl };
+        }
+      }
+
+      const blob = await new Promise<Blob | null>((resolve) => {
+        finalCanvas!.toBlob((b) => resolve(b), 'image/jpeg', quality);
+      });
+      const safeBlob = blob || dataUrlToBlob(dataUrl, 'image/jpeg') || file;
+      return { blob: safeBlob, dataUrl };
+    } catch {
+      return await fallbackToRaw();
+    } finally {
+      if (bitmap && typeof bitmap.close === 'function') {
+        try {
+          bitmap.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    }
+  };
+
+  const compressImageToBlob = (file: File): Promise<{ blob: Blob; dataUrl: string }> =>
+    compressImageWithOptions(file, {
+      initialMaxDim: 1280,
+      initialQuality: 0.84,
+      targetDataUrlLength: 1_200_000,
+      minQuality: 0.52,
+      maxFallbackRawLength: 2_800_000,
     });
 
   const inferUploadMimeType = (blob: Blob): string => {
@@ -5188,7 +6358,7 @@ export default function App() {
   const uploadMediaToCloud = async (
     blob: Blob,
     folder: 'posts' | 'messages' | 'voice' | 'avatars'
-  ): Promise<{ url: string; mediaType: 'image' | 'video' | 'audio'; provider?: 'r2' | 'supabase' } | null> => {
+  ): Promise<{ url: string; mediaType: 'image' | 'video' | 'audio'; provider?: 'r2' | 'supabase' | 'local' } | null> => {
     const headers: Record<string, string> = {
       'Content-Type': inferUploadMimeType(blob),
       'X-Media-Folder': folder,
@@ -5199,7 +6369,7 @@ export default function App() {
     }
     const res = await fetch('/api/media/upload', {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: 'include',
       headers,
       body: blob,
     });
@@ -5208,10 +6378,14 @@ export default function App() {
       throw new Error(data.error || `Upload failed (${res.status})`);
     }
     if (data.uploaded && typeof data.url === 'string') {
+      const provider =
+        data.provider === 'r2' || data.provider === 'supabase' || data.provider === 'local'
+          ? (data.provider as 'r2' | 'supabase' | 'local')
+          : undefined;
       return {
         url: data.url,
         mediaType: (data.mediaType as 'image' | 'video' | 'audio') || 'image',
-        provider: data.provider === 'r2' || data.provider === 'supabase' ? data.provider : undefined,
+        provider,
       };
     }
     return null;
@@ -5220,7 +6394,7 @@ export default function App() {
   const tryUploadMediaToCloud = async (
     blob: Blob,
     folder: 'posts' | 'messages' | 'voice' | 'avatars'
-  ): Promise<{ url: string; mediaType: 'image' | 'video' | 'audio'; provider?: 'r2' | 'supabase' } | null> => {
+  ): Promise<{ url: string; mediaType: 'image' | 'video' | 'audio'; provider?: 'r2' | 'supabase' | 'local' } | null> => {
     try {
       return await uploadMediaToCloud(blob, folder);
     } catch {
@@ -5229,74 +6403,19 @@ export default function App() {
   };
 
   const compressAvatarToBlob = (file: File): Promise<{ blob: Blob; dataUrl: string }> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onerror = () => reject(new Error('Failed to read selected photo'));
-      reader.onload = () => {
-        const rawDataUrl = String(reader.result || '');
-        const img = new Image();
-        img.onerror = () => {
-          if (rawDataUrl.startsWith('data:image/') && rawDataUrl.length <= 800_000) {
-            resolve({ blob: file, dataUrl: rawDataUrl });
-          } else {
-            reject(new Error('Unsupported photo format. Please choose JPG, PNG, or WebP.'));
-          }
-        };
-        img.onload = () => {
-          let maxDim = 512;
-          let quality = 0.85;
-          let dataUrl = '';
-          let finalCanvas: HTMLCanvasElement | null = null;
-
-          for (let attempt = 0; attempt < 4; attempt++) {
-            let { width, height } = img;
-            if (width > maxDim || height > maxDim) {
-              if (width >= height) {
-                height = Math.max(1, Math.round((height * maxDim) / width));
-                width = maxDim;
-              } else {
-                width = Math.max(1, Math.round((width * maxDim) / height));
-                height = maxDim;
-              }
-            }
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) {
-              resolve({ blob: file, dataUrl: rawDataUrl });
-              return;
-            }
-            ctx.drawImage(img, 0, 0, width, height);
-            dataUrl = canvas.toDataURL('image/jpeg', quality);
-            finalCanvas = canvas;
-            if (dataUrl.length <= 240_000) break;
-            maxDim = Math.round(maxDim * 0.75);
-            quality = Math.max(0.55, quality - 0.1);
-          }
-
-          if (!finalCanvas) {
-            resolve({ blob: file, dataUrl: rawDataUrl });
-            return;
-          }
-          finalCanvas.toBlob(
-            (blob) => {
-              resolve({ blob: blob || file, dataUrl });
-            },
-            'image/jpeg',
-            quality
-          );
-        };
-        img.src = rawDataUrl;
-      };
-      reader.readAsDataURL(file);
+    compressImageWithOptions(file, {
+      initialMaxDim: 512,
+      initialQuality: 0.85,
+      targetDataUrlLength: 240_000,
+      minQuality: 0.55,
+      maxFallbackRawLength: 800_000,
     });
 
   const applyLocalAvatarUpdate = (nextAvatar: string | undefined) => {
     if (!currentUser) return;
     const myId = currentUser.id;
     const myLower = currentUser.name.trim().toLowerCase();
-    const resolvedDisplay = nextAvatar || DEFAULT_AVATAR;
+    const resolvedDisplay = nextAvatar || BLANK_USER_AVATAR;
 
     setCurrentUser((prev) => (prev ? { ...prev, avatar: nextAvatar } : prev));
     setUsersList((prev) =>
@@ -5448,20 +6567,42 @@ export default function App() {
         const res = (await apiFetch('/api/choy/user-dashboard/action', {
           method: 'POST',
           body: JSON.stringify(payload),
-        })) as { ok?: boolean; userDashboard?: UserDashboardData };
+        })) as { ok?: boolean; userDashboard?: UserDashboardData; receipt?: TransactionReceiptData };
         if (res.userDashboard) {
           setUserDashboardData(res.userDashboard);
+          setUserDashboardMeta((prev) => ({
+            ...prev,
+            [currentUser.id]: {
+              publicShowName: res.userDashboard!.publicShowName,
+              choyProActive: res.userDashboard!.choyProActive,
+              subscriptionPlan: res.userDashboard!.subscriptionPlan,
+              subscriptionStatus: res.userDashboard!.subscriptionStatus,
+            },
+          }));
         }
+        if (res.receipt) {
+          setActiveTransactionReceipt(res.receipt);
+        }
+        void fetchServerNotifications();
         const act = String(payload.action || '');
         if (act === 'toggle_public_name') setUserDashboardNotice('Public Show visibility updated.');
         else if (act === 'wallet_topup') setUserDashboardNotice('Wallet cash-in completed!');
         else if (act === 'wallet_withdraw') setUserDashboardNotice('Wallet cash-out recorded!');
         else if (act === 'wallet_transfer') setUserDashboardNotice('Transfer completed successfully!');
         else if (act === 'choy_wallet_convert') setUserDashboardNotice('Converted to CHOY Coins!');
+        else if (act === 'choy_wallet_redeem') setUserDashboardNotice('CHOY Coins redeemed successfully!');
         else if (act === 'activate_choy_pro') setUserDashboardNotice('Choy Pro is now active!');
         else if (act === 'update_subscription') setUserDashboardNotice('Subscription plan updated!');
         else if (act === 'accept_rules') setUserDashboardNotice('Community Rules accepted!');
         else if (act === 'sign_acknowledgment') setUserDashboardNotice('Acknowledgment signed & saved!');
+        else if (act === 'claim_daily_checkin') setUserDashboardNotice('Daily check-in claimed & symbol revealed!');
+        else if (act === 'claim_mystery_bonus') setUserDashboardNotice('7-Day Mystery Code Bonus (+500 CHOY) claimed!');
+        else if (act === 'claim_profile_reward') setUserDashboardNotice('Profile reward (+75 CHOY) claimed!');
+        else if (act === 'claim_level_pass') setUserDashboardNotice('Level Pass reward claimed!');
+        else if (act === 'first_food_order') setUserDashboardNotice('First Food Order (+250 CHOY) claimed!');
+        else if (act === 'first_invest') setUserDashboardNotice('First Investment (+350 CHOY) claimed!');
+        else if (act === 'first_loan') setUserDashboardNotice('First Loan (+200 CHOY) claimed!');
+        else if (act === 'first_add_music') setUserDashboardNotice('First Add Music (+20 CHOY) claimed!');
         setTimeout(() => setUserDashboardNotice(''), 3500);
         return true;
       } catch (err) {
@@ -5471,8 +6612,300 @@ export default function App() {
         setIsUserDashboardBusy(false);
       }
     },
-    [currentUser, isUserDashboardBusy, apiFetch]
+    [currentUser, isUserDashboardBusy, apiFetch, fetchServerNotifications]
   );
+
+  // Direct Stripe Subscription Checkout return verifier
+  const handledStripeSubReturnRef = useRef(false);
+  useEffect(() => {
+    if (handledStripeSubReturnRef.current || !currentUser?.id || !authToken || typeof window === 'undefined') {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const subTxId = params.get('stripe_sub');
+    const sessionId = params.get('stripe_session_id');
+    const cancelled = params.get('stripe_sub_cancelled');
+    if (!subTxId && cancelled !== '1') return;
+
+    handledStripeSubReturnRef.current = true;
+    params.delete('stripe_sub');
+    params.delete('stripe_session_id');
+    params.delete('stripe_sub_cancelled');
+    const nextQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+    setActiveTab('subscription');
+
+    if (cancelled === '1') {
+      setUserDashboardNotice('Stripe subscription checkout was cancelled. You can retry anytime.');
+      return;
+    }
+
+    if (!sessionId) return;
+    let active = true;
+    (async () => {
+      setIsUserDashboardBusy(true);
+      setUserDashboardError('');
+      try {
+        const res = (await apiFetch('/api/choy/subscription/verify-stripe', {
+          method: 'POST',
+          body: JSON.stringify({ subTxId, sessionId }),
+        })) as { paid?: boolean; paymentStatus?: string; userDashboard?: UserDashboardData };
+        if (!active) return;
+        if (res.userDashboard) {
+          setUserDashboardData(res.userDashboard);
+          setUserDashboardMeta((prev) => ({
+            ...prev,
+            [currentUser.id]: {
+              publicShowName: res.userDashboard!.publicShowName,
+              choyProActive: res.userDashboard!.choyProActive,
+              subscriptionPlan: res.userDashboard!.subscriptionPlan,
+              subscriptionStatus: res.userDashboard!.subscriptionStatus,
+            },
+          }));
+        }
+        if (res.paid) {
+          setUserDashboardNotice('Stripe subscription payment confirmed and plan activated!');
+          setTimeout(() => setUserDashboardNotice(''), 4500);
+        } else {
+          setUserDashboardError(`Stripe payment status: ${res.paymentStatus || 'pending'}. Please check again shortly.`);
+        }
+      } catch (err) {
+        if (!active) return;
+        setUserDashboardError(err instanceof Error ? err.message : 'Failed to verify Stripe subscription payment.');
+      } finally {
+        if (active) setIsUserDashboardBusy(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.id, authToken, apiFetch]);
+
+  // 30-Minute Usage Auto 5-Star Rating Prompt + My Rating Loader
+  useEffect(() => {
+    if (!currentUser?.id || !authToken) return;
+    let cancelled = false;
+    const key = `choychat_login_ts_${currentUser.id}`;
+    let startTs = Date.now();
+    try {
+      const savedTs = Number(window.sessionStorage.getItem(key) || 0);
+      if (Number.isFinite(savedTs) && savedTs > 0 && savedTs <= Date.now()) {
+        startTs = savedTs;
+      } else {
+        window.sessionStorage.setItem(key, String(startTs));
+      }
+    } catch {
+      // ignore storage errors
+    }
+    loginSessionStartRef.current = startTs;
+    setSessionMinutesElapsed(Math.floor((Date.now() - startTs) / 60000));
+
+    void apiFetch('/api/choy/app-rating/my')
+      .then((res: { myRating?: { rating?: number; comment?: string } | null }) => {
+        if (cancelled) return;
+        if (res?.myRating && typeof res.myRating.rating === 'number') {
+          setMyAppRating({
+            rating: res.myRating.rating,
+            comment: String(res.myRating.comment || ''),
+          });
+        } else {
+          setMyAppRating(null);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.id, authToken, apiFetch]);
+
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    const checkThirtyMinutes = () => {
+      const elapsedMs = Date.now() - loginSessionStartRef.current;
+      const mins = Math.max(0, Math.floor(elapsedMs / 60000));
+      setSessionMinutesElapsed(mins);
+      const alreadyDismissed = currentUser?.id ? window.localStorage.getItem(`choychat_rating_dismissed_${currentUser.id}`) === 'true' : false;
+      if (
+        !myAppRating &&
+        !ratingDismissedForSession &&
+        !alreadyDismissed &&
+        elapsedMs >= 30 * 60 * 1000
+      ) {
+        setShowStarRatingModal(true);
+      }
+    };
+    checkThirtyMinutes();
+    const timerId = window.setInterval(checkThirtyMinutes, 30000);
+    return () => window.clearInterval(timerId);
+  }, [currentUser?.id, myAppRating, ratingDismissedForSession]);
+
+  const handleDismissRating = useCallback(() => {
+    setRatingDismissedForSession(true);
+    if (currentUser?.id) {
+      try {
+        window.localStorage.setItem(`choychat_rating_dismissed_${currentUser.id}`, 'true');
+      } catch {}
+    }
+    setShowStarRatingModal(false);
+  }, [currentUser?.id]);
+
+  const handleSubmitAppRating = useCallback(
+    async (rating: number, comment: string) => {
+      const mins = Math.max(0, Math.floor((Date.now() - loginSessionStartRef.current) / 60000));
+      const res = (await apiFetch('/api/choy/app-rating', {
+        method: 'POST',
+        body: JSON.stringify({ rating, comment, sessionMinutes: mins }),
+      })) as { myRating?: { rating: number; comment: string } };
+      setMyAppRating({
+        rating: res?.myRating?.rating || rating,
+        comment: res?.myRating?.comment ?? comment,
+      });
+      setRatingDismissedForSession(true);
+      if (currentUser?.id) {
+        try {
+          window.localStorage.setItem(`choychat_rating_dismissed_${currentUser.id}`, 'true');
+        } catch {}
+      }
+      showNotice(`Thank you for your ${rating}-star rating!`);
+    },
+    [apiFetch, currentUser?.id]
+  );
+
+  const handleSaveProfileNote = useCallback(
+    async (text: string, emoji: string) => {
+      const res = (await apiFetch('/api/choy/profile-note', {
+        method: 'POST',
+        body: JSON.stringify({ text, emoji }),
+      })) as { profileNotes?: Record<string, ProfileNoteRecord> };
+      if (res?.profileNotes) {
+        setProfileNotes(res.profileNotes);
+      }
+      showNotice('Profile note saved.');
+    },
+    [apiFetch]
+  );
+
+  const handleClearProfileNote = useCallback(async () => {
+    const res = (await apiFetch('/api/choy/profile-note', {
+      method: 'DELETE',
+    })) as { profileNotes?: Record<string, ProfileNoteRecord> };
+    if (res?.profileNotes) {
+      setProfileNotes(res.profileNotes);
+    }
+    showNotice('Profile note cleared.');
+  }, [apiFetch]);
+
+  const handleWalletPinAction = useCallback(
+    async (payload: Record<string, unknown>): Promise<WalletActionResponse> => {
+      if (!currentUser) return { ok: false, error: 'Please sign in first.' };
+      try {
+        const res = await fetch('/api/choy/user-dashboard/action', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          },
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json().catch(() => ({}))) as WalletActionResponse & {
+          userDashboard?: UserDashboardData;
+        };
+        if (!res.ok || !data.ok) {
+          return {
+            ok: false,
+            error: data.error || 'Wallet security request failed.',
+            retryAfterSec: typeof data.retryAfterSec === 'number' ? data.retryAfterSec : undefined,
+          };
+        }
+        if (data.userDashboard) {
+          setUserDashboardData(data.userDashboard);
+        }
+        return {
+          ok: true,
+          challenge: data.challenge,
+          credentialId: data.credentialId,
+          unlocked: data.unlocked,
+          user: data.user,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Network error verifying wallet security.',
+        };
+      }
+    },
+    [currentUser, authToken]
+  );
+
+  const handleToggleBookmarkPost = useCallback(
+    async (postId: string, mode: 'toggle' | 'remove' = 'toggle') => {
+      if (!currentUser || !postId) return;
+      const prevIds = Array.isArray(userDashboardData.bookmarkedPostIds)
+        ? userDashboardData.bookmarkedPostIds
+        : [];
+      const already = prevIds.includes(postId);
+      const optimisticNext =
+        already || mode === 'remove'
+          ? prevIds.filter((id) => id !== postId)
+          : [postId, ...prevIds.filter((id) => id !== postId)].slice(0, 200);
+
+      setUserDashboardData((prev) => ({
+        ...prev,
+        bookmarkedPostIds: optimisticNext,
+      }));
+
+      try {
+        const res = (await apiFetch('/api/choy/user-dashboard/action', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'toggle_bookmark_post',
+            postId,
+            mode,
+          }),
+        })) as {
+          ok?: boolean;
+          bookmarked?: boolean;
+          userDashboard?: UserDashboardData;
+        };
+        if (res.userDashboard) {
+          setUserDashboardData(res.userDashboard);
+        }
+        showNotice(res.bookmarked ? 'Saved to your Saved posts section.' : 'Removed from Saved posts.');
+      } catch (err) {
+        setUserDashboardData((prev) => ({
+          ...prev,
+          bookmarkedPostIds: prevIds,
+        }));
+        showNotice(err instanceof Error ? err.message : 'Could not update bookmark.');
+      }
+    },
+    [currentUser, userDashboardData.bookmarkedPostIds, apiFetch]
+  );
+
+  const handleClearAllBookmarks = useCallback(async () => {
+    if (!currentUser) return;
+    const prevIds = Array.isArray(userDashboardData.bookmarkedPostIds)
+      ? userDashboardData.bookmarkedPostIds
+      : [];
+    setUserDashboardData((prev) => ({ ...prev, bookmarkedPostIds: [] }));
+    try {
+      const res = (await apiFetch('/api/choy/user-dashboard/action', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'toggle_bookmark_post', mode: 'clear_all' }),
+      })) as { userDashboard?: UserDashboardData };
+      if (res.userDashboard) {
+        setUserDashboardData(res.userDashboard);
+      }
+      showNotice('Cleared all saved posts.');
+    } catch (err) {
+      setUserDashboardData((prev) => ({ ...prev, bookmarkedPostIds: prevIds }));
+      showNotice(err instanceof Error ? err.message : 'Could not clear bookmarks.');
+    }
+  }, [currentUser, userDashboardData.bookmarkedPostIds, apiFetch]);
 
   const handleUpdateCreatedNameDirect = useCallback(
     async (newName: string): Promise<{ ok: boolean; error?: string }> => {
@@ -5570,21 +7003,39 @@ export default function App() {
         setNewPostType('image');
         setNewPostMediaName(file.name);
       } else if (isVideoFile(file)) {
-        if (file.size > 500 * 1024 * 1024) {
-          showNotice('Video must be 500 MB or smaller (supports 25–30+ minute videos).');
+        const useDrive = isGoogleDriveBackendReady();
+        const maxVideoBytes = useDrive ? MAX_GOOGLE_DRIVE_VIDEO_BYTES : 500 * 1024 * 1024;
+        if (file.size > maxVideoBytes) {
+          showNotice(
+            useDrive
+              ? 'Maximum Google Drive browser video upload is 5 GB.'
+              : 'Video must be 500 MB or smaller on server. Connect your 5TB Google Drive to upload videos up to 5 GB!'
+          );
           return;
         }
         setPostUploadProgress(1);
-        const uploaded = await uploadFileChunked({
-          file,
-          folder: 'posts',
-          authToken: authToken || undefined,
-          onProgress: (pct) => setPostUploadProgress(pct),
-        });
-        setNewPostMedia(uploaded.url);
-        setNewPostType('video');
-        setNewPostMediaName(file.name);
-        showNotice('Video uploaded! Ready to publish to Newsfeed.');
+        if (useDrive) {
+          const uploadedDrive = await uploadVideoToGoogleDrive({
+            file,
+            title: file.name,
+            onProgress: (pct) => setPostUploadProgress(pct),
+          });
+          setNewPostMedia(uploadedDrive.previewUrl);
+          setNewPostType('video');
+          setNewPostMediaName(`${file.name} (Google Drive)`);
+          showNotice('Video uploaded to your 5TB Google Drive! Ready to publish to Newsfeed.');
+        } else {
+          const uploaded = await uploadFileChunked({
+            file,
+            folder: 'posts',
+            authToken: authToken || undefined,
+            onProgress: (pct) => setPostUploadProgress(pct),
+          });
+          setNewPostMedia(uploaded.url);
+          setNewPostType('video');
+          setNewPostMediaName(file.name);
+          showNotice('Video uploaded! Ready to publish to Newsfeed.');
+        }
       } else {
         showNotice('Please select an image or video file.');
       }
@@ -5712,7 +7163,7 @@ export default function App() {
 
   const handleCreatePost = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPostText.trim() && !newPostMedia.trim()) return;
+    if (!newPostText.trim() && !newPostMedia.trim() && !newPostMusicUrl.trim()) return;
     try {
       await apiFetch('/api/choy/posts', {
         method: 'POST',
@@ -5720,6 +7171,8 @@ export default function App() {
           content: newPostText.trim(),
           mediaUrl: newPostMedia.trim() || undefined,
           mediaType: newPostMedia.trim() ? newPostType : 'text',
+          musicUrl: newPostMusicUrl.trim() || undefined,
+          musicTitle: newPostMusicTitle.trim() || undefined,
           category: newPostCategory,
           ...(isAdmin ? { newsfeed: newPostNewsfeed } : {}),
         }),
@@ -5727,6 +7180,8 @@ export default function App() {
       setNewPostText('');
       setNewPostMedia('');
       setNewPostMediaName('');
+      setNewPostMusicUrl('');
+      setNewPostMusicTitle('');
       setNewPostType('text');
       await fetchSyncedState();
     } catch (err) {
@@ -5742,6 +7197,97 @@ export default function App() {
       showNotice(err instanceof Error ? err.message : 'Failed to delete post');
     }
   };
+
+  const handleStoryReact = async (postId: string, emoji: string) => {
+    if (!currentUser || storyReactingId) return;
+    setStoryReactingId(postId);
+    try {
+      const res = await apiFetch(`/api/choy/posts/${encodeURIComponent(postId)}/story-react`, {
+        method: 'POST',
+        body: JSON.stringify({ emoji }),
+      });
+      if (res?.post?.storyReactions) {
+        const nextReactions = res.post.storyReactions as PostStoryReaction[];
+        setPosts((prev) => prev.map((p) => (p.id === postId ? { ...p, storyReactions: nextReactions } : p)));
+        setActiveStoryModalPost((prev) => (prev && prev.id === postId ? { ...prev, storyReactions: nextReactions } : prev));
+      }
+      if (res?.userDashboard) {
+        handleSetUserDashboardData(res.userDashboard as UserDashboardData);
+      }
+      if (Number(res?.coinsAwarded) > 0) {
+        showNotice(
+          `Reacted ${emoji} · Earned +${res.coinsAwarded} CHOY${res.vipDoubled ? ' (VIP Crown 2× Bonus!)' : ''}`
+        );
+      } else {
+        showNotice(`Reacted ${emoji} to story!`);
+      }
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Failed to react to story.');
+    } finally {
+      setStoryReactingId(null);
+    }
+  };
+
+  const handleClaimAngpao = async (angpaoId: string) => {
+    if (!currentUser || claimingAngpaoId) return;
+    setClaimingAngpaoId(angpaoId);
+    try {
+      const res = await apiFetch(`/api/choy/angpao/${encodeURIComponent(angpaoId)}/claim`, {
+        method: 'POST',
+      });
+      if (res?.angpao) {
+        const updated = res.angpao as ChatAngpaoData;
+        setChatAngpaos((prev) => {
+          const exists = prev.some((a) => a.id === updated.id);
+          return exists ? prev.map((a) => (a.id === updated.id ? updated : a)) : [updated, ...prev];
+        });
+      }
+      if (res?.userDashboard) {
+        handleSetUserDashboardData(res.userDashboard as UserDashboardData);
+      }
+      const amt = Number(res?.claimedAmount || 0);
+      const unit = res?.angpao?.currency === 'wallet' ? `₱${amt.toFixed(2)}` : `${amt} CHOY`;
+      showNotice(`Congrats! You opened Angpao and received ${unit}!`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Could not open Angpao.');
+    } finally {
+      setClaimingAngpaoId(null);
+    }
+  };
+
+  const handlePaySplitBill = async (splitId: string) => {
+    if (!currentUser || payingSplitId) return;
+    setPayingSplitId(splitId);
+    try {
+      const res = await apiFetch(`/api/choy/split-bill/${encodeURIComponent(splitId)}/pay`, {
+        method: 'POST',
+      });
+      if (res?.splitBill) {
+        const updated = res.splitBill as ChatSplitBillData;
+        setChatSplitBills((prev) => {
+          const exists = prev.some((s) => s.id === updated.id);
+          return exists ? prev.map((s) => (s.id === updated.id ? updated : s)) : [updated, ...prev];
+        });
+      }
+      if (res?.userDashboard) {
+        handleSetUserDashboardData(res.userDashboard as UserDashboardData);
+      }
+      const paidAmt = Number(res?.paidAmount || 0);
+      const unit = res?.splitBill?.currency === 'wallet' ? `₱${paidAmt.toFixed(2)}` : `${paidAmt} CHOY`;
+      showNotice(`Paid your Split-Bill share (${unit})!`);
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Could not pay Split-Bill.');
+    } finally {
+      setPayingSplitId(null);
+    }
+  };
+
+  const handleOpenOrderSupportChat = useCallback((orderRef: string) => {
+    setActiveChat('Choy Admin');
+    setActiveTab('messages');
+    setActiveChatMobileView(true);
+    setMsgInput(`Hi Admin/Rider, follow-up on ${orderRef}: `);
+  }, []);
 
   const handleTogglePostLike = async (postId: string) => {
     if (!currentUser) return;
@@ -6014,6 +7560,20 @@ export default function App() {
           }
 
           if (action === 'send') {
+            const replyRef = replyingToMessage
+              ? {
+                  id: replyingToMessage.id,
+                  senderName: replyingToMessage.sender,
+                  text:
+                    replyingToMessage.text ||
+                    (replyingToMessage.mediaType === 'audio'
+                      ? 'Voice message'
+                      : replyingToMessage.mediaType === 'image'
+                      ? 'Photo'
+                      : 'Attachment'),
+                  mediaType: replyingToMessage.mediaType || 'text',
+                }
+              : undefined;
             if (!navigator.onLine) {
               enqueueOfflineMessage({
                 roomId: activeChat,
@@ -6021,11 +7581,13 @@ export default function App() {
                 mediaUrl,
                 mediaType: 'audio',
                 transcript: transcript || 'Voice message transcription',
+                replyTo: replyRef,
               });
               setMsgInput('');
               setMsgMediaUrl('');
               setMsgTranscript('');
               setMsgMediaType('text');
+              setReplyingToMessage(null);
               showNotice('Offline: Voice message queued and will auto-sync when online.');
             } else {
               try {
@@ -6036,13 +7598,15 @@ export default function App() {
                     text: msgInput.trim() || 'Voice message',
                     mediaUrl,
                     mediaType: 'audio',
-                    transcript: transcript || 'Voice message transcription'
+                    transcript: transcript || 'Voice message transcription',
+                    replyTo: replyRef,
                   })
                 });
                 setMsgInput('');
                 setMsgMediaUrl('');
                 setMsgTranscript('');
                 setMsgMediaType('text');
+                setReplyingToMessage(null);
                 await fetchSyncedState();
               } catch (sendErr) {
                 const errMsg = sendErr instanceof Error ? sendErr.message.toLowerCase() : '';
@@ -6106,9 +7670,27 @@ export default function App() {
       if (isImageFile(file)) {
         const { blob, dataUrl } = await compressImageToBlob(file);
         const cloud = await tryUploadMediaToCloud(blob, 'messages');
+        const useCloudUrl =
+          cloud &&
+          (cloud.provider === 'r2' || cloud.provider === 'supabase') &&
+          Boolean(cloud.url);
         setMsgMediaType('image');
-        setMsgMediaUrl(cloud ? cloud.url : dataUrl);
+        setMsgMediaUrl(useCloudUrl ? cloud.url : dataUrl);
       } else if (isVideoFile(file)) {
+        if (isGoogleDriveBackendReady()) {
+          if (file.size > MAX_GOOGLE_DRIVE_VIDEO_BYTES) {
+            showNotice('Maximum Google Drive video upload is 5 GB.');
+            return;
+          }
+          const uploadedDrive = await uploadVideoToGoogleDrive({
+            file,
+            title: file.name,
+          });
+          setMsgMediaType('video');
+          setMsgMediaUrl(uploadedDrive.previewUrl);
+          showNotice('Chat video uploaded directly to Google Drive!');
+          return;
+        }
         if (file.size <= 60 * 1024 * 1024) {
           const cloud = await tryUploadMediaToCloud(file, 'messages');
           if (cloud) {
@@ -6128,7 +7710,7 @@ export default function App() {
           const url = URL.createObjectURL(file);
           setMsgMediaType('video');
           setMsgMediaUrl(url);
-          showNotice('Video preview is local-only until Cloudflare R2 (max 60 MB) or Supabase Storage keys are active in Render.');
+          showNotice('Connect your 5TB Google Drive (in Video Hub or Newsfeed) to send large videos up to 5 GB.');
         }
       } else if (isAudioFile(file)) {
         if (file.size <= 15 * 1024 * 1024) {
@@ -6161,10 +7743,81 @@ export default function App() {
     }
   };
 
+  const notifyTyping = useCallback(
+    (isTyping: boolean) => {
+      if (!authToken || !activeChat) return;
+      const now = Date.now();
+      if (isTyping && now - lastTypingPingAtRef.current < 2200) return;
+      lastTypingPingAtRef.current = isTyping ? now : 0;
+      void fetch('/api/choy/messages/typing', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        credentials: 'include',
+        body: JSON.stringify({ roomId: activeChat, isTyping }),
+      }).catch(() => {});
+    },
+    [authToken, activeChat]
+  );
+
+  const handleTogglePinMessage = async (msg: Message) => {
+    if (!authToken || msg.isLocalOnly || msg.isQueuedOffline) return;
+    try {
+      const data = await apiFetch(`/api/choy/messages/${encodeURIComponent(msg.id)}/pin`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'pin' }),
+      });
+      if (data?.pinnedMessages) {
+        setPinnedMessagesByRoom(data.pinnedMessages);
+      }
+      showNotice('Pinned message to top of chat.');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to pin this message');
+    }
+  };
+
+  const handleUnpinRoomMessage = async (roomId: string) => {
+    if (!authToken) return;
+    try {
+      const data = await apiFetch(`/api/choy/messages/unpin/pin`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'unpin', roomId }),
+      });
+      if (data?.pinnedMessages) {
+        setPinnedMessagesByRoom(data.pinnedMessages);
+      }
+      showNotice('Pinned message removed.');
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Unable to unpin message');
+    }
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || isSendingMsg || (!msgInput.trim() && !msgMediaUrl)) return;
     setShowMsgEmojiPicker(false);
+    if (typingIdleTimerRef.current) {
+      window.clearTimeout(typingIdleTimerRef.current);
+      typingIdleTimerRef.current = null;
+    }
+    notifyTyping(false);
+
+    const replyRef: MessageReplyRef | undefined = replyingToMessage
+      ? {
+          id: replyingToMessage.id,
+          senderName: replyingToMessage.sender,
+          text:
+            replyingToMessage.text ||
+            (replyingToMessage.mediaType === 'audio'
+              ? 'Voice message'
+              : replyingToMessage.mediaType === 'image'
+              ? 'Photo'
+              : 'Attachment'),
+          mediaType: replyingToMessage.mediaType || 'text',
+        }
+      : undefined;
 
     const isLocalBlob = Boolean(msgMediaUrl) && msgMediaUrl.startsWith('blob:');
 
@@ -6177,6 +7830,7 @@ export default function App() {
         text: msgInput.trim(),
         mediaType: msgMediaType,
         mediaUrl: msgMediaUrl,
+        replyTo: replyRef,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         createdAtMs: Date.now(),
         isMe: true,
@@ -6188,6 +7842,7 @@ export default function App() {
       setMsgInput('');
       setMsgMediaUrl('');
       setMsgMediaType('text');
+      setReplyingToMessage(null);
       return;
     }
 
@@ -6198,11 +7853,13 @@ export default function App() {
         mediaUrl: msgMediaUrl || undefined,
         mediaType: msgMediaUrl ? msgMediaType : 'text',
         transcript: msgMediaType === 'audio' ? msgTranscript || 'Voice message transcription' : undefined,
+        replyTo: replyRef,
       });
       setMsgInput('');
       setMsgMediaUrl('');
       setMsgTranscript('');
       setMsgMediaType('text');
+      setReplyingToMessage(null);
       showNotice('Offline: Message queued locally and will send automatically when back online.');
       return;
     }
@@ -6216,13 +7873,15 @@ export default function App() {
           text: msgInput.trim(),
           mediaUrl: msgMediaUrl || undefined,
           mediaType: msgMediaUrl ? msgMediaType : 'text',
-          transcript: msgMediaType === 'audio' ? msgTranscript || 'Voice message transcription' : undefined
+          transcript: msgMediaType === 'audio' ? msgTranscript || 'Voice message transcription' : undefined,
+          replyTo: replyRef,
         })
       });
       setMsgInput('');
       setMsgMediaUrl('');
       setMsgTranscript('');
       setMsgMediaType('text');
+      setReplyingToMessage(null);
       await fetchSyncedState();
     } catch (err) {
       const errMsg = err instanceof Error ? err.message.toLowerCase() : '';
@@ -6239,11 +7898,13 @@ export default function App() {
           mediaUrl: msgMediaUrl || undefined,
           mediaType: msgMediaUrl ? msgMediaType : 'text',
           transcript: msgMediaType === 'audio' ? msgTranscript || 'Voice message transcription' : undefined,
+          replyTo: replyRef,
         });
         setMsgInput('');
         setMsgMediaUrl('');
         setMsgTranscript('');
         setMsgMediaType('text');
+        setReplyingToMessage(null);
         showNotice('Offline: Message queued locally and will send automatically when connection is restored.');
       } else {
         showNotice(err instanceof Error ? err.message : 'Failed to send message');
@@ -6301,6 +7962,37 @@ export default function App() {
       await fetchSyncedState();
     } catch (err) {
       showNotice(err instanceof Error ? err.message : 'Failed to delete message');
+    }
+  };
+
+  const handleConfirmDeleteConversation = async () => {
+    if (!currentUser || !deleteConvoTarget || isDeletingConvo) return;
+    setIsDeletingConvo(true);
+    const targetRoom = deleteConvoTarget.room;
+    const targetLabel = deleteConvoTarget.label;
+    try {
+      await apiFetch(`/api/choy/messages/room/${encodeURIComponent(targetRoom)}`, {
+        method: 'DELETE',
+      });
+      const meLower = currentUser.name.trim().toLowerCase();
+      const targetLower = targetRoom.trim().toLowerCase();
+      const isGroup = targetRoom.startsWith('group:');
+      setLocalMessages((prev) =>
+        prev.filter((m) => {
+          if (isGroup) return m.receiver !== targetRoom;
+          const r = String(m.receiver || '').trim().toLowerCase();
+          const s = String(m.sender || '').trim().toLowerCase();
+          const match = (r === targetLower && s === meLower) || (r === meLower && s === targetLower);
+          return !match;
+        })
+      );
+      setDeleteConvoTarget(null);
+      showNotice(`Conversation with ${targetLabel} deleted.`);
+      await fetchSyncedState();
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : 'Failed to delete conversation.');
+    } finally {
+      setIsDeletingConvo(false);
     }
   };
 
@@ -6459,16 +8151,31 @@ export default function App() {
     }
   }, [aiChatMessages, isChoyAIThinking, activeTab, isChoyAIPopupOpen]);
 
+  const resetChoyAIChat = () => {
+    if (!currentUser || isChoyAIThinking) return;
+    setAiChatMessages([
+      {
+        sender: 'ai',
+        text: isAdmin
+          ? `Kumusta Admin ${currentUser.name}! I am Choy AI (Admin Sync Mode). You can ask me in any language about Milestone records, check all users' messages for any issues, or ask how to use any Choy Chat feature.`
+          : `Kumusta! I am Choy AI. Ask me in any language (Bisaya, Tagalog, English, etc.) about how to use Choy Chat and its features! (Note: Private messages, user profile info, and Milestone data are strictly Admin-only.)`,
+      },
+    ]);
+  };
+
   const sendChoyAIQuestion = async (rawQuestion: string) => {
     const q = rawQuestion.trim();
     if (!q || isChoyAIThinking) return;
-    const historySnapshot = aiChatMessages.slice(-6);
+    const historySnapshot = aiChatMessages.filter((m) => !m.isError).slice(-6);
     setAiChatMessages((prev) => [...prev, { sender: 'user', text: q }]);
     setAiChatInput('');
     setIsChoyAIThinking(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 45000);
     try {
       const resp = (await apiFetch('/api/choy/ai/chat', {
         method: 'POST',
+        signal: controller.signal,
         body: JSON.stringify({
           question: q,
           history: historySnapshot,
@@ -6483,15 +8190,25 @@ export default function App() {
         },
       ]);
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Unable to reach Choy AI right now.';
+      const isAbort =
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+      const errMsg = isAbort
+        ? 'Choy AI took too long to respond. Tap Retry to ask again.'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to reach Choy AI right now.';
       setAiChatMessages((prev) => [
         ...prev,
         {
           sender: 'ai',
-          text: `Error: ${errMsg}`,
+          text: errMsg,
+          isError: true,
+          retryQuestion: q,
         },
       ]);
     } finally {
+      window.clearTimeout(timeoutId);
       setIsChoyAIThinking(false);
     }
   };
@@ -6509,7 +8226,23 @@ export default function App() {
 
   const handleAddLedgerRow = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !newLedgerName.trim()) return;
+    if (!isAdmin) return;
+    setLedgerFormError(null);
+    if (!newLedgerName.trim()) {
+      setLedgerFormError('Member or account name cannot be empty.');
+      return;
+    }
+    if (
+      newLedger5H < 0 ||
+      newLedgerBulig < 0 ||
+      newLedgerPoint5 < 0 ||
+      newLedgerHalfSack < 0 ||
+      newLedgerOneSack < 0 ||
+      newLedgerBal < 0
+    ) {
+      setLedgerFormError('Inventory quantities and balances cannot be negative numbers.');
+      return;
+    }
     try {
       await apiFetch('/api/choy/ledger', {
         method: 'POST',
@@ -6532,10 +8265,13 @@ export default function App() {
       setNewLedgerHalfSack(0);
       setNewLedgerOneSack(0);
       setNewLedgerBal(0);
+      setLedgerFormError(null);
       await fetchSyncedState();
       showNotice('Added new inventory record!');
     } catch (err) {
-      showNotice(err instanceof Error ? err.message : 'Failed to add row');
+      const msg = err instanceof Error ? err.message : 'Failed to add row';
+      setLedgerFormError(msg);
+      showNotice(msg);
     }
   };
 
@@ -6557,8 +8293,12 @@ export default function App() {
     }
   };
 
-  const handleDeleteLedgerRow = async (rowId: string) => {
+  const handleDeleteLedgerRow = async (rowId: string, rowName?: string) => {
     if (!isAdmin) return;
+    const msg = rowName
+      ? `Are you sure you want to delete the inventory record for "${rowName}"?`
+      : 'Are you sure you want to delete this inventory record?';
+    if (!window.confirm(msg)) return;
     try {
       await apiFetch(`/api/choy/ledger/${encodeURIComponent(rowId)}`, { method: 'DELETE' });
       await fetchSyncedState();
@@ -6860,9 +8600,24 @@ export default function App() {
 
   const handleSaveEditedPhoto = () => {
     const canvas = canvasRef.current;
-    if (canvas) {
-      const dataUrl = canvas.toDataURL('image/png');
-      setMsgMediaUrl(dataUrl);
+    if (canvas && canvas.width > 0 && canvas.height > 0) {
+      try {
+        const outCanvas = document.createElement('canvas');
+        outCanvas.width = canvas.width;
+        outCanvas.height = canvas.height;
+        const outCtx = outCanvas.getContext('2d');
+        if (outCtx) {
+          outCtx.fillStyle = '#ffffff';
+          outCtx.fillRect(0, 0, outCanvas.width, outCanvas.height);
+          outCtx.drawImage(canvas, 0, 0);
+          const dataUrl = outCanvas.toDataURL('image/jpeg', 0.88);
+          if (dataUrl && dataUrl.startsWith('data:image/')) {
+            setMsgMediaUrl(dataUrl);
+          }
+        }
+      } catch {
+        // Keep existing msgMediaUrl if canvas was tainted by cross-origin image
+      }
     }
     setIsPhotoEditorOpen(false);
   };
@@ -6884,10 +8639,36 @@ export default function App() {
     }
   };
 
-  const handleDownloadLedgerCSV = () => {
+  useEffect(() => {
+    if (!currentUser) {
+      setIsActiveAgent(false);
+      return;
+    }
+    let active = true;
+    const headers: Record<string, string> = {};
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    fetch('/api/choy/agents/duty-status', {
+      headers,
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.ok) return;
+        setIsActiveAgent(Boolean(data.isAgent));
+      })
+      .catch(() => {
+        // Ignore transient status lookup errors
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUser, authToken, agentSyncTick]);
+
+  const buildLedgerCsvText = () => {
     const headers = ['Name', '5H Qty', '5H Type', 'Bulig', 'Point 5', 'Half Sack', 'One Sack', 'Balance', 'Total'];
     const rows = ledgerRows.map((r) => [
-      `"${r.name}"`,
+      `"${String(r.name || '').replace(/"/g, '""')}"`,
       r.fiveH,
       r.fiveHType,
       r.bulig,
@@ -6895,17 +8676,68 @@ export default function App() {
       r.halfSack,
       r.oneSack,
       r.bal,
-      calculateRowTotal(r)
+      calculateRowTotal(r),
     ]);
-    const csvContent =
-      'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
-    const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `choychat_ledger_${new Date().toISOString().slice(0, 10)}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    return [headers.join(','), ...rows.map((e) => e.join(','))].join('\n');
+  };
+
+  const handleDownloadLedgerCSV = () => {
+    const csvText = buildLedgerCsvText();
+    const fileName = `choychat_ledger_${new Date().toISOString().slice(0, 10)}.csv`;
+    void exportAndLogCsv({
+      title: 'Milestone Ledger CSV',
+      fileName,
+      source: 'Milestone Ledger',
+      csvContent: csvText,
+      rowCount: ledgerRows.length,
+      authToken: authToken || undefined,
+    });
+    showNotice('Ledger CSV exported & saved to Admin CSV Diary.');
+  };
+
+  const handleCopyLedgerCSV = async () => {
+    const csvText = buildLedgerCsvText();
+    const ok = await copyCsvToClipboard(csvText);
+    if (ok) {
+      setCopiedLedgerCsv(true);
+      showNotice('Ledger CSV copied to clipboard.');
+      window.setTimeout(() => setCopiedLedgerCsv(false), 2000);
+    } else {
+      showNotice('Could not copy CSV to clipboard.');
+    }
+  };
+
+  const handleExportAccountingLedgerCSV = async () => {
+    try {
+      await fetchSyncedState(true);
+    } catch {}
+    const headers = ['Choy Chat Accounting Ledger Report', new Date().toISOString()];
+    const colHeaders = ['Record ID', 'Member Name', '5H Qty', '5H Type', 'Bulig Qty', 'Point 5 Qty', 'Half Sack Qty', 'One Sack Qty', 'Balance (PHP)', 'Calculated Total'];
+    const rows = ledgerRows.map((r) => [
+      r.id,
+      `"${String(r.name || '').replace(/"/g, '""')}"`,
+      r.fiveH,
+      r.fiveHType,
+      r.bulig,
+      r.point5,
+      r.halfSack,
+      r.oneSack,
+      r.bal,
+      calculateRowTotal(r),
+    ]);
+    const summaryRow = ['TOTALS', '', ledgerRows.reduce((s, r) => s + r.fiveH, 0), '', ledgerRows.reduce((s, r) => s + r.bulig, 0), ledgerRows.reduce((s, r) => s + r.point5, 0), ledgerRows.reduce((s, r) => s + r.halfSack, 0), ledgerRows.reduce((s, r) => s + r.oneSack, 0), ledgerRows.reduce((s, r) => s + r.bal, 0), ledgerRows.reduce((s, r) => s + calculateRowTotal(r), 0)];
+
+    const csvText = [headers.join(','), colHeaders.join(','), ...rows.map((e) => e.join(',')), summaryRow.join(',')].join('\n');
+    const fileName = `choychat_accounting_ledger_export_${new Date().toISOString().slice(0, 10)}.csv`;
+    void exportAndLogCsv({
+      title: 'Accounting Ledger Full Report',
+      fileName,
+      source: 'Accounting Ledger',
+      csvContent: csvText,
+      rowCount: ledgerRows.length,
+      authToken: authToken || undefined,
+    });
+    showNotice('Full accounting ledger CSV exported & logged to Admin CSV Diary.');
   };
 
   const handleDownloadLedgerPDF = () => {
@@ -7146,11 +8978,14 @@ export default function App() {
 
   const imageFeedPosts = filteredPosts.filter((p) => p.mediaType === 'image' && Boolean(p.mediaUrl));
   const videoFeedPosts = filteredPosts.filter((p) => p.mediaType === 'video' && Boolean(p.mediaUrl));
+  const reelFeedPosts = filteredPosts.filter((p) => p.category === 'reel');
   const categoryFilteredPosts =
     feedCategoryFilter === 'image'
       ? imageFeedPosts
       : feedCategoryFilter === 'video'
       ? videoFeedPosts
+      : feedCategoryFilter === 'reel'
+      ? reelFeedPosts
       : filteredPosts;
 
   const feedPeopleList = visibleUsersList
@@ -7176,6 +9011,12 @@ export default function App() {
         room.toLowerCase().includes(normalizedSearch)
       )
     : chatRoomsList;
+
+  const unreadChatRoomsCount = chatRoomsList.filter((room) => {
+    if (manuallyUnreadRooms[room]) return true;
+    const latestMsg = getLatestMessageForRoom(room);
+    return latestMsg ? seenRoomMap[room] !== latestMsg.id && room !== activeChat : false;
+  }).length;
 
   // Automatically record analytical views for visible Newsfeed posts once per session per post
   const visibleFeedPostIdsKey =
@@ -7265,12 +9106,12 @@ export default function App() {
   // Loading state while checking server status
   if (!authChecked) {
     return (
-      <div className="fixed inset-0 bg-emerald-50 dark:bg-emerald-950 text-emerald-950 dark:text-slate-100 flex flex-col items-center justify-center gap-3 p-4">
-        <div className="w-16 h-24 rounded-2xl overflow-hidden border border-emerald-400 bg-emerald-50 dark:bg-emerald-950 p-0.5 shadow-lg">
-          <img src={DEFAULT_AVATAR} alt="" className="w-full h-full object-contain rounded-xl" />
+      <div className="fixed inset-0 bg-[#F8FAFC] dark:bg-[#040717] text-slate-950 dark:text-slate-100 flex flex-col items-center justify-center gap-3.5 p-4">
+        <div className="w-20 h-20 rounded-2xl overflow-hidden border-2 border-[#1D4ED8] dark:border-blue-500/60 bg-[#0A1124] p-1 shadow-xl">
+          <img src={DEFAULT_AVATAR} alt="Choy Chat" className="w-full h-full object-contain rounded-xl" />
         </div>
-        <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 font-semibold">
-          <Loader2 className="w-4 h-4 animate-spin" /> Connecting to Choy Chat...
+        <div className="flex items-center gap-2 text-xs text-[#1D4ED8] dark:text-sky-400 font-semibold">
+          <Loader2 className="w-4 h-4 animate-spin text-[#2563EB] dark:text-sky-400" /> Connecting to Choy Chat...
         </div>
       </div>
     );
@@ -7332,7 +9173,7 @@ export default function App() {
         >
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="relative w-12 h-14 rounded-xl bg-emerald-900 border-2 border-emerald-400 overflow-hidden shrink-0 shadow-md">
+              <div className="relative w-12 h-12 rounded-full bg-emerald-900 border-2 border-emerald-400 overflow-hidden shrink-0 shadow-md">
                 <img
                   src={callerAvatar}
                   alt={incomingCall.fromUserName}
@@ -7890,15 +9731,15 @@ export default function App() {
           );
         })()}
 
-      {/* DESKTOP SIDEBAR NAVIGATION */}
-      <aside className="hidden md:flex md:w-64 lg:w-[272px] bg-[#0E4B1D] text-white border-r border-white/10 flex-col shrink-0 overflow-hidden select-none">
+      {/* DESKTOP SIDEBAR NAVIGATION — DUAL-THEME ARCHITECTURAL SLATE / OBSIDIAN SAPPHIRE */}
+      <aside className="hidden md:flex md:w-64 lg:w-[276px] bg-gradient-to-b from-[#F4F7FC] via-[#EDF2FA] to-[#E5ECF7] dark:from-[#090F22] dark:via-[#0D1630] dark:to-[#070C1B] text-slate-900 dark:text-slate-100 border-r border-slate-300/90 dark:border-[#1E2F59] flex-col shrink-0 overflow-hidden select-none shadow-[4px_0_24px_rgba(15,23,42,0.08)] dark:shadow-[4px_0_24px_rgba(2,6,23,0.45)] transition-colors">
         {/* Top Brand Header */}
-        <div className="px-4 py-4 border-b border-white/10 flex items-center gap-3 shrink-0">
+        <div className="px-4 py-4 border-b border-slate-200/90 dark:border-[#1E2F59] bg-white/85 dark:bg-[#0B1229]/85 flex items-center gap-3 shrink-0">
           <button
             type="button"
             onClick={() => setIsAppIconShareModalOpen(true)}
-            className="relative w-11 h-11 rounded-xl border-2 border-[#FF5E1E]/85 bg-white p-0.5 shrink-0 hover:scale-105 transition shadow-sm cursor-pointer"
-            title={`Open App Icon Emoji Link (${activeEmojiLink?.emojiCode || '🔐🟢💬✨🚀'})`}
+            className="relative w-11 h-11 rounded-xl border-2 border-blue-500/65 dark:border-sky-400/60 bg-gradient-to-b from-[#172852] to-[#0B132B] p-0.5 shrink-0 hover:scale-105 transition shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_10px_rgba(15,23,42,0.25)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_10px_rgba(2,6,23,0.5)] cursor-pointer overflow-hidden"
+            title={`Open App Icon Emoji Link (${activeEmojiLink?.emojiCode || '🔐🔵💬✨🚀'})`}
           >
             <img
               src={activeEmojiLink?.iconUrl || DEFAULT_AVATAR}
@@ -7907,53 +9748,73 @@ export default function App() {
             />
           </button>
           <div className="min-w-0 flex-1">
-            <div className="text-[17px] font-extrabold text-[#FF5E1E] leading-tight tracking-tight truncate">
+            <div className="text-[17px] font-extrabold text-slate-950 dark:text-white leading-tight tracking-tight truncate">
               Choy Chat
             </div>
-            <div className="text-xs italic text-[#84B38D] truncate mt-0.5">
+            <div className="text-xs font-medium text-[#1D4ED8] dark:text-sky-300 truncate mt-0.5">
               All What You Want
             </div>
           </div>
         </div>
 
         {/* Scrollable Profile Card + Single-Column Navigation */}
-        <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-4">
+        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-4">
           {/* User / Admin Identity Card */}
           <button
             type="button"
             onClick={() => setActiveTab('profile')}
-            className="w-full rounded-2xl bg-white/[0.07] hover:bg-white/[0.11] border border-white/15 p-3.5 text-left transition space-y-3"
+            className="w-full rounded-2xl bg-gradient-to-br from-white to-[#EEF3FB] hover:from-white hover:to-[#E2ECFA] dark:from-[#16244A] dark:to-[#0D1631] dark:hover:from-[#1B2D5C] dark:hover:to-[#111E42] border border-slate-200/95 dark:border-[#2A4075] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_8px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_12px_rgba(2,6,23,0.45)] p-3.5 text-left transition space-y-3"
           >
             <div className="flex items-center gap-3">
-              {isCustomAvatar(getUserAvatar(currentUser)) ? (
-                <img
-                  src={getUserAvatar(currentUser)}
-                  alt={currentUser.name}
-                  className="w-11 h-11 rounded-full object-cover bg-white shrink-0 border border-white/25"
-                />
-              ) : (
-                <div className="w-11 h-11 rounded-full bg-white text-[#0E4B1D] font-extrabold text-base flex items-center justify-center shrink-0 shadow-xs">
-                  {(currentUser.name || 'U').trim().charAt(0).toUpperCase()}
-                </div>
-              )}
+              <div className="relative shrink-0">
+                {isCustomAvatar(getUserAvatar(currentUser)) ? (
+                  <img
+                    src={getUserAvatar(currentUser)}
+                    alt={currentUser.name}
+                    className="w-11 h-11 rounded-full object-cover bg-slate-900 border-2 border-blue-500/50 dark:border-sky-400/55 shadow-md"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] text-white font-extrabold text-base flex items-center justify-center border border-blue-300/70 dark:border-sky-300/60 shadow-md">
+                    {(currentUser.name || 'U').trim().charAt(0).toUpperCase()}
+                  </div>
+                )}
+                {isProfileNoteActive(profileNotes[currentUser.id]) && (
+                  <span
+                    title={`${profileNotes[currentUser.id].emoji || '💬'} ${profileNotes[currentUser.id].text} (${formatNoteTimeLeft(profileNotes[currentUser.id].expiresAt)})`}
+                    className="absolute -top-2 -right-2 px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black shadow border border-white dark:border-slate-900"
+                  >
+                    {profileNotes[currentUser.id].emoji || '💬'}
+                  </span>
+                )}
+              </div>
               <div className="min-w-0 flex-1">
-                <div className="text-[15px] font-bold text-white truncate leading-tight">
-                  {currentUser.name}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[15px] font-bold text-slate-950 dark:text-white truncate leading-tight">
+                    {currentUser.name}
+                  </span>
+                  {isSubscriptionActive(userDashboardData) && (
+                    <SubscriptionCrownBadge plan={userDashboardData.subscriptionPlan} size="sm" />
+                  )}
                 </div>
-                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#90BE99] mt-0.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-[#1D4ED8] dark:text-sky-300 mt-0.5">
                   {isAdmin ? 'ADMIN' : 'CUSTOMER'}
                 </div>
+                {isProfileNoteActive(profileNotes[currentUser.id]) && (
+                  <div className="mt-1 px-2 py-0.5 rounded-lg bg-amber-100/90 dark:bg-amber-500/20 border border-amber-300/70 dark:border-amber-500/40 text-[10px] font-bold text-amber-900 dark:text-amber-200 truncate">
+                    {profileNotes[currentUser.id].emoji || '💬'} {profileNotes[currentUser.id].text}
+                  </div>
+                )}
               </div>
             </div>
-            <div className="space-y-1.5 text-[12.5px] text-white/90">
+            <div className="space-y-1.5 text-[12.5px] text-slate-700 dark:text-slate-200">
               <div className="flex items-center gap-2.5 min-w-0">
-                <User className="w-3.5 h-3.5 text-[#8AB893] shrink-0" />
+                <User className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-300 shrink-0" />
                 <span className="truncate font-medium">
                   {currentUser.id}
                 </span>
               </div>
               <div className="flex items-center gap-2.5 min-w-0">
-                <Phone className="w-3.5 h-3.5 text-[#8AB893] shrink-0" />
+                <Phone className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                 <span className="truncate font-mono text-[12px]">
                   {currentUser.phone || 'No contact number'}
                 </span>
@@ -7962,35 +9823,45 @@ export default function App() {
           </button>
 
           {/* Primary Single-Column Navigation */}
-          <nav className="flex flex-col gap-1 w-full">
-            {[
-              { id: 'feed' as const, label: 'Newsfeed', icon: Home },
-              { id: 'messages' as const, label: 'Message', icon: MessageSquare },
-              { id: 'groupchat' as const, label: 'Groupchat', icon: Users },
-              { id: 'marketplace' as const, label: 'Food Store & Marketplace', icon: ShoppingBag },
-              { id: 'payment_terminal' as const, label: 'Payment Terminal', icon: QrCode },
-              { id: 'choy_wallet' as const, label: 'Choy Wallet', icon: Coins },
-              { id: 'choy_pro' as const, label: 'Choy Pro', icon: Crown },
-              { id: 'subscription' as const, label: 'Subscription', icon: CreditCard },
-              { id: 'wallet' as const, label: 'Wallet', icon: Wallet },
-              { id: 'invest' as const, label: 'Invest', icon: TrendingUp },
-              { id: 'acknowledgment' as const, label: 'Acknowledgement', icon: FileCheck2 },
-              { id: 'profile' as const, label: 'Profile & PIN', icon: User },
-              { id: 'user_created_name' as const, label: 'Created Name', icon: BadgeCheck },
-              { id: 'games' as const, label: 'Games & Entertainment', icon: Gamepad2 },
-              { id: 'employee_dtr' as const, label: 'Employee DTR', icon: CalendarClock },
-              { id: 'rules' as const, label: 'Rules and regulations', icon: BookOpen },
-            ].map((item) => {
-              const Icon = item.icon;
+          <nav className="flex flex-col gap-1.5 w-full">
+            {(
+              [
+                { id: 'feed', label: 'Newsfeed', iconId: 'feed' },
+                { id: 'saved', label: 'Saved', iconId: 'saved' },
+                { id: 'messages', label: 'Message', iconId: 'messages' },
+                { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
+                { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
+                { id: 'business_invoices', label: 'Business Invoices', iconId: 'wallet' },
+                { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
+                { id: 'choy_wallet', label: 'Choy Coins', iconId: 'choy_wallet' },
+                { id: 'choy_store', label: 'CHOY STORE', iconId: 'choy_store' },
+                { id: 'achievements', label: 'Achievement', iconId: 'achievements' },
+                { id: 'choy_pro', label: 'Choy Pro', iconId: 'choy_pro' },
+                { id: 'subscription', label: 'Subscription', iconId: 'subscription' },
+                { id: 'wallet', label: 'Choy Wallet', iconId: 'wallet' },
+                { id: 'invest', label: 'Invest', iconId: 'invest' },
+                { id: 'loan', label: 'Loan', iconId: 'loan' },
+                { id: 'acknowledgment', label: 'Acknowledgement', iconId: 'acknowledgment' },
+                { id: 'profile', label: 'Profile & PIN', iconId: 'profile' },
+                { id: 'user_created_name', label: 'Created Name', iconId: 'user_created_name' },
+                { id: 'games', label: 'Games & Entertainment', iconId: 'games' },
+                { id: 'employee_dtr', label: 'Employee DTR', iconId: 'employee_dtr' },
+                { id: 'rules', label: 'Rules and regulations', iconId: 'rules' },
+              ] as const
+            ).map((item) => {
               const isActive =
                 item.id === 'payment_terminal'
                   ? activeTab === 'payment_terminal' && paymentTerminalView !== 'admin'
                   : item.id === 'invest'
                   ? activeTab === 'invest' && investView !== 'admin'
+                  : item.id === 'loan'
+                  ? activeTab === 'loan' && loanView !== 'admin'
+                  : item.id === 'choy_store'
+                  ? activeTab === 'choy_store' && choyStoreView !== 'admin'
                   : activeTab === item.id;
               return (
                 <button
-                  key={item.id}
+                  key={`desktop-nav-${item.id}`}
                   type="button"
                   onClick={() => {
                     if (item.id === 'payment_terminal') {
@@ -7999,23 +9870,74 @@ export default function App() {
                     if (item.id === 'invest') {
                       setInvestView('dashboard');
                     }
+                    if (item.id === 'loan') {
+                      setLoanView('dashboard');
+                    }
+                    if (item.id === 'choy_store') {
+                      setChoyStoreView('store');
+                    }
                     setActiveTab(item.id);
                   }}
-                  className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
+                  className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                     isActive
-                      ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                      : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
+                      ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                      : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
                   }`}
                 >
-                  <Icon className="w-[18px] h-[18px] shrink-0" />
+                  <SidebarRealisticIcon id={item.iconId} active={isActive} size="sm" />
                   <span className="truncate flex-1">{item.label}</span>
+                  {(item.id === 'invest' || item.id === 'loan' || item.id === 'games' || item.id === 'employee_dtr') && (
+                    <span title="Subscription Exclusive (VIP)" className="shrink-0 inline-flex">
+                      <Crown
+                        className={`w-3.5 h-3.5 ${
+                          isActive ? 'text-amber-200' : 'text-amber-500 dark:text-amber-400'
+                        }`}
+                      />
+                    </span>
+                  )}
+                  {item.id === 'messages' && unreadChatRoomsCount > 0 && (
+                    <span
+                      className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+                        isActive ? 'text-white/95' : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {unreadChatRoomsCount}
+                    </span>
+                  )}
+                  {item.id === 'achievements' && unclaimedAchievementsCount > 0 && (
+                    <span
+                      className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+                        isActive ? 'text-white/95' : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {unclaimedAchievementsCount}
+                    </span>
+                  )}
+                  {item.id === 'saved' && (userDashboardData.bookmarkedPostIds?.length || 0) > 0 && (
+                    <span
+                      className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+                        isActive ? 'text-white/90' : 'text-amber-600 dark:text-amber-400'
+                      }`}
+                    >
+                      {userDashboardData.bookmarkedPostIds?.length}
+                    </span>
+                  )}
+                  {(item.id === 'wallet' || item.id === 'choy_wallet') &&
+                    userDashboardData.walletPinLockEnabled !== false &&
+                    !isWalletUnlocked && (
+                      <Lock
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isActive ? 'text-white/85' : 'text-slate-400 dark:text-slate-400'
+                        }`}
+                      />
+                    )}
                   {isTabFeatureDisabled(item.id) && (
                     <span
                       className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shrink-0 ${
                         isActive
                           ? 'bg-white/25 text-white'
                           : isAdmin
-                          ? 'bg-rose-500/80 text-white'
+                          ? 'bg-rose-600 text-white'
                           : 'bg-amber-400 text-slate-950'
                       }`}
                     >
@@ -8026,33 +9948,50 @@ export default function App() {
               );
             })}
 
+            {(isAdmin || isActiveAgent) && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('agent_desk')}
+                className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                  activeTab === 'agent_desk'
+                    ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)]'
+                    : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 font-medium'
+                }`}
+              >
+                <SidebarRealisticIcon id="admin_approvals" active={activeTab === 'agent_desk'} size="sm" />
+                <span className="truncate flex-1">Agent Duty Desk</span>
+              </button>
+            )}
+
             {/* Workspace Section */}
-            <div className="border-t border-white/10 my-2 pt-2.5">
-              <div className="px-3.5 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#84B38D]">
+            <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
+              <div className="px-2.5 pb-2 text-[10px] font-bold uppercase tracking-widest text-[#1D4ED8] dark:text-sky-300/90">
                 Workspace
               </div>
-              <div className="flex flex-col gap-1">
-                {[
-                  { id: 'people' as const, label: 'People', icon: Users },
-                  { id: 'videos' as const, label: 'Videos', icon: Video },
-                  { id: 'analytics' as const, label: 'Analytics', icon: Award },
-                  { id: 'choyai' as const, label: 'Choy AI', icon: Bot },
-                  { id: 'github' as const, label: 'GitHub Intelligence', icon: GitBranch },
-                ].map((item) => {
-                  const Icon = item.icon;
+              <div className="flex flex-col gap-1.5">
+                {(
+                  [
+                    { id: 'people', label: 'People', iconId: 'people' },
+                    { id: 'videos', label: 'Videos', iconId: 'videos' },
+                    { id: 'analytics', label: 'Analytics', iconId: 'analytics' },
+                    { id: 'choyai', label: 'Choy AI', iconId: 'choyai' },
+                    { id: 'promo_kit', label: 'Promo Ad Kit', iconId: 'achievements' },
+                    { id: 'github', label: 'GitHub Intelligence', iconId: 'github' },
+                  ] as const
+                ).map((item) => {
                   const isActive = activeTab === item.id;
                   return (
                     <button
                       key={item.id}
                       type="button"
                       onClick={() => setActiveTab(item.id)}
-                      className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
+                      className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                         isActive
-                          ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                          : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
+                          ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                          : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
                       }`}
                     >
-                      <Icon className="w-[18px] h-[18px] shrink-0" />
+                      <SidebarRealisticIcon id={item.iconId} active={isActive} size="sm" />
                       <span className="truncate flex-1">{item.label}</span>
                       {isTabFeatureDisabled(item.id) && (
                         <span
@@ -8060,7 +9999,7 @@ export default function App() {
                             isActive
                               ? 'bg-white/25 text-white'
                               : isAdmin
-                              ? 'bg-rose-500/80 text-white'
+                              ? 'bg-rose-600 text-white'
                               : 'bg-amber-400 text-slate-950'
                           }`}
                         >
@@ -8075,196 +10014,183 @@ export default function App() {
 
             {/* Admin Panel Section */}
             {isAdmin && (
-              <div className="border-t border-white/10 my-2 pt-2.5">
-                <div className="px-3.5 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#FF976B]">
+              <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
+                <div className="px-2.5 pb-2 text-[10px] font-bold uppercase tracking-widest text-amber-700 dark:text-amber-300/95">
                   Admin Panel
                 </div>
-                <div className="flex flex-col gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_dashboard')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_dashboard'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <LayoutDashboard className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Admin Dashboard</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_security')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_security'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Key className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Security Studio</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminChoySetupTab('feature_toggles');
-                      setActiveTab('admin_choy_setup');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_choy_setup' && adminChoySetupTab === 'feature_toggles'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Sliders className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Enable / Disable</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminChoySetupTab('choy_pro');
-                      setActiveTab('admin_choy_setup');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_pro'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Crown className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Choy Pro Sub</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminChoySetupTab('choy_promo');
-                      setActiveTab('admin_choy_setup');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_promo'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Tag className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Choy Promo</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAdminChoySetupTab('choy_wallet');
-                      setActiveTab('admin_choy_setup');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Coins className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Choy Wallet</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPaymentTerminalView('admin');
-                      setActiveTab('payment_terminal');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'payment_terminal' && paymentTerminalView === 'admin'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <QrCode className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Payment Terminal</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInvestView('admin');
-                      setActiveTab('invest');
-                    }}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'invest' && investView === 'admin'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <TrendingUp className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Set Up: Invest</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('ledger')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'ledger'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <FileSpreadsheet className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Milestone</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_knowledge')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_knowledge'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Database className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">AI Brain</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_prices')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_prices'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Sliders className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Unit Prices</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_newsfeeds')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_newsfeeds'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <Globe className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Newsfeed Setup</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('admin_approvals')}
-                    className={`w-full px-3.5 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition whitespace-nowrap ${
-                      activeTab === 'admin_approvals'
-                        ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                        : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                    }`}
-                  >
-                    <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
-                    <span className="truncate">Accounts &amp; ID Approvals</span>
-                  </button>
+                <div className="flex flex-col gap-1.5">
+                  {(
+                    [
+                      {
+                        key: 'admin_dashboard',
+                        label: 'Admin Dashboard & Choy Bank',
+                        iconId: 'admin_dashboard' as SidebarIconId,
+                        isActive: activeTab === 'admin_dashboard',
+                        onClick: () => setActiveTab('admin_dashboard'),
+                      },
+                      {
+                        key: 'admin_security',
+                        label: 'Security Studio',
+                        iconId: 'admin_security' as SidebarIconId,
+                        isActive: activeTab === 'admin_security',
+                        onClick: () => setActiveTab('admin_security'),
+                      },
+                      {
+                        key: 'admin_agents',
+                        label: 'Set Up: Create Agent',
+                        iconId: 'admin_approvals' as SidebarIconId,
+                        isActive: activeTab === 'admin_agents',
+                        onClick: () => setActiveTab('admin_agents'),
+                      },
+                      {
+                        key: 'admin_csv_diary',
+                        label: 'Admin CSV Diary',
+                        iconId: 'diary' as SidebarIconId,
+                        isActive: activeTab === 'admin_csv_diary',
+                        onClick: () => setActiveTab('admin_csv_diary'),
+                      },
+                      {
+                        key: 'admin_feature_toggles',
+                        label: 'Set Up: Enable / Disable',
+                        iconId: 'admin_feature_toggles' as SidebarIconId,
+                        isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'feature_toggles',
+                        onClick: () => {
+                          setAdminChoySetupTab('feature_toggles');
+                          setActiveTab('admin_choy_setup');
+                        },
+                      },
+                      {
+                        key: 'admin_choy_pro',
+                        label: 'Set Up: Choy Pro Sub',
+                        iconId: 'admin_choy_pro' as SidebarIconId,
+                        isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_pro',
+                        onClick: () => {
+                          setAdminChoySetupTab('choy_pro');
+                          setActiveTab('admin_choy_setup');
+                        },
+                      },
+                      {
+                        key: 'admin_choy_promo',
+                        label: 'Set Up: Choy Promo',
+                        iconId: 'admin_choy_promo' as SidebarIconId,
+                        isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_promo',
+                        onClick: () => {
+                          setAdminChoySetupTab('choy_promo');
+                          setActiveTab('admin_choy_setup');
+                        },
+                      },
+                      {
+                        key: 'admin_choy_wallet',
+                        label: 'Set Up: Choy Coins & Wallet',
+                        iconId: 'admin_choy_wallet' as SidebarIconId,
+                        isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet',
+                        onClick: () => {
+                          setAdminChoySetupTab('choy_wallet');
+                          setActiveTab('admin_choy_setup');
+                        },
+                      },
+                      {
+                        key: 'admin_choy_store',
+                        label: 'Set Up: CHOY STORE',
+                        iconId: 'admin_choy_store' as SidebarIconId,
+                        isActive: activeTab === 'choy_store' && choyStoreView === 'admin',
+                        onClick: () => {
+                          setChoyStoreView('admin');
+                          setActiveTab('choy_store');
+                        },
+                      },
+                      {
+                        key: 'admin_payment_terminal',
+                        label: 'Set Up: Payment Terminal',
+                        iconId: 'admin_payment_terminal' as SidebarIconId,
+                        isActive: activeTab === 'payment_terminal' && paymentTerminalView === 'admin',
+                        onClick: () => {
+                          setPaymentTerminalView('admin');
+                          setActiveTab('payment_terminal');
+                        },
+                      },
+                      {
+                        key: 'admin_invest',
+                        label: 'Set Up: Invest',
+                        iconId: 'admin_invest' as SidebarIconId,
+                        isActive: activeTab === 'invest' && investView === 'admin',
+                        onClick: () => {
+                          setInvestView('admin');
+                          setActiveTab('invest');
+                        },
+                      },
+                      {
+                        key: 'admin_loan',
+                        label: 'Set Up: Loan',
+                        iconId: 'admin_loan' as SidebarIconId,
+                        isActive: activeTab === 'loan' && loanView === 'admin',
+                        onClick: () => {
+                          setLoanView('admin');
+                          setActiveTab('loan');
+                        },
+                      },
+                      {
+                        key: 'ledger',
+                        label: 'Milestone',
+                        iconId: 'ledger' as SidebarIconId,
+                        isActive: activeTab === 'ledger',
+                        onClick: () => setActiveTab('ledger'),
+                      },
+                      {
+                        key: 'admin_knowledge',
+                        label: 'AI Brain',
+                        iconId: 'admin_knowledge' as SidebarIconId,
+                        isActive: activeTab === 'admin_knowledge',
+                        onClick: () => setActiveTab('admin_knowledge'),
+                      },
+                      {
+                        key: 'admin_prices',
+                        label: 'Unit Prices',
+                        iconId: 'admin_prices' as SidebarIconId,
+                        isActive: activeTab === 'admin_prices',
+                        onClick: () => setActiveTab('admin_prices'),
+                      },
+                      {
+                        key: 'admin_newsfeeds',
+                        label: 'Newsfeed Setup',
+                        iconId: 'admin_newsfeeds' as SidebarIconId,
+                        isActive: activeTab === 'admin_newsfeeds',
+                        onClick: () => setActiveTab('admin_newsfeeds'),
+                      },
+                      {
+                        key: 'admin_approvals',
+                        label: 'Accounts & ID Approvals',
+                        iconId: 'admin_approvals' as SidebarIconId,
+                        isActive: activeTab === 'admin_approvals',
+                        onClick: () => setActiveTab('admin_approvals'),
+                      },
+                    ]
+                  ).map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={item.onClick}
+                      className={`w-full px-2.5 py-2 rounded-xl flex items-center gap-2.5 text-[13px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                        item.isActive
+                          ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                          : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
+                      }`}
+                    >
+                      <SidebarRealisticIcon id={item.iconId} active={item.isActive} size="sm" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
           </nav>
         </div>
 
-        {/* Clean Forest-Green Footer Controls */}
-        <div className="px-3.5 py-3 border-t border-white/10 bg-[#0B3D17] space-y-2 shrink-0">
-          <div className="flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl bg-white/[0.07] border border-white/10 text-xs">
-            <span className="font-semibold flex items-center gap-2 truncate text-white/90">
-              <MessageSquare className="w-3.5 h-3.5 shrink-0 text-[#84B38D]" /> Headbubble
+        {/* Dual-Theme Footer Controls */}
+        <div className="px-3 py-3 border-t border-slate-200/90 dark:border-[#1E2F59] bg-white/80 dark:bg-[#070C1D] space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-b from-white to-[#EEF3FA] dark:from-[#142040] dark:to-[#0D162E] border border-slate-200/95 dark:border-[#243866] shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] text-xs">
+            <span className="font-semibold flex items-center gap-2 truncate text-slate-800 dark:text-slate-100">
+              <MessageSquare className="w-3.5 h-3.5 shrink-0 text-[#1D4ED8] dark:text-sky-400" /> Headbubble
             </span>
             <div className="flex items-center gap-1 shrink-0">
               {isDocPipSupported && (
@@ -8274,8 +10200,8 @@ export default function App() {
                   title="Pop out floating window outside browser"
                   className={`px-2 py-1 rounded-lg text-[10px] font-bold transition ${
                     isHeadBubblePipOpen
-                      ? 'bg-[#FF5A1F] text-white shadow'
-                      : 'bg-white/10 hover:bg-white/20 text-white/90'
+                      ? 'bg-[#2563EB] text-white shadow'
+                      : 'bg-slate-200/80 hover:bg-slate-300/80 text-slate-800 dark:bg-white/10 dark:hover:bg-white/20 dark:text-white/90'
                   }`}
                 >
                   {isHeadBubblePipOpen ? 'Popped' : 'Pop Out'}
@@ -8296,8 +10222,8 @@ export default function App() {
                 }}
                 className={`px-2 py-1 rounded-lg text-[10px] font-bold transition ${
                   chatHeadBubbleEnabled
-                    ? 'bg-[#FF5A1F] text-white'
-                    : 'bg-white/10 text-white/75 hover:bg-white/20'
+                    ? 'bg-gradient-to-b from-[#3B82F6] to-[#1D4ED8] text-white shadow-sm'
+                    : 'bg-slate-200 text-slate-700 hover:bg-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
                 }`}
               >
                 {chatHeadBubbleEnabled ? 'ON' : 'OFF'}
@@ -8310,9 +10236,9 @@ export default function App() {
               setIsDrawerSettingsOpen(true);
               setIsMenuDrawerOpen(true);
             }}
-            className="w-full px-3 py-2 rounded-xl bg-white/[0.07] hover:bg-white/15 border border-white/10 text-white/90 text-xs font-semibold flex items-center justify-center gap-2 transition"
+            className="w-full px-3 py-2 rounded-xl bg-gradient-to-b from-white to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] dark:from-[#17254A] dark:to-[#0E1833] dark:hover:from-[#1F315E] dark:hover:to-[#142247] border border-slate-200/95 dark:border-[#273C6E] shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_4px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.1),0_2px_6px_rgba(2,6,23,0.45)] text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center justify-center gap-2 transition"
           >
-            <MoreVertical className="w-3.5 h-3.5" /> Menu &amp; Settings
+            <MoreVertical className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-400" /> Menu &amp; Settings
           </button>
         </div>
       </aside>
@@ -8336,18 +10262,49 @@ export default function App() {
             </button>
           </div>
 
-          {/* Center: Centered CHOY CHAT App Name */}
+          {/* Center: Centered Enlarged CHOYCHAT App Name */}
           <div className="flex-1 flex flex-col items-center justify-center text-center min-w-0">
-            <h1 className={`font-black uppercase tracking-[0.2em] text-sm sm:text-lg bg-gradient-to-r ${theme.heroWordmark} bg-clip-text text-transparent truncate`}>
-              CHOY CHAT
+            <h1 className={`font-black uppercase tracking-[0.16em] text-xl sm:text-2xl md:text-3xl leading-none bg-gradient-to-r ${theme.heroWordmark} bg-clip-text text-transparent truncate`}>
+              CHOYCHAT
             </h1>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 truncate">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#1D4ED8] dark:text-sky-400 truncate mt-0.5">
               • {getTabDisplayName(activeTab, feedCategoryFilter)}
             </span>
           </div>
 
-          {/* Right: App Back Button (Opposite 3-dots Sidebar Button) */}
+          {/* Right: Quick Dark/Light Toggle & App Back Button */}
           <div className="flex items-center justify-end gap-1.5 sm:gap-2 shrink-0 min-w-[72px] sm:min-w-[96px]">
+            <button
+              type="button"
+              onClick={() => setIsNotificationModalOpen(true)}
+              className={`min-h-[38px] sm:min-h-[40px] p-2 sm:px-2.5 sm:py-1.5 border rounded-xl transition shadow-xs flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 relative ${theme.searchButton}`}
+              title="Notifications"
+              aria-label="Open notifications"
+            >
+              <Bell className="w-4 h-4 text-blue-600 dark:text-sky-400 shrink-0" />
+              {unreadNotificationCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-rose-600 text-white text-[10px] font-black flex items-center justify-center shadow-xs">
+                  {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+                </span>
+              )}
+              <span className="hidden lg:inline text-[11px]">Alerts</span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleLightDark}
+              className={`min-h-[38px] sm:min-h-[40px] p-2 sm:px-2.5 sm:py-1.5 border rounded-xl transition shadow-xs flex items-center gap-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${theme.searchButton}`}
+              title={resolvedTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              aria-label={resolvedTheme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {resolvedTheme === 'dark' ? (
+                <Sun className="w-4 h-4 text-amber-400 shrink-0" />
+              ) : (
+                <Moon className="w-4 h-4 text-[#1D4ED8] shrink-0" />
+              )}
+              <span className="hidden md:inline text-[11px]">
+                {resolvedTheme === 'dark' ? 'Dark' : 'Light'}
+              </span>
+            </button>
             <button
               type="button"
               onClick={goBackInApp}
@@ -8367,7 +10324,7 @@ export default function App() {
         </header>
 
         {syncNotice && (
-          <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-cyan-100 text-xs flex items-center justify-between shrink-0">
+          <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-sky-500/20 border border-blue-200 dark:border-sky-400/50 text-blue-900 dark:text-sky-100 text-xs flex items-center justify-between shrink-0">
             <span>{syncNotice}</span>
             <button type="button" onClick={() => setSyncNotice('')} className="font-bold ml-2">
               ✕
@@ -8380,7 +10337,7 @@ export default function App() {
           {activeTab === 'feed' && (
             <div className="max-w-7xl mx-auto space-y-5">
               {/* Dedicated Newsfeed Dashboard Header Bar */}
-              <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/60 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <button
@@ -8392,26 +10349,41 @@ export default function App() {
                       <img
                         src={getUserAvatar(currentUser)}
                         alt={currentUser.name}
-                        className={`w-11 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-950 border-2 border-emerald-400/70 group-hover:border-amber-400 transition ${
+                        className={`w-11 h-11 rounded-full bg-slate-100 dark:bg-slate-950 border-2 border-[#1D4ED8]/65 dark:border-sky-400/65 group-hover:border-[#2563EB] transition ${
                           isCustomAvatar(getUserAvatar(currentUser)) ? 'object-cover' : 'object-contain'
                         }`}
                       />
-                      <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-400 border-2 border-white dark:border-emerald-950" />
+                      {isSubscriptionActive(userDashboardData) && (
+                        <span
+                          title="Subscribed Member"
+                          className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-amber-400 border-2 border-white dark:border-slate-900 flex items-center justify-center shadow-sm"
+                        >
+                          <Crown className="w-3 h-3 text-slate-950 fill-amber-900/20" />
+                        </span>
+                      )}
+                      {isProfileNoteActive(profileNotes[currentUser.id]) && (
+                        <span
+                          title={`${profileNotes[currentUser.id].emoji || '💬'} ${profileNotes[currentUser.id].text}`}
+                          className="absolute -bottom-1 -left-1.5 px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black border border-white dark:border-slate-900 shadow"
+                        >
+                          {profileNotes[currentUser.id].emoji || '💬'}
+                        </span>
+                      )}
                     </button>
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-base sm:text-lg font-extrabold text-emerald-950 dark:text-white tracking-tight truncate">
+                        <h2 className="text-base sm:text-lg font-extrabold text-slate-950 dark:text-white tracking-tight truncate">
                           Newsfeed Dashboard
                         </h2>
                         {isAdmin && (
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-[10px] font-bold text-emerald-800 dark:text-emerald-200">
+                          <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[10px] font-bold text-[#1D4ED8] dark:text-sky-300">
                             {adminNewsfeedFilter === 'all'
                               ? 'All Channels'
                               : getNewsfeedLabel(adminNewsfeedFilter)}
                           </span>
                         )}
                       </div>
-                      <p className="text-xs text-emerald-700 dark:text-emerald-300/85 truncate mt-0.5">
+                      <p className="text-xs text-slate-600 dark:text-slate-400 truncate mt-0.5">
                         {filteredPosts.length} posts · {imageFeedPosts.length} photos · {videoFeedPosts.length + mediaLongVideos.length} videos · {mediaMusicTracks.length} MP3s · {feedPeopleList.length} members
                       </p>
                     </div>
@@ -8420,20 +10392,20 @@ export default function App() {
                   {/* Search Newsfeed */}
                   <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 shrink-0">
                     <div className="relative w-full sm:w-64 md:w-72">
-                      <Search className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <Search className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
                         placeholder="Search newsfeed posts..."
-                        className="w-full min-h-[38px] pl-8 pr-7 py-1.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs text-emerald-950 dark:text-white placeholder-emerald-600/65 dark:placeholder-emerald-400/65 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                        className="w-full min-h-[38px] pl-8 pr-7 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs text-slate-950 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
                       />
                       {searchQuery && (
                         <button
                           type="button"
                           onClick={() => setSearchQuery('')}
                           aria-label="Clear search"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-emerald-700 dark:text-emerald-300 hover:text-emerald-950 dark:hover:text-white p-0.5"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white p-0.5"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
@@ -8447,42 +10419,67 @@ export default function App() {
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
                 {/* MAIN NEWSFEED STREAM (8 cols on desktop — wide canvas!) */}
                 <div className="lg:col-span-8 space-y-4 min-w-0">
-              {/* Swertres Live Draw Reminder & 1-Hour Countdown Widget */}
-              <div className="bg-gradient-to-r from-emerald-600/15 via-teal-600/10 to-transparent border border-emerald-500/30 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-4 shadow-xs">
-                <div className="flex items-center gap-3">
-                  <div className="w-12 h-12 rounded-xl bg-emerald-600 text-white flex items-center justify-center font-extrabold text-lg shrink-0 shadow-md">
-                    ₱400
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-black text-emerald-950 dark:text-white">Swertres Live Draw Reminder</h3>
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
-                        1₱ = 400₱ Win
-                      </span>
-                    </div>
-                    <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
-                      Next draw approaching! Place your 3-digit combination now. Within 1 hour left countdown active.
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-3 shrink-0">
-                  <div className="text-right">
-                    <div className="text-[10px] font-bold uppercase text-emerald-800 dark:text-emerald-200">Draw Countdown</div>
-                    <div className="text-base font-extrabold text-emerald-600 dark:text-emerald-400 font-mono animate-pulse">
-                      42m 15s left
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('games')}
-                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs shadow transition"
-                  >
-                    Play Swertres
-                  </button>
-                </div>
-              </div>
+              {/* 24-Hour Profile Icon Notes (My Day Style) */}
+              <ProfileNotesStrip
+                currentUser={{
+                  id: currentUser.id,
+                  name: currentUser.name,
+                  avatar: currentUser.avatar,
+                }}
+                people={feedPeopleList.map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  avatar: p.avatar,
+                }))}
+                profileNotes={profileNotes}
+                getAvatar={(u) => getUserAvatar(u)}
+                onOpenMyNoteEditor={() => setShowProfileNoteModal(true)}
+                onOpenProfile={(u) => openUserProfile(u)}
+                onOpenChat={(name) => {
+                  setActiveChat(name);
+                  setActiveTab('messages');
+                  setActiveChatMobileView(true);
+                }}
+              />
 
-              {/* MOVING ANNOUNCEMENT & REMINDER SLIDE BANNER */}
+              {/* Real Live Philippines PCSO Lotto Results (3D Swertres, 2D EZ2, Major Lotto + Last 5 Days with Dates) */}
+              <PhilippinesLottoBoard
+                pcso={pcsoLiveSnapshot}
+                loading={pcsoLoading}
+                refreshing={pcsoRefreshing}
+                error={pcsoError}
+                drawWindow={swertresDrawWindow}
+                variant="newsfeed"
+                onRefresh={() => void loadLivePcsoResults(true)}
+                onPlaySwertres={() => setActiveTab('games')}
+              />
+
+              {/* NEWSFEED B TRIBAL / BRAVE & STRONG BANNER: MUGI WARA RULES */}
+              {((currentUser?.newsfeed === 'feed_b' || currentUser?.newsfeed === 'feed_bc') ||
+                (isAdmin && adminNewsfeedFilter === 'feed_b')) && (
+                <div className="relative overflow-hidden rounded-2xl border-2 border-amber-500/70 bg-gradient-to-r from-stone-950 via-red-950/95 to-stone-950 px-5 py-6 sm:py-7 text-center shadow-xl">
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 opacity-20"
+                    style={{
+                      backgroundImage:
+                        'repeating-linear-gradient(135deg, rgba(251,191,36,0.28) 0px, rgba(251,191,36,0.28) 2px, transparent 2px, transparent 14px)',
+                    }}
+                  />
+                  <div className="relative z-10 flex flex-col items-center justify-center gap-1.5">
+                    <div className="w-20 h-0.5 bg-gradient-to-r from-transparent via-amber-400 to-transparent" />
+                    <h2
+                      className="text-3xl sm:text-5xl font-black tracking-[0.12em] uppercase text-transparent bg-clip-text bg-gradient-to-b from-amber-200 via-amber-400 to-orange-600 drop-shadow-[0_3px_10px_rgba(0,0,0,0.85)]"
+                      style={{ fontFamily: "'Pirata One', 'Cinzel Decorative', serif" }}
+                    >
+                      MUGI WARA RULES
+                    </h2>
+                    <div className="w-28 h-0.5 bg-gradient-to-r from-transparent via-amber-400 to-transparent" />
+                  </div>
+                </div>
+              )}
+
+              {/* MOVING ANNOUNCEMENT & REMINDER SLIDE BANNER (Clean header — no Setup Banner / Pause words) */}
               {visibleAnnouncements.length > 0 ? (() => {
                 const safeIdx = bannerSlideIndex % visibleAnnouncements.length;
                 const activeSlide = visibleAnnouncements[safeIdx];
@@ -8497,7 +10494,7 @@ export default function App() {
 
                 return (
                   <div className={`rounded-2xl border shadow-sm overflow-hidden transition-colors ${toneClasses}`}>
-                    {/* Header controls */}
+                    {/* Header controls (clean minimal icon controls only) */}
                     <div className="px-3.5 py-2 border-b border-emerald-200/70 dark:border-emerald-800/70 flex flex-wrap items-center justify-between gap-2 bg-white/60 dark:bg-slate-950/40">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <Megaphone className="w-3.5 h-3.5 text-amber-500 dark:text-amber-300 shrink-0" />
@@ -8521,55 +10518,32 @@ export default function App() {
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1">
-                        {visibleAnnouncements.length > 1 && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBannerSlideIndex(
-                                  (prev) => (prev - 1 + visibleAnnouncements.length) % visibleAnnouncements.length
-                                )
-                              }
-                              className="p-1 rounded-lg bg-white/90 dark:bg-emerald-900/80 border border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100"
-                              title="Previous slide"
-                            >
-                              <ChevronLeft className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBannerSlideIndex((prev) => (prev + 1) % visibleAnnouncements.length)
-                              }
-                              className="p-1 rounded-lg bg-white/90 dark:bg-emerald-900/80 border border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100"
-                              title="Next slide"
-                            >
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setBannerPaused((p) => !p)}
-                          className="px-2 py-1 rounded-lg bg-white/90 dark:bg-emerald-900/80 border border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100 font-bold text-[10px] inline-flex items-center gap-1 hover:bg-emerald-100"
-                          title={bannerPaused ? 'Play moving slide banner' : 'Pause moving slide banner'}
-                        >
-                          {bannerPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                          <span>{bannerPaused ? 'Play' : 'Pause'}</span>
-                        </button>
-                        {isAdmin && (
+                      {visibleAnnouncements.length > 1 && (
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => {
-                              setSecurityInitialModule('announcements');
-                              setActiveTab('admin_security');
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-[10px] inline-flex items-center gap-1 shadow-sm"
+                            onClick={() =>
+                              setBannerSlideIndex(
+                                (prev) => (prev - 1 + visibleAnnouncements.length) % visibleAnnouncements.length
+                              )
+                            }
+                            className="p-1 rounded-lg bg-white/90 dark:bg-emerald-900/80 border border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100"
+                            aria-label="Previous slide"
                           >
-                            Setup Banner
+                            <ChevronLeft className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setBannerSlideIndex((prev) => (prev + 1) % visibleAnnouncements.length)
+                            }
+                            className="p-1 rounded-lg bg-white/90 dark:bg-emerald-900/80 border border-emerald-200 dark:border-emerald-700 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100"
+                            aria-label="Next slide"
+                          >
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Sliding Carousel Viewport */}
@@ -8635,37 +10609,73 @@ export default function App() {
                     </div>
                   </div>
                 );
-              })() : isAdmin ? (
-                <div className="bg-white dark:bg-emerald-900/50 border border-dashed border-amber-300 dark:border-amber-500/50 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs text-emerald-900 dark:text-emerald-100">
-                    <Megaphone className="w-4 h-4 text-amber-500 shrink-0" />
-                    <span className="font-semibold">
-                      Walay active Moving Announcement / Reminder Slide Banner karon.
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSecurityInitialModule('announcements');
-                      setActiveTab('admin_security');
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-[11px] shadow-sm"
-                  >
-                    Setup Announcement Banner
-                  </button>
-                </div>
-              ) : null}
+              })() : null}
 
-              <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/50 rounded-2xl p-3 shadow space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 dark:border-emerald-800 pb-2 text-xs font-bold">
-                  <div className="flex items-center gap-1.5">
+              {/* My Day / Stories Tray */}
+              {(() => {
+                const storyPosts = filteredPosts.filter((p) => p.category === 'myday' && isStoryWithin24h(p));
+                if (storyPosts.length === 0) return null;
+                return (
+                  <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow-sm space-y-2">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-800 dark:text-slate-200">
+                      <div className="flex items-center gap-1.5">
+                        <Sparkles className="w-4 h-4 text-[#FF5A1F]" />
+                        <span>24h My Day &amp; Stories (React for Coins)</span>
+                      </div>
+                      <span className="text-[10px] text-slate-500">{storyPosts.length} active</span>
+                    </div>
+                    <div className="flex items-center gap-3 overflow-x-auto pb-1">
+                      {storyPosts.map((sp) => {
+                        const authorAvatar = getUserAvatar({ id: sp.authorId, name: sp.author.name, avatar: sp.author.avatar });
+                        return (
+                          <button
+                            key={sp.id}
+                            type="button"
+                            onClick={() => setActiveStoryModalPost(sp)}
+                            className="relative group shrink-0 w-20 h-28 rounded-xl overflow-hidden bg-emerald-950 border-2 border-emerald-500 hover:border-[#FF5A1F] shadow transition flex flex-col justify-end p-1.5 text-left"
+                          >
+                            {sp.mediaType === 'image' && sp.mediaUrl ? (
+                              <img src={sp.mediaUrl} alt="Story" className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition" />
+                            ) : sp.mediaType === 'video' && sp.mediaUrl ? (
+                              <div className="absolute inset-0 w-full h-full bg-black/60 flex items-center justify-center">
+                                <Video className="w-6 h-6 text-white animate-pulse" />
+                              </div>
+                            ) : (
+                              <div className="absolute inset-0 w-full h-full bg-gradient-to-br from-emerald-800 to-emerald-950 p-2 text-[10px] text-white font-bold line-clamp-3">
+                                {sp.content}
+                              </div>
+                            )}
+                            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-black/30 pointer-events-none" />
+                            <div className="absolute top-1 left-1 z-10 px-1 py-0.5 rounded bg-black/65 text-[9px] font-bold text-amber-300">
+                              {formatStoryTimeLeft(sp)}
+                            </div>
+                            <div className="relative z-10 flex items-center gap-1">
+                              <img src={authorAvatar} alt="" className="w-5 h-5 rounded-full border border-white object-cover" />
+                              <span className="text-[10px] font-bold text-white truncate">{sp.author.name.split(' ')[0]}</span>
+                            </div>
+                            {(sp.musicUrl || sp.musicTitle) && (
+                              <div className="absolute top-1 right-1 z-10 bg-black/60 backdrop-blur-xs p-1 rounded-full text-emerald-400">
+                                <Music className="w-3 h-3" />
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-3 shadow space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs font-bold">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => setNewPostCategory('feed')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition ${
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition whitespace-nowrap ${
                         newPostCategory === 'feed'
                           ? theme.feedTabActive
-                          : 'text-emerald-800 dark:text-emerald-200 bg-emerald-100/90 dark:bg-emerald-950/80 hover:bg-emerald-200/80 dark:hover:bg-emerald-800'
+                          : 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800'
                       }`}
                     >
                       <Home className="w-3.5 h-3.5" /> Post Feed
@@ -8673,23 +10683,34 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setNewPostCategory('myday')}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition ${
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition whitespace-nowrap ${
                         newPostCategory === 'myday'
                           ? theme.feedTabActive
-                          : 'text-emerald-800 dark:text-emerald-200 bg-emerald-100/90 dark:bg-emerald-950/80 hover:bg-emerald-200/80 dark:hover:bg-emerald-800'
+                          : 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800'
                       }`}
                     >
-                      <Sparkles className="w-3.5 h-3.5" /> Story (My Day)
+                      <Sparkles className="w-3.5 h-3.5" /> 24h Story
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNewPostCategory('reel')}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition whitespace-nowrap ${
+                        newPostCategory === 'reel'
+                          ? theme.feedTabActive
+                          : 'text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Clapperboard className="w-3.5 h-3.5" /> Short Reel
                     </button>
                   </div>
 
                   {isAdmin && (
-                    <label className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+                    <label className="flex items-center gap-1.5 text-[11px] font-bold text-slate-700 dark:text-slate-300">
                       <span className="whitespace-nowrap">Target Newsfeed:</span>
                       <select
                         value={newPostNewsfeed}
                         onChange={(e) => setNewPostNewsfeed(e.target.value as SelectableNewsfeed)}
-                        className="px-2 py-1 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-emerald-950 dark:text-white text-[11px] font-bold"
+                        className="px-2 py-1 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-slate-950 dark:text-white text-[11px] font-bold"
                       >
                         <option value="feed_a">{newsfeedConfig.feedATitle}</option>
                         <option value="feed_b">{newsfeedConfig.feedBTitle}</option>
@@ -8700,6 +10721,10 @@ export default function App() {
                   )}
                 </div>
 
+                <div className="mb-2">
+                  <GoogleDriveVideoBar compact onStatusMessage={showNotice} />
+                </div>
+
                 <form onSubmit={handleCreatePost}>
                   <input
                     type="file"
@@ -8708,17 +10733,17 @@ export default function App() {
                     className="hidden"
                     onChange={handlePostFileSelect}
                   />
-                  <div className="bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 rounded-xl overflow-hidden focus-within:border-emerald-500 dark:focus-within:border-emerald-400 transition">
+                  <div className="bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-xl overflow-hidden focus-within:border-[#0D4F2B] dark:focus-within:border-emerald-500 transition">
                     <textarea
                       rows={2}
                       placeholder="Share an update across all devices..."
                       value={newPostText}
                       onChange={(e) => setNewPostText(e.target.value)}
-                      className="w-full px-3 pt-2.5 pb-1.5 bg-transparent text-xs text-emerald-950 dark:text-white placeholder-emerald-700/60 dark:placeholder-emerald-300/60 focus:outline-none resize-none"
+                      className="w-full px-3 pt-2.5 pb-1.5 bg-transparent text-xs text-slate-950 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none resize-none"
                     ></textarea>
 
                     {newPostMedia && (
-                      <div className="relative mx-2.5 mb-2 rounded-lg overflow-hidden bg-white dark:bg-slate-950/60 border border-emerald-300 dark:border-emerald-700 p-1.5">
+                      <div className="relative mx-2.5 mb-2 rounded-lg overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-1.5">
                         <button
                           type="button"
                           onClick={() => {
@@ -8741,20 +10766,55 @@ export default function App() {
                           <ChatVideoPlayer src={newPostMedia} compact />
                         )}
                         {newPostMediaName && (
-                          <div className="text-[10px] text-emerald-700 dark:text-emerald-300 mt-1 truncate px-1">{newPostMediaName}</div>
+                          <div className="text-[10px] text-slate-600 dark:text-emerald-400 mt-1 truncate px-1">{newPostMediaName}</div>
                         )}
                       </div>
                     )}
 
-                    <div className="px-2.5 py-1.5 border-t border-emerald-200/80 dark:border-emerald-800/80 bg-white/40 dark:bg-emerald-900/30 flex items-center justify-between gap-2">
+                    {/* Background Music Selector for Story / My Day */}
+                    <div className="px-2.5 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-emerald-50/50 dark:bg-emerald-950/30 flex items-center gap-2">
+                      <Music className="w-3.5 h-3.5 text-[#0D4F2B] dark:text-emerald-400 shrink-0" />
+                      <select
+                        value={newPostMusicUrl}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setNewPostMusicUrl(val);
+                          const found = mediaMusicTracks.find((t) => t.audioUrl === val);
+                          setNewPostMusicTitle(found ? found.title : val ? 'Custom Music' : '');
+                        }}
+                        className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-950 dark:text-white text-[11px] font-bold"
+                      >
+                        <option value="">No Background Music (Optional)</option>
+                        {mediaMusicTracks.map((trk) => (
+                          <option key={trk.id} value={trk.audioUrl}>
+                            ♪ {trk.title} ({trk.artist || 'Unknown Artist'})
+                          </option>
+                        ))}
+                      </select>
+                      {newPostMusicUrl && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewPostMusicUrl('');
+                            setNewPostMusicTitle('');
+                          }}
+                          className="text-xs text-rose-600 font-bold px-1"
+                          title="Remove music"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="px-2.5 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/60 flex items-center justify-between gap-2">
                       <button
                         type="button"
                         disabled={isProcessingPostMedia}
                         onClick={() => postFileInputRef.current?.click()}
-                        className="px-2.5 py-1 rounded-lg bg-white/90 dark:bg-emerald-900/80 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-800 font-bold text-[11px] inline-flex items-center gap-1.5 transition disabled:opacity-60"
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 font-bold text-[11px] inline-flex items-center gap-1.5 transition disabled:opacity-60"
                       >
-                        <ImageIcon className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400" />
-                        <Plus className="w-3 h-3 text-emerald-700 dark:text-emerald-400 -ml-1" />
+                        <ImageIcon className="w-3.5 h-3.5 text-[#0D4F2B] dark:text-emerald-400" />
+                        <Plus className="w-3 h-3 text-[#0D4F2B] dark:text-emerald-400 -ml-1" />
                         <span>
                           {isProcessingPostMedia
                             ? postUploadProgress !== null
@@ -8765,8 +10825,8 @@ export default function App() {
                       </button>
                       <button
                         type="submit"
-                        disabled={isProcessingPostMedia || (!newPostText.trim() && !newPostMedia.trim())}
-                        className="px-3.5 py-1 bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-bold text-xs rounded-lg shadow disabled:opacity-50 transition"
+                        disabled={isProcessingPostMedia || (!newPostText.trim() && !newPostMedia.trim() && !newPostMusicUrl.trim())}
+                        className="px-4 py-1.5 bg-[#0D4F2B] hover:bg-[#0A3E22] dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white font-bold text-xs rounded-lg shadow disabled:opacity-50 transition"
                       >
                         Publish
                       </button>
@@ -8775,8 +10835,8 @@ export default function App() {
                 </form>
               </div>
 
-              {/* Newsfeed Category Buttons: All, Image, Video, Music, People */}
-              <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/50 rounded-2xl p-1.5 shadow-sm flex items-center gap-1.5 overflow-x-auto sm:grid sm:grid-cols-5">
+              {/* Newsfeed Category Buttons: All, Image, Video, Reels, Music, People */}
+              <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-2xl p-1.5 shadow-sm flex items-center gap-1.5 overflow-x-auto sm:grid sm:grid-cols-6">
                 {[
                   {
                     id: 'all' as const,
@@ -8795,6 +10855,12 @@ export default function App() {
                     label: 'Video',
                     count: videoFeedPosts.length + mediaLongVideos.length,
                     icon: <Video className="w-3.5 h-3.5 shrink-0" />,
+                  },
+                  {
+                    id: 'reel' as const,
+                    label: 'Reels',
+                    count: reelFeedPosts.length,
+                    icon: <Clapperboard className="w-3.5 h-3.5 shrink-0" />,
                   },
                   {
                     id: 'music' as const,
@@ -8818,7 +10884,7 @@ export default function App() {
                       className={`min-h-[44px] flex items-center justify-center gap-1.5 px-3 sm:px-2 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition ${
                         isActive
                           ? theme.feedTabActive + ' shadow-sm'
-                          : 'text-emerald-800 dark:text-emerald-200 bg-emerald-50/90 dark:bg-emerald-950/70 hover:bg-emerald-100 dark:hover:bg-emerald-800/80'
+                          : 'text-slate-700 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-950/80 hover:bg-slate-200/80 dark:hover:bg-slate-800'
                       }`}
                     >
                       {cat.icon}
@@ -8826,8 +10892,8 @@ export default function App() {
                       <span
                         className={`text-[10px] font-mono tabular-nums px-1.5 py-0.5 rounded-md ${
                           isActive
-                            ? 'bg-slate-950/20 text-current'
-                            : 'bg-emerald-200/70 dark:bg-emerald-900/80 text-emerald-900 dark:text-emerald-200'
+                            ? 'bg-black/20 text-white'
+                            : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-emerald-400'
                         }`}
                       >
                         {cat.count}
@@ -8847,7 +10913,16 @@ export default function App() {
                     role: currentUser.role,
                   }}
                   authToken={authToken || undefined}
-                  onTracksChanged={(next) => setMediaMusicTracks(next)}
+                  onTracksChanged={(next) => {
+                    setMediaMusicTracks(next);
+                    if (
+                      currentUser &&
+                      !userDashboardData.firstAddMusicClaimed &&
+                      next.some((t) => t.uploadedById === currentUser.id)
+                    ) {
+                      void handleUserDashboardAction({ action: 'first_add_music' });
+                    }
+                  }}
                 />
               ) : feedCategoryFilter === 'people' ? (
                 <div className="space-y-3">
@@ -8894,7 +10969,7 @@ export default function App() {
                                 <img
                                   src={personAvatar}
                                   alt={person.name}
-                                  className={`w-11 h-14 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
+                                  className={`w-11 h-11 rounded-full bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
                                     isCustomAvatar(personAvatar) ? 'object-cover' : 'object-contain'
                                   }`}
                                 />
@@ -8910,6 +10985,10 @@ export default function App() {
                                   <span className="text-xs font-extrabold text-emerald-950 dark:text-white truncate group-hover:underline">
                                     {person.name}
                                   </span>
+                                  {(() => {
+                                    const sub = getUserSubscriptionInfo({ id: person.id, name: person.name });
+                                    return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                                  })()}
                                   {isSelf && (
                                     <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-800 text-emerald-800 dark:text-emerald-200">
                                       You
@@ -8925,6 +11004,13 @@ export default function App() {
                                   {isOnlineNow ? 'Online now' : 'Member'} · {personPostCount}{' '}
                                   {personPostCount === 1 ? 'post' : 'posts'}
                                 </div>
+                                {isProfileNoteActive(profileNotes[person.id]) && (
+                                  <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-100 dark:bg-amber-500/20 border border-amber-300/70 dark:border-amber-500/40 text-[10px] font-bold text-amber-900 dark:text-amber-200 max-w-full truncate">
+                                    <span>{profileNotes[person.id].emoji || '💬'}</span>
+                                    <span className="truncate">{profileNotes[person.id].text}</span>
+                                    <span className="opacity-70 shrink-0">· {formatNoteTimeLeft(profileNotes[person.id].expiresAt)}</span>
+                                  </div>
+                                )}
                               </div>
                             </button>
                             <div className="flex items-center gap-1.5 shrink-0">
@@ -8987,6 +11073,8 @@ export default function App() {
                       <div className="bg-emerald-50/80 dark:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl p-8 text-center text-xs text-emerald-700 dark:text-emerald-300">
                         {feedCategoryFilter === 'image'
                           ? 'No image posts yet. Upload a photo above to share it here!'
+                          : feedCategoryFilter === 'reel'
+                          ? 'No Short Reels yet. Switch the composer tab to Short Reel above and publish one!'
                           : 'No posts yet. Publish your first update above to sync across all devices!'}
                       </div>
                     )
@@ -9017,7 +11105,7 @@ export default function App() {
                                 <img
                                   src={postAvatar}
                                   alt=""
-                                  className={`w-9 h-12 rounded-lg bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
+                                  className={`w-10 h-10 rounded-full bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
                                     isCustomAvatar(postAvatar) ? 'object-cover' : 'object-contain'
                                   }`}
                                 />
@@ -9029,11 +11117,25 @@ export default function App() {
                             ></span>
                           </div>
                           <div>
-                            <div className="text-xs font-bold text-emerald-950 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline">
-                              {p.author.name}
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950 dark:text-white group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline">
+                              <span className="truncate">{p.author.name}</span>
+                              {(() => {
+                                const sub = getUserSubscriptionInfo({ id: p.authorId, name: p.author.name });
+                                return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                              })()}
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-emerald-700 dark:text-emerald-300">
                               <span>{p.timestamp}</span>
+                              {p.category === 'reel' && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-rose-500/15 border border-rose-400/50 font-black text-rose-600 dark:text-rose-300 inline-flex items-center gap-1">
+                                  <Clapperboard className="w-2.5 h-2.5" /> REEL
+                                </span>
+                              )}
+                              {p.category === 'myday' && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/50 font-bold text-amber-700 dark:text-amber-300">
+                                  MyDay · {formatStoryTimeLeft(p)}
+                                </span>
+                              )}
                               {isAdmin && (
                                 <>
                                   <span>·</span>
@@ -9086,6 +11188,7 @@ export default function App() {
                       {/* Post Engagement Counts & Analytical Views Summary Bar */}
                       {(() => {
                         const isLiked = p.likes.includes(currentUser.id);
+                        const isBookmarked = (userDashboardData.bookmarkedPostIds || []).includes(p.id);
                         const likesCount = p.likes.length;
                         const commentsCount = p.comments.length;
                         const sharesCount = p.shares || 0;
@@ -9148,41 +11251,59 @@ export default function App() {
                               </button>
                             </div>
 
-                            {/* Action Buttons: Like, Comment, Share */}
-                            <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-emerald-100/80 dark:border-emerald-800/60">
+                            {/* Action Buttons: Like, Comment, Share, Save */}
+                            <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-emerald-100/80 dark:border-emerald-800/60">
                               <button
                                 type="button"
                                 onClick={() => handleTogglePostLike(p.id)}
-                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 ${
+                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 whitespace-nowrap ${
                                   isLiked
                                     ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-400/50'
                                     : 'bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-800/70 border border-transparent'
                                 }`}
                               >
-                                <Heart className={`w-4 h-4 ${isLiked ? 'fill-rose-500 text-rose-500' : ''}`} />
-                                <span>{isLiked ? 'Liked' : 'Like'}</span>
+                                <Heart className={`w-4 h-4 shrink-0 ${isLiked ? 'fill-rose-500 text-rose-500' : ''}`} />
+                                <span className="truncate">{isLiked ? 'Liked' : 'Like'}</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() =>
                                   setOpenCommentsByPost((prev) => ({ ...prev, [p.id]: !prev[p.id] }))
                                 }
-                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 ${
+                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 whitespace-nowrap ${
                                   isCommentsOpen
                                     ? 'bg-emerald-500/20 text-emerald-950 dark:text-white border border-emerald-400/50'
                                     : 'bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-800/70 border border-transparent'
                                 }`}
                               >
-                                <MessageCircle className="w-4 h-4" />
-                                <span>Comment</span>
+                                <MessageCircle className="w-4 h-4 shrink-0" />
+                                <span className="truncate">Comment</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleSharePost(p)}
-                                className="py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-800/70 transition active:scale-95"
+                                className="py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-50/70 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-800/70 transition active:scale-95 whitespace-nowrap"
                               >
-                                <Share2 className="w-4 h-4" />
-                                <span>Share</span>
+                                <Share2 className="w-4 h-4 shrink-0" />
+                                <span className="truncate">Share</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleBookmarkPost(p.id)}
+                                aria-pressed={isBookmarked}
+                                title={isBookmarked ? 'Remove from Saved posts' : 'Save post to Saved section'}
+                                className={`py-1.5 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition active:scale-95 whitespace-nowrap ${
+                                  isBookmarked
+                                    ? 'bg-amber-500/18 text-amber-700 dark:text-amber-300 border border-amber-400/60'
+                                    : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-200 hover:bg-amber-500/10 hover:text-amber-700 dark:hover:text-amber-300 border border-transparent'
+                                }`}
+                              >
+                                {isBookmarked ? (
+                                  <BookmarkCheck className="w-4 h-4 shrink-0 fill-amber-500 text-amber-500" />
+                                ) : (
+                                  <Bookmark className="w-4 h-4 shrink-0" />
+                                )}
+                                <span className="truncate">{isBookmarked ? 'Saved' : 'Save'}</span>
                               </button>
                             </div>
 
@@ -9295,9 +11416,13 @@ export default function App() {
                                                     avatar: c.authorAvatar,
                                                   })
                                                 }
-                                                className="text-[11px] font-bold text-emerald-950 dark:text-white hover:underline truncate"
+                                                className="text-[11px] font-bold text-emerald-950 dark:text-white hover:underline truncate inline-flex items-center gap-1"
                                               >
-                                                {c.authorName}
+                                                <span className="truncate">{c.authorName}</span>
+                                                {(() => {
+                                                  const sub = getUserSubscriptionInfo({ id: c.authorId, name: c.authorName });
+                                                  return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                                                })()}
                                               </button>
                                               <div className="flex items-center gap-1.5 shrink-0">
                                                 <span className="text-[9px] text-emerald-700 dark:text-emerald-300">
@@ -9560,8 +11685,12 @@ export default function App() {
                                   />
                                 </div>
                                 <div className="min-w-0">
-                                  <div className="text-xs font-bold text-emerald-950 dark:text-white truncate group-hover:underline">
-                                    {person.name}
+                                  <div className="flex items-center gap-1 text-xs font-bold text-emerald-950 dark:text-white truncate group-hover:underline">
+                                    <span className="truncate">{person.name}</span>
+                                    {(() => {
+                                      const sub = getUserSubscriptionInfo({ id: person.id, name: person.name });
+                                      return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                                    })()}
                                   </div>
                                   <div className="text-[10px] text-emerald-700 dark:text-emerald-300/80">
                                     {isOnlineNow ? 'Online now' : 'Member'}
@@ -9732,7 +11861,7 @@ export default function App() {
                           <img
                             src={getUserAvatar(u)}
                             alt=""
-                            className={`w-9 h-12 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
+                            className={`w-10 h-10 rounded-full bg-emerald-50 dark:bg-emerald-950 border border-emerald-500/50 group-hover:border-emerald-400 transition ${
                               isCustomAvatar(getUserAvatar(u)) ? 'object-cover' : 'object-contain'
                             }`}
                           />
@@ -9744,11 +11873,12 @@ export default function App() {
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-emerald-950 dark:text-white truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline flex items-center gap-1.5">
                             <span className="truncate">{u.name} {isMe ? '(You)' : ''}</span>
-                            {userDashboardMeta[u.id]?.choyProActive && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black shrink-0">
-                                PRO
-                              </span>
-                            )}
+                            {(() => {
+                              const sub = getUserSubscriptionInfo({ id: u.id, name: u.name });
+                              return sub.isSubscribed ? (
+                                <SubscriptionCrownBadge plan={sub.plan} size="xs" showLabel />
+                              ) : null;
+                            })()}
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-emerald-700 dark:text-emerald-300">
                             <span className="truncate">{u.role === 'admin' ? 'Admin' : 'Active'} · Tap to view profile</span>
@@ -9866,9 +11996,9 @@ export default function App() {
           {/* COMING SOON SCREEN WHEN ADMIN DISABLES A FEATURE */}
           {activeTabBlockedComingSoon && (
             <div className="max-w-xl mx-auto py-8 px-4">
-              <div className="rounded-3xl bg-white dark:bg-emerald-950/85 border border-emerald-200 dark:border-emerald-800 shadow-xl overflow-hidden text-center">
-                <div className="bg-[#0E4B1D] px-6 py-8 text-white space-y-3">
-                  <div className="w-14 h-14 rounded-2xl bg-[#FF5A1F] text-white mx-auto flex items-center justify-center shadow-lg">
+              <div className="rounded-3xl bg-white dark:bg-[#0A1124] border border-blue-200 dark:border-[#1E325C] shadow-xl overflow-hidden text-center">
+                <div className="bg-gradient-to-r from-[#060C1F] via-[#0F1F44] to-[#0A1124] px-6 py-8 text-white space-y-3">
+                  <div className="w-14 h-14 rounded-2xl bg-[#2563EB] text-white mx-auto flex items-center justify-center shadow-lg">
                     <Clock className="w-7 h-7" />
                   </div>
                   <div className="inline-block px-3 py-1 rounded-lg bg-amber-400 text-slate-950 text-[11px] font-black uppercase tracking-widest">
@@ -9879,7 +12009,7 @@ export default function App() {
                   </h2>
                 </div>
                 <div className="p-6 space-y-4">
-                  <p className="text-sm text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                  <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
                     <strong>{getTabDisplayName(activeTab, feedCategoryFilter)}</strong> is currently set to{' '}
                     <strong>Coming Soon</strong> by Admin. Please check back later once it is enabled!
                   </p>
@@ -9896,9 +12026,20 @@ export default function App() {
             </div>
           )}
 
-          {/* INDIVIDUAL SIDEBAR PANEL VIEWS */}
+          {/* USER DIARY PANEL */}
+          {!activeTabBlockedComingSoon && activeTab === 'diary' && (
+            <UserDiaryPanel
+              userId={currentUser.id}
+              userName={currentUser.name}
+              authToken={authToken}
+              isAdmin={isAdmin}
+              syncTick={csvDiarySyncTick}
+            />
+          )}
+
           {!activeTabBlockedComingSoon &&
-            (activeTab === 'user_created_name' ||
+            (activeTab === 'saved' ||
+              activeTab === 'user_created_name' ||
               activeTab === 'groupchat' ||
               activeTab === 'wallet' ||
               activeTab === 'choy_pro' ||
@@ -9906,10 +12047,12 @@ export default function App() {
               activeTab === 'subscription' ||
               activeTab === 'rules' ||
               activeTab === 'acknowledgment' ||
-              activeTab === 'marketplace') && (
+              activeTab === 'marketplace' ||
+              activeTab === 'business_invoices') && (
             <UserDashboardPanels
               section={activeTab as UserDashboardTabId}
               currentUser={currentUser}
+              authToken={authToken}
               avatarUrl={getUserAvatar(currentUser)}
               isCustomAvatar={isCustomAvatar(getUserAvatar(currentUser))}
               dashboard={{ ...userDashboardData, userId: currentUser.id }}
@@ -9923,7 +12066,23 @@ export default function App() {
               activeGroupCalls={activeGroupCalls}
               messages={messages}
               postsCount={posts.length}
-              unreadMessagesCount={0}
+              unreadMessagesCount={unreadChatRoomsCount}
+              posts={posts}
+              onToggleBookmarkPost={(postId, mode) => void handleToggleBookmarkPost(postId, mode)}
+              onClearAllBookmarks={() => void handleClearAllBookmarks()}
+              onTogglePostLike={(postId) => void handleTogglePostLike(postId)}
+              onSharePostById={(postId) => {
+                const target = posts.find((item) => item.id === postId);
+                if (target) void handleSharePost(target);
+              }}
+              onZoomImage={(url) => setZoomedImage({ src: url })}
+              isWalletUnlocked={isWalletUnlocked}
+              onWalletUnlocked={() => setIsWalletUnlocked(true)}
+              onLockWallet={() => {
+                setIsWalletUnlocked(false);
+                showNotice('Wallet locked.');
+              }}
+              onWalletPinAction={handleWalletPinAction}
               onNavigate={(tab) => setActiveTab(tab)}
               onDashboardAction={handleUserDashboardAction}
               onUpdateCreatedName={handleUpdateCreatedNameDirect}
@@ -9943,18 +12102,36 @@ export default function App() {
                 }
               }}
               onOpenPrivacyModal={() => setIsPrivacyModalOpen(true)}
-              onDashboardUpdated={(next) => setUserDashboardData(next)}
+              onDashboardUpdated={(next) => {
+                setUserDashboardData(next);
+                setUserDashboardMeta((prev) => ({
+                  ...prev,
+                  [currentUser.id]: {
+                    publicShowName: next.publicShowName,
+                    choyProActive: next.choyProActive,
+                    subscriptionPlan: next.subscriptionPlan,
+                    subscriptionStatus: next.subscriptionStatus,
+                  },
+                }));
+              }}
               choyProgramsConfig={choyProgramsConfig}
               onOpenAdminChoySetup={(subTab) => {
                 setAdminChoySetupTab(subTab);
                 setActiveTab('admin_choy_setup');
               }}
+              onOpenChoyStore={() => {
+                setChoyStoreView('store');
+                setActiveTab('choy_store');
+              }}
+              onOpenSupportChat={handleOpenOrderSupportChat}
             />
           )}
 
           {activeTab === 'games' && (
             <GamesPanel
               currentUser={currentUser}
+              walletBalance={userDashboardData.walletBalance}
+              choyWalletBalance={userDashboardData.choyWalletBalance}
               theme={{
                 cardBg: resolvedTheme === 'dark' ? 'bg-slate-900' : 'bg-white',
                 cardBorder: resolvedTheme === 'dark' ? 'border-slate-800' : 'border-slate-200',
@@ -9990,7 +12167,7 @@ export default function App() {
             <EmployeeDtrPanel
               currentUser={currentUser}
               authToken={authToken}
-              onOwnDashboardUpdated={(next) => setUserDashboardData(next)}
+              onOwnDashboardUpdated={setUserDashboardData}
             />
           )}
 
@@ -10063,12 +12240,32 @@ export default function App() {
                             <Camera className="w-4 h-4" />
                           )}
                         </button>
+                        {isProfileNoteActive(profileNotes[currentUser.id]) && (
+                          <button
+                            type="button"
+                            onClick={() => setShowProfileNoteModal(true)}
+                            title="Edit profile note"
+                            className="absolute -top-3 left-2 right-2 px-3 py-1.5 rounded-2xl bg-amber-100 dark:bg-slate-800 border-2 border-amber-400 text-slate-900 dark:text-amber-100 text-[11px] font-bold shadow-lg flex items-center justify-between gap-1.5 hover:scale-[1.02] transition"
+                          >
+                            <span className="truncate">
+                              {profileNotes[currentUser.id].emoji || '💬'} {profileNotes[currentUser.id].text}
+                            </span>
+                            <span className="text-[9px] text-amber-700 dark:text-amber-400 shrink-0">
+                              {formatNoteTimeLeft(profileNotes[currentUser.id].expiresAt)}
+                            </span>
+                          </button>
+                        )}
                       </div>
 
                       <div className="min-w-0 flex-1 text-center sm:text-left space-y-2.5 pt-1">
                         <div>
                           <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">My Account</div>
-                          <h2 className="text-xl font-black text-emerald-950 dark:text-white truncate">{currentUser.name}</h2>
+                          <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+                            <h2 className="text-xl font-black text-emerald-950 dark:text-white truncate">{currentUser.name}</h2>
+                            {isSubscriptionActive(userDashboardData) && (
+                              <SubscriptionCrownBadge plan={userDashboardData.subscriptionPlan} size="md" showLabel />
+                            )}
+                          </div>
                           <div className="text-xs text-emerald-700 dark:text-emerald-300 font-mono truncate">{myHandle}</div>
                           <div className="text-xs text-emerald-800 dark:text-emerald-200 font-mono tabular-nums truncate mt-0.5">
                             {currentUser.phone}
@@ -10135,6 +12332,22 @@ export default function App() {
                               Reset Photo
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setShowProfileNoteModal(true)}
+                            className="px-3.5 py-2 rounded-xl border border-amber-400/70 bg-amber-100/80 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 hover:bg-amber-200 dark:hover:bg-amber-500/30 text-xs font-bold inline-flex items-center gap-1.5 transition"
+                          >
+                            <StickyNote className="w-3.5 h-3.5" />
+                            <span>{isProfileNoteActive(profileNotes[currentUser.id]) ? 'Edit Note' : 'Add Note'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowStarRatingModal(true)}
+                            className="px-3.5 py-2 rounded-xl border border-amber-400/70 bg-amber-500 text-slate-950 hover:bg-amber-400 text-xs font-black inline-flex items-center gap-1.5 shadow-sm transition"
+                          >
+                            <Star className="w-3.5 h-3.5 fill-slate-950" />
+                            <span>{myAppRating ? `Rated ${myAppRating.rating}★` : 'Rate App (5★)'}</span>
+                          </button>
                         </div>
 
                         {isEditingName && (
@@ -10222,6 +12435,19 @@ export default function App() {
                         caption: img.caption || `${currentUser.name} • Valid ID`,
                       })
                     }
+                  />
+
+                  {/* SECURITY SETTINGS — WALLET BIOMETRIC UNLOCK (FINGERPRINT / FACE ID) */}
+                  <WalletBiometricSettingsCard
+                    hasWalletPin={Boolean(userDashboardData.hasWalletPin)}
+                    walletPinLockEnabled={userDashboardData.walletPinLockEnabled !== false}
+                    hasWalletBiometric={Boolean(userDashboardData.hasWalletBiometric)}
+                    walletBiometricEnabled={Boolean(userDashboardData.walletBiometricEnabled)}
+                    walletBiometricDeviceLabel={userDashboardData.walletBiometricDeviceLabel}
+                    walletBiometricEnrolledAt={userDashboardData.walletBiometricEnrolledAt}
+                    userId={currentUser.id}
+                    userName={currentUser.name}
+                    onWalletSecurityAction={handleWalletPinAction}
                   />
 
                   {/* My Recent Posts */}
@@ -10323,7 +12549,17 @@ export default function App() {
                 activeChatMobileView ? 'hidden md:flex' : 'flex'
               }`}>
                 <div className="flex items-center justify-between gap-2">
-                  <div className={`text-xs font-bold uppercase ${theme.sidebarMutedText}`}>Chats</div>
+                  <div className={`text-xs font-bold uppercase flex items-center gap-1.5 ${theme.sidebarMutedText}`}>
+                    <span>Chats</span>
+                    {unreadChatRoomsCount > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="normal-case text-amber-600 dark:text-amber-400 font-semibold tabular-nums">
+                          {unreadChatRoomsCount} unread
+                        </span>
+                      </>
+                    )}
+                  </div>
                   <div className="flex items-center gap-1.5">
                     {msgSearchQuery.trim() && (
                       <button
@@ -10458,7 +12694,9 @@ export default function App() {
                         ? `${customGroup.memberIds.length} members`
                         : 'No messages yet';
                       const shortSnippet = snippet.length > 22 ? snippet.slice(0, 22) + '...' : snippet;
-                      const isUnread = latestMsg ? seenRoomMap[room] !== latestMsg.id : false;
+                      const isManuallyUnread = Boolean(manuallyUnreadRooms[room]);
+                      const isUnread = isManuallyUnread || (latestMsg ? seenRoomMap[room] !== latestMsg.id : false);
+                      const showUnreadHighlight = isManuallyUnread || (isUnread && !isActive);
 
                       return (
                         <button
@@ -10467,10 +12705,16 @@ export default function App() {
                           onClick={() => {
                             setActiveChat(room);
                             setActiveChatMobileView(true);
-                            markRoomSeen(room);
+                            if (!isManuallyUnread) {
+                              markRoomSeen(room);
+                            }
                           }}
                           className={`p-2.5 rounded-xl text-xs flex items-center justify-between gap-2 transition w-full text-left ${
-                            isActive ? theme.chatRoomActive : theme.chatRoomInactive
+                            isActive
+                              ? `${theme.chatRoomActive}${isManuallyUnread ? ' ring-2 ring-amber-400/80 dark:ring-amber-400/70' : ''}`
+                              : showUnreadHighlight
+                              ? 'bg-amber-50/95 dark:bg-amber-950/40 border border-amber-400/80 dark:border-amber-500/60 hover:bg-amber-100/90 dark:hover:bg-amber-900/45 shadow-xs'
+                              : theme.chatRoomInactive
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -10497,32 +12741,39 @@ export default function App() {
                               </div>
                             )}
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-1">
+                              <div className="flex items-center justify-between gap-1.5">
                                 <span
-                                  className={`truncate ${
-                                    isActive
+                                  className={`truncate inline-flex items-center gap-1 ${
+                                    showUnreadHighlight
+                                      ? 'font-black text-amber-700 dark:text-amber-300'
+                                      : isActive
                                       ? 'font-black text-emerald-950 dark:text-white'
-                                      : isUnread
-                                      ? 'font-black text-amber-600 dark:text-amber-400'
                                       : 'font-bold text-emerald-950 dark:text-white'
                                   }`}
                                 >
-                                  {displayRoomName}
+                                  <span className="truncate">{displayRoomName}</span>
+                                  {!isRoomGroup && (() => {
+                                    const sub = getUserSubscriptionInfo({ name: room });
+                                    return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" /> : null;
+                                  })()}
                                 </span>
                                 {activeRoomGroupCall ? (
                                   <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-400 text-slate-950 shrink-0">
                                     Live Call
                                   </span>
-                                ) : isUnread && !isActive ? (
-                                  <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0 animate-ping"></span>
+                                ) : showUnreadHighlight ? (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 dark:text-amber-300 shrink-0">
+                                    <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" aria-hidden="true" />
+                                    <span>Unread</span>
+                                  </span>
                                 ) : null}
                               </div>
                               <div
                                 className={`text-[10px] truncate ${
-                                  isActive
+                                  showUnreadHighlight
+                                    ? 'font-bold text-slate-900 dark:text-amber-100'
+                                    : isActive
                                     ? 'font-semibold text-emerald-900 dark:text-emerald-100'
-                                    : isUnread
-                                    ? 'font-bold text-emerald-950 dark:text-white'
                                     : 'text-emerald-700 dark:text-emerald-300'
                                 }`}
                               >
@@ -10552,9 +12803,12 @@ export default function App() {
                   const activeCustomGroup = chatGroups.find((g) => g.id === activeChat);
                   const isActiveGroup = activeChat === 'VIP Group' || Boolean(activeCustomGroup);
                   const activeRoomLabel = activeCustomGroup ? activeCustomGroup.name : activeChat;
+                  const isActiveChatManuallyUnread = Boolean(manuallyUnreadRooms[activeChat]);
                   const runningGroupCall = isActiveGroup
                     ? activeGroupCalls.find((c) => c.roomId === activeChat)
                     : undefined;
+                  const blockTargetUser = activeChat === 'VIP Group' ? 'Choy Admin' : activeChat;
+                  const isBlockTargetBlocked = blockedUsers.includes(blockTargetUser);
                   return (
                 <div
                   className={`p-3 border-b space-y-2 text-xs font-bold shrink-0 transition-colors ${
@@ -10604,8 +12858,14 @@ export default function App() {
                             >
                               {activeCustomGroup.name}
                             </div>
-                            <div className="text-[10px] font-semibold opacity-75">
-                              Group · {activeCustomGroup.memberIds.length} members
+                            <div className="text-[10px] font-semibold opacity-80 flex items-center gap-1.5">
+                              <span>Group · {activeCustomGroup.memberIds.length} members</span>
+                              {isActiveChatManuallyUnread && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-amber-600 dark:text-amber-400 font-bold">Marked Unread</span>
+                                </>
+                              )}
                             </div>
                           </div>
                         </button>
@@ -10622,8 +12882,14 @@ export default function App() {
                           >
                             {activeChat}
                           </span>
-                          <span className="text-[10px] font-semibold opacity-75">
-                            Group · {visibleUsersList.length} members
+                          <span className="text-[10px] font-semibold opacity-80 inline-flex items-center gap-1.5">
+                            <span>Group · {visibleUsersList.length} members</span>
+                            {isActiveChatManuallyUnread && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-amber-600 dark:text-amber-400 font-bold">Marked Unread</span>
+                              </>
+                            )}
                           </span>
                         </div>
                       ) : (
@@ -10646,114 +12912,233 @@ export default function App() {
                               isCustomAvatar(getUserAvatar({ name: activeChat })) ? 'object-cover' : 'object-contain'
                             }`}
                           />
-                          <span
-                            className={`text-sm font-black truncate group-hover:underline ${
-                              msgBgMode === 'black'
-                                ? 'text-white'
-                                : msgBgMode === 'white'
-                                ? 'text-black'
-                                : theme.sidebarTitleText
-                            }`}
-                          >
-                            {activeChat}
-                          </span>
+                          <div className="min-w-0">
+                            <span
+                              className={`text-sm font-black truncate group-hover:underline inline-flex items-center gap-1.5 max-w-full ${
+                                msgBgMode === 'black'
+                                  ? 'text-white'
+                                  : msgBgMode === 'white'
+                                  ? 'text-black'
+                                  : theme.sidebarTitleText
+                              }`}
+                            >
+                              <span className="truncate">{activeChat}</span>
+                              {(() => {
+                                const sub = getUserSubscriptionInfo({ name: activeChat });
+                                return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="sm" /> : null;
+                              })()}
+                            </span>
+                            {isActiveChatManuallyUnread && (
+                              <div className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                                Marked Unread
+                              </div>
+                            )}
+                          </div>
                         </button>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 overflow-x-auto touch-pan-x overscroll-x-contain [-webkit-overflow-scrolling:touch] max-w-[68%] sm:max-w-none pb-0.5">
-                      {activeCustomGroup ? (
-                        <button
-                          type="button"
-                          onClick={() => setGroupMembersModalId(activeCustomGroup.id)}
-                          className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
-                          title="View or manage group members"
-                        >
-                          <Users className="w-3.5 h-3.5" /> Members ({activeCustomGroup.memberIds.length})
-                        </button>
-                      ) : (
+                    <div className="flex items-center gap-1.5 min-w-0 shrink-0 max-w-[68%] sm:max-w-none">
+                      <div className="flex items-center gap-1.5 overflow-x-auto touch-pan-x overscroll-x-contain [-webkit-overflow-scrolling:touch] pb-0.5">
+                        {activeCustomGroup ? (
+                          <button
+                            type="button"
+                            onClick={() => setGroupMembersModalId(activeCustomGroup.id)}
+                            className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
+                            title="View or manage group members"
+                          >
+                            <Users className="w-3.5 h-3.5" /> Members ({activeCustomGroup.memberIds.length})
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleBlockUser(blockTargetUser)}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 whitespace-nowrap ${
+                              isBlockTargetBlocked
+                                ? 'bg-red-600 text-white'
+                                : 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-700'
+                            }`}
+                            title="Block / Unblock User"
+                          >
+                            {isBlockTargetBlocked ? 'Unblock' : 'Block'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
-                            const targetUser = activeChat === 'VIP Group' ? 'Choy Admin' : activeChat;
-                            handleToggleBlockUser(targetUser);
+                            setGalleryScope('chat');
+                            setGalleryFilter('video');
+                            setSelectedGalleryVideo(null);
+                            setIsMediaGalleryOpen(true);
                           }}
-                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold shrink-0 whitespace-nowrap ${
-                            blockedUsers.includes(activeChat === 'VIP Group' ? 'Choy Admin' : activeChat)
-                              ? 'bg-red-600 text-white'
-                              : 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-300 dark:border-red-700'
-                          }`}
-                          title="Block / Unblock User"
+                          className="px-2.5 py-1.5 bg-cyan-500/20 border border-cyan-400/50 text-cyan-800 dark:text-cyan-200 rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap hover:bg-cyan-400 hover:text-slate-950 text-[11px] transition"
+                          title="Shared Chat Videos (with Sound)"
                         >
-                          {blockedUsers.includes(activeChat === 'VIP Group' ? 'Choy Admin' : activeChat)
-                            ? 'Unblock'
-                            : 'Block'}
+                          <Video className="w-3.5 h-3.5" /> Videos
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setGalleryScope('chat');
-                          setGalleryFilter('video');
-                          setSelectedGalleryVideo(null);
-                          setIsMediaGalleryOpen(true);
-                        }}
-                        className="px-2.5 py-1.5 bg-cyan-500/20 border border-cyan-400/50 text-cyan-800 dark:text-cyan-200 rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap hover:bg-cyan-400 hover:text-slate-950 text-[11px] transition"
-                        title="Shared Chat Videos (with Sound)"
-                      >
-                        <Video className="w-3.5 h-3.5" /> Videos
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setGalleryScope('chat');
-                          setGalleryFilter('all');
-                          setSelectedGalleryVideo(null);
-                          setIsMediaGalleryOpen(true);
-                        }}
-                        className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
-                        title="Shared Media Gallery"
-                      >
-                        <ImageIcon className="w-3.5 h-3.5" /> Gallery
-                      </button>
-                      <div className="relative group/backup shrink-0">
                         <button
                           type="button"
-                          className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
-                          title="Download Chat Backup"
+                          onClick={() => {
+                            setGalleryScope('chat');
+                            setGalleryFilter('all');
+                            setSelectedGalleryVideo(null);
+                            setIsMediaGalleryOpen(true);
+                          }}
+                          className={`px-2.5 py-1.5 border rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatSecondaryBtn}`}
+                          title="Shared Media Gallery"
                         >
-                          <Download className="w-3.5 h-3.5" /> Backup
+                          <ImageIcon className="w-3.5 h-3.5" /> Gallery
                         </button>
-                        <div className={`absolute right-0 top-full mt-1 hidden group-hover/backup:flex flex-col ${theme.drawerAside} border rounded-xl shadow-xl z-30 p-1 min-w-[120px] space-y-1`}>
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadChatBackup('json')}
-                            className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold ${theme.drawerSegmentedInactive}`}
-                          >
-                            JSON File
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDownloadChatBackup('txt')}
-                            className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold ${theme.drawerSegmentedInactive}`}
-                          >
-                            Text File (.txt)
-                          </button>
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (runningGroupCall && !isInVideoCall) {
+                              void joinGroupVideoCall(runningGroupCall.callId, runningGroupCall.roomId, activeRoomLabel);
+                            } else {
+                              void startVideoCall(activeChat);
+                            }
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatAccentBtn}`}
+                        >
+                          {isActiveGroup ? <Video className="w-3.5 h-3.5" /> : <PhoneCall className="w-3.5 h-3.5" />}
+                          {runningGroupCall ? 'Join Call' : isActiveGroup ? 'Group Call' : 'Call'}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (runningGroupCall && !isInVideoCall) {
-                            void joinGroupVideoCall(runningGroupCall.callId, runningGroupCall.roomId, activeRoomLabel);
-                          } else {
-                            void startVideoCall(activeChat);
-                          }
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg flex items-center gap-1 shadow shrink-0 whitespace-nowrap text-[11px] transition ${theme.chatAccentBtn}`}
-                      >
-                        {isActiveGroup ? <Video className="w-3.5 h-3.5" /> : <PhoneCall className="w-3.5 h-3.5" />}
-                        {runningGroupCall ? 'Join Call' : isActiveGroup ? 'Group Call' : 'Call'}
-                      </button>
+
+                      {/* Chat Header Context Menu (kept outside overflow-x-auto so dropdown never clips) */}
+                      <div ref={chatHeaderMenuRef} className="relative shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setIsChatHeaderMenuOpen((open) => !open)}
+                          aria-label="Chat options"
+                          aria-haspopup="menu"
+                          aria-expanded={isChatHeaderMenuOpen}
+                          title="Chat options"
+                          className={`p-1.5 border rounded-lg flex items-center justify-center shadow transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
+                            isActiveChatManuallyUnread
+                              ? 'border-amber-400/80 bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300'
+                              : theme.chatSecondaryBtn
+                          }`}
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
+
+                        {isChatHeaderMenuOpen && (
+                          <div
+                            role="menu"
+                            aria-label="Chat context menu"
+                            className={`absolute right-0 top-full mt-1.5 w-56 rounded-xl border shadow-xl z-40 p-1.5 space-y-1 ${theme.drawerAside}`}
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                if (isActiveChatManuallyUnread) {
+                                  markRoomRead(activeChat);
+                                  showNotice(`Marked "${activeRoomLabel}" as read.`);
+                                } else {
+                                  markRoomUnread(activeChat);
+                                  showNotice(`Marked "${activeRoomLabel}" as unread.`);
+                                }
+                                setIsChatHeaderMenuOpen(false);
+                              }}
+                              className={`w-full text-left px-3 py-2 rounded-lg text-xs font-bold flex items-center gap-2.5 transition cursor-pointer ${
+                                isActiveChatManuallyUnread
+                                  ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+                                  : 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/10'
+                              }`}
+                            >
+                              {isActiveChatManuallyUnread ? (
+                                <MailOpen className="w-4 h-4 shrink-0" />
+                              ) : (
+                                <Mail className="w-4 h-4 shrink-0" />
+                              )}
+                              <div className="min-w-0">
+                                <div className="leading-tight">
+                                  {isActiveChatManuallyUnread ? 'Mark as Read' : 'Mark as Unread'}
+                                </div>
+                                <div className="text-[10px] font-medium opacity-75">
+                                  {isActiveChatManuallyUnread
+                                    ? 'Remove unread highlight'
+                                    : 'Keep chat highlighted'}
+                                </div>
+                              </div>
+                            </button>
+
+                            <div className="h-px bg-slate-200 dark:bg-slate-700/80 my-1" />
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                handleDownloadChatBackup('json');
+                                setIsChatHeaderMenuOpen(false);
+                              }}
+                              className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${theme.drawerSegmentedInactive}`}
+                            >
+                              <Download className="w-3.5 h-3.5 shrink-0" />
+                              <span>Download Backup (JSON)</span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                handleDownloadChatBackup('txt');
+                                setIsChatHeaderMenuOpen(false);
+                              }}
+                              className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${theme.drawerSegmentedInactive}`}
+                            >
+                              <Download className="w-3.5 h-3.5 shrink-0" />
+                              <span>Download Backup (.txt)</span>
+                            </button>
+
+                            {activeCustomGroup ? (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setGroupMembersModalId(activeCustomGroup.id);
+                                  setIsChatHeaderMenuOpen(false);
+                                }}
+                                className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${theme.drawerSegmentedInactive}`}
+                              >
+                                <Users className="w-3.5 h-3.5 shrink-0" />
+                                <span>Manage Group Members</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  handleToggleBlockUser(blockTargetUser);
+                                  setIsChatHeaderMenuOpen(false);
+                                }}
+                                className={`w-full text-left px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-2.5 transition cursor-pointer ${theme.drawerSegmentedInactive}`}
+                              >
+                                <Ban className="w-3.5 h-3.5 shrink-0" />
+                                <span>{isBlockTargetBlocked ? 'Unblock User' : 'Block User'}</span>
+                              </button>
+                            )}
+
+                            <div className="h-px bg-slate-200 dark:bg-slate-700/80 my-1" />
+
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setDeleteConvoTarget({
+                                  room: activeChat,
+                                  label: activeRoomLabel,
+                                });
+                                setIsChatHeaderMenuOpen(false);
+                              }}
+                              className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 flex items-center gap-2.5 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>Delete Chat</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                   {runningGroupCall && !isInVideoCall && (
@@ -10882,6 +13267,38 @@ export default function App() {
                           <span>White</span>
                         </button>
                       </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={readReceiptsEnabled}
+                        disabled={isSavingReadReceipts}
+                        onClick={() => void handleToggleReadReceipts()}
+                        title={
+                          readReceiptsEnabled
+                            ? 'Read Receipts ON — click to hide your Seen status for more privacy'
+                            : 'Read Receipts OFF (Private) — click to turn read receipts back on'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[10px] font-bold shrink-0 transition disabled:opacity-60 ${
+                          readReceiptsEnabled
+                            ? msgBgMode === 'black'
+                              ? 'bg-sky-500/20 border-sky-400/50 text-sky-300 hover:bg-sky-500/30'
+                              : msgBgMode === 'white'
+                              ? 'bg-blue-50 border-blue-300 text-[#1D4ED8] hover:bg-blue-100'
+                              : 'bg-[#2563EB]/12 dark:bg-sky-500/20 border-[#2563EB]/35 dark:border-sky-400/40 text-[#1D4ED8] dark:text-sky-300 hover:bg-[#2563EB]/20'
+                            : msgBgMode === 'black'
+                            ? 'bg-neutral-900 border-neutral-700 text-neutral-300 hover:bg-neutral-800'
+                            : msgBgMode === 'white'
+                            ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
+                            : 'bg-slate-100 dark:bg-white/10 border-slate-300 dark:border-white/20 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-white/15'
+                        }`}
+                      >
+                        {readReceiptsEnabled ? (
+                          <CheckCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={2.3} />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5 shrink-0" strokeWidth={2.2} />
+                        )}
+                        <span>{readReceiptsEnabled ? 'Receipts: On' : 'Receipts: Off'}</span>
+                      </button>
                     </div>
                     {msgSearchQuery.trim() && (() => {
                       const q = msgSearchQuery.trim();
@@ -10910,6 +13327,54 @@ export default function App() {
                     })()}
                   </div>
                 </div>
+                  );
+                })()}
+
+                {(() => {
+                  const activeKey = activeChat.trim().toLowerCase();
+                  const myKey = (currentUser?.name || '').trim().toLowerCase();
+                  const isGroupScope =
+                    isCustomGroupRoomId(activeChat) ||
+                    activeKey === 'vip group' ||
+                    activeKey === 'choy admin';
+                  const directPin = pinnedMessagesByRoom[activeKey];
+                  const dmCounterPin =
+                    !isGroupScope && pinnedMessagesByRoom[myKey]?.senderName?.trim().toLowerCase() === activeKey
+                      ? pinnedMessagesByRoom[myKey]
+                      : undefined;
+                  const activePin = directPin || dmCounterPin;
+                  if (!activePin) return null;
+                  return (
+                    <div className="px-3 py-2 border-b border-amber-300/60 dark:border-amber-700/60 bg-amber-50/90 dark:bg-amber-950/60 flex items-center justify-between gap-2 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHighlightedMsgId(activePin.messageId);
+                          const el = document.getElementById(`chat-msg-${activePin.messageId}`);
+                          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }}
+                        className="flex items-center gap-2 min-w-0 text-left flex-1"
+                      >
+                        <Pin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[10px] font-black text-amber-800 dark:text-amber-300 truncate">
+                            Pinned · {activePin.senderName}
+                          </div>
+                          <div className="text-[11px] text-slate-800 dark:text-slate-100 truncate">
+                            {activePin.text}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleUnpinRoomMessage(activePin.roomId || activeChat)}
+                        className="px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-700 text-[10px] font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900 shrink-0 inline-flex items-center gap-1"
+                        title="Unpin message"
+                      >
+                        <PinOff className="w-3 h-3" />
+                        <span>Unpin</span>
+                      </button>
+                    </div>
                   );
                 })()}
 
@@ -10969,9 +13434,65 @@ export default function App() {
                       );
                     }
 
-                    return displayedMsgs.map((m) => {
+                    const isGroupActiveRoom =
+                      isCustomGroupRoomId(activeChat) ||
+                      activeChat.trim().toLowerCase() === 'vip group';
+                    let lastSeenOutgoingIdx = -1;
+                    let lastOutgoingIdx = -1;
+                    if (!isCrossRoomSearch) {
+                      displayedMsgs.forEach((msg, i) => {
+                        if (msg.isMe && !msg.isQueuedOffline && !msg.isLocalOnly) {
+                          lastOutgoingIdx = i;
+                          const readers = (msg.seenBy || []).filter(
+                            (r) => r.userId && r.userId !== currentUser?.id
+                          );
+                          if (readers.length > 0) {
+                            lastSeenOutgoingIdx = i;
+                          }
+                        }
+                      });
+                    }
+
+                    return displayedMsgs.map((m, msgIndex) => {
                       const roomLabel = getMessageRoomLabel(m, currentUser?.name || '', chatGroups);
                       const isJumpHighlighted = highlightedMsgId === m.id;
+                      const otherReaders =
+                        m.isMe && !m.isQueuedOffline && !m.isLocalOnly
+                          ? (m.seenBy || []).filter((r) => r.userId && r.userId !== currentUser?.id)
+                          : [];
+                      const isLatestSeenOutgoing =
+                        otherReaders.length > 0 &&
+                        (isCrossRoomSearch || msgIndex === lastSeenOutgoingIdx);
+                      const isLatestUnreadOutgoing =
+                        m.isMe &&
+                        !m.isQueuedOffline &&
+                        !m.isLocalOnly &&
+                        otherReaders.length === 0 &&
+                        !isCrossRoomSearch &&
+                        msgIndex === lastOutgoingIdx;
+                      const seenTooltip =
+                        otherReaders.length > 0
+                          ? `Seen by ${otherReaders
+                              .map((r) => {
+                                const uName = r && typeof r === 'object' && r.userName ? r.userName : 'Member';
+                                return r && r.seenAt ? `${uName} (${formatIsoTime(r.seenAt)})` : uName;
+                              })
+                              .join(', ')}`
+                          : '';
+                      const latestReader =
+                        otherReaders.length > 0 ? otherReaders[otherReaders.length - 1] : null;
+                      const latestSeenTime =
+                        latestReader && typeof latestReader === 'object' && latestReader.seenAt ? formatIsoTime(latestReader.seenAt) : '';
+                      const getSafeName = (item: any) => (item && typeof item === 'object' && item.userName ? item.userName : 'Member');
+                      const seenCompactLabel = isGroupActiveRoom || otherReaders.length > 1
+                        ? otherReaders.length === 1
+                          ? `Seen by ${getSafeName(otherReaders[0])}`
+                          : otherReaders.length === 2
+                          ? `Seen by ${getSafeName(otherReaders[0])}, ${getSafeName(otherReaders[1])}`
+                          : `Seen by ${getSafeName(otherReaders[0])} +${otherReaders.length - 1}`
+                        : latestSeenTime
+                        ? `Seen · ${latestSeenTime}`
+                        : 'Seen';
                       return (
                       <div
                         key={m.id}
@@ -11040,20 +13561,34 @@ export default function App() {
                             isJumpHighlighted ? 'ring-2 ring-amber-400 dark:ring-amber-300 shadow-lg' : ''
                           }`}
                         >
-                          {((m.mediaType as string) === 'image' || String(m.mediaType).toLowerCase() === 'image' || String(m.mediaType).toLowerCase() === 'photo' || Boolean(m.mediaUrl && !m.mediaType && (m.mediaUrl.startsWith('data:image/') || m.mediaUrl.match(/\.(png|jpg|jpeg|webp|gif)$/i)))) && m.mediaUrl && (
+                          {m.replyTo && m.replyTo.id && (
                             <button
                               type="button"
-                              onClick={() =>
+                              onClick={() => {
+                                setHighlightedMsgId(m.replyTo!.id);
+                                const el = document.getElementById(`chat-msg-${m.replyTo!.id}`);
+                                el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-xl bg-black/10 dark:bg-white/10 border border-black/10 dark:border-white/15 hover:opacity-90 transition"
+                            >
+                              <div className="text-[10px] font-black opacity-85 flex items-center gap-1">
+                                <Reply className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{m.replyTo.senderName}</span>
+                              </div>
+                              <div className="text-[11px] opacity-80 truncate">{m.replyTo.text}</div>
+                            </button>
+                          )}
+                          {((m.mediaType as string) === 'image' || String(m.mediaType).toLowerCase() === 'image' || String(m.mediaType).toLowerCase() === 'photo' || Boolean(m.mediaUrl && !m.mediaType && (m.mediaUrl.startsWith('data:image/') || m.mediaUrl.match(/\.(png|jpg|jpeg|webp|gif)$/i)))) && m.mediaUrl && (
+                            <ChatImageMessage
+                              src={m.mediaUrl}
+                              alt="Chat Photo"
+                              onZoom={(resolvedSrc) =>
                                 setZoomedImage({
-                                  src: m.mediaUrl!,
-                                  caption: m.text || `${m.sender} • ${m.time}`
+                                  src: resolvedSrc,
+                                  caption: m.text || `${m.sender} • ${m.time}`,
                                 })
                               }
-                              className="block rounded overflow-hidden cursor-zoom-in bg-black/5 dark:bg-white/5 p-1 max-w-full"
-                              title="Tap to zoom picture"
-                            >
-                              <img src={m.mediaUrl} alt="Chat Photo" className="max-h-60 max-w-full rounded-xl object-contain bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/60 block mx-auto p-1" />
-                            </button>
+                            />
                           )}
                           {m.mediaType === 'video' && m.mediaUrl && <ChatVideoPlayer src={m.mediaUrl} compact />}
                           {m.mediaType === 'audio' && m.mediaUrl && (
@@ -11119,11 +13654,41 @@ export default function App() {
                               📎 File Attachment
                             </div>
                           )}
-                          {m.text && (
-                            <div translate="no" className="notranslate break-words">
-                              {trimmedMsgQuery ? highlightSearchMatches(m.text, trimmedMsgQuery) : m.text}
-                            </div>
-                          )}
+                          {m.text && (() => {
+                            const angpaoMatch = /^\[CHOY_ANGPAO::([a-zA-Z0-9_-]+)\]/.exec(m.text.trim());
+                            const splitMatch = /^\[CHOY_SPLIT::([a-zA-Z0-9_-]+)\]/.exec(m.text.trim());
+                            if (angpaoMatch) {
+                              const foundAngpao = chatAngpaos.find((a) => a.id === angpaoMatch[1]);
+                              if (foundAngpao) {
+                                return (
+                                  <ChatAngpaoCard
+                                    angpao={foundAngpao}
+                                    currentUserId={currentUser?.id || ''}
+                                    claiming={claimingAngpaoId === foundAngpao.id}
+                                    onClaim={(id) => void handleClaimAngpao(id)}
+                                  />
+                                );
+                              }
+                            }
+                            if (splitMatch) {
+                              const foundSplit = chatSplitBills.find((s) => s.id === splitMatch[1]);
+                              if (foundSplit) {
+                                return (
+                                  <ChatSplitBillCard
+                                    splitBill={foundSplit}
+                                    currentUserId={currentUser?.id || ''}
+                                    paying={payingSplitId === foundSplit.id}
+                                    onPay={(id) => void handlePaySplitBill(id)}
+                                  />
+                                );
+                              }
+                            }
+                            return (
+                              <div translate="no" className="notranslate break-words">
+                                {trimmedMsgQuery ? highlightSearchMatches(m.text, trimmedMsgQuery) : m.text}
+                              </div>
+                            );
+                          })()}
 
                           {m.reactions && m.reactions.length > 0 && (
                             <div className="flex flex-wrap gap-1 pt-1">
@@ -11284,6 +13849,22 @@ export default function App() {
                               )}
                             </AnimatePresence>
 
+                            <button
+                              type="button"
+                              onClick={() => setReplyingToMessage(m)}
+                              className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded border transition ${
+                                msgBgMode === 'black'
+                                  ? 'bg-neutral-900 hover:bg-neutral-800 text-white border-neutral-700'
+                                  : msgBgMode === 'white'
+                                  ? 'bg-slate-100 hover:bg-slate-200 text-black border-slate-300'
+                                  : theme.chatSecondaryBtn
+                              }`}
+                              title="Reply to message"
+                            >
+                              <Reply className="w-3 h-3" />
+                              <span>Reply</span>
+                            </button>
+
                             <div className="relative">
                               <button
                                 type="button"
@@ -11301,7 +13882,19 @@ export default function App() {
                               </button>
 
                               {activeMessageMenuId === m.id && (
-                                <div className={`absolute bottom-full mb-1.5 z-20 flex flex-col p-1 rounded-xl ${theme.drawerAside} border shadow-lg min-w-[90px] ${m.isMe ? 'right-0' : 'left-0'}`}>
+                                <div className={`absolute bottom-full mb-1.5 z-20 flex flex-col p-1 rounded-xl ${theme.drawerAside} border shadow-lg min-w-[100px] ${m.isMe ? 'right-0' : 'left-0'}`}>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveMessageMenuId(null);
+                                      void handleTogglePinMessage(m);
+                                    }}
+                                    className="w-full text-left px-2.5 py-1 text-[11px] font-bold rounded hover:bg-amber-500/20 flex items-center gap-1.5 transition"
+                                  >
+                                    <Pin className="w-3 h-3" />
+                                    <span>Pin</span>
+                                  </button>
+
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -11330,6 +13923,43 @@ export default function App() {
                                 </div>
                               )}
                             </div>
+
+                            {readReceiptsEnabled && m.isMe && !m.isLocalOnly && otherReaders.length > 0 && (
+                              <span
+                                title={seenTooltip}
+                                aria-label={seenTooltip}
+                                className={`inline-flex items-center gap-1 ml-1 text-[10px] font-semibold tracking-tight select-none ${
+                                  msgBgMode === 'black'
+                                    ? 'text-sky-400'
+                                    : msgBgMode === 'white'
+                                    ? 'text-[#2563EB]'
+                                    : 'text-[#2563EB] dark:text-sky-400'
+                                }`}
+                              >
+                                <CheckCheck className="w-3.5 h-3.5 shrink-0" strokeWidth={2.3} />
+                                {isLatestSeenOutgoing ? (
+                                  <span>{seenCompactLabel}</span>
+                                ) : (
+                                  <span className="sr-only">Seen</span>
+                                )}
+                              </span>
+                            )}
+
+                            {readReceiptsEnabled && isLatestUnreadOutgoing && (
+                              <span
+                                title="Sent — waiting for recipient to open"
+                                className={`inline-flex items-center gap-0.5 ml-1 text-[10px] font-medium tracking-tight select-none ${
+                                  msgBgMode === 'black'
+                                    ? 'text-neutral-400'
+                                    : msgBgMode === 'white'
+                                    ? 'text-slate-500'
+                                    : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                <Check className="w-3 h-3 shrink-0 opacity-80" strokeWidth={2.2} />
+                                <span>Sent</span>
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>
@@ -11433,8 +14063,8 @@ export default function App() {
                   {msgMediaUrl && msgMediaType === 'image' && (
                     <div className="flex items-center justify-between p-2 bg-white dark:bg-emerald-900/80 rounded-xl text-xs border border-emerald-300 dark:border-emerald-700">
                       <div className="flex items-center gap-2">
-                        <img src={msgMediaUrl} alt="" className="w-8 h-8 rounded object-cover" />
-                        <span className="text-emerald-800 dark:text-emerald-200">Attached Image</span>
+                        <img src={msgMediaUrl} alt="Attached preview" className="w-10 h-10 rounded-lg object-cover bg-white border border-emerald-300 dark:border-emerald-600" />
+                        <span className="text-emerald-800 dark:text-emerald-200 font-medium">Attached Image</span>
                       </div>
                       <div className="flex items-center gap-2">
                         <button
@@ -11480,7 +14110,7 @@ export default function App() {
 
                   {msgMediaUrl && msgMediaType !== 'image' && msgMediaType !== 'audio' && (
                     <div className="flex items-center justify-between p-2 bg-white dark:bg-emerald-900/80 rounded-xl text-xs border border-emerald-300 dark:border-emerald-700">
-                      <span className="text-emerald-800 dark:text-emerald-200 truncate">📎 Attached {msgMediaType.toUpperCase()}</span>
+                      <span className="text-emerald-800 dark:text-emerald-200 truncate">📎 Attached {String(msgMediaType || 'file').toUpperCase()}</span>
                       <button
                         type="button"
                         onClick={() => {
@@ -11564,6 +14194,64 @@ export default function App() {
                           </button>
                         </div>
                       )}
+                      {(() => {
+                        const activeKey = activeChat.trim().toLowerCase();
+                        const myKey = (currentUser?.name || '').trim().toLowerCase();
+                        const isGroupScope =
+                          isCustomGroupRoomId(activeChat) ||
+                          activeKey === 'vip group' ||
+                          activeKey === 'choy admin';
+                        const roomTypers = typingByRoom[activeKey] || [];
+                        const dmTypers = !isGroupScope
+                          ? (typingByRoom[myKey] || []).filter((t) => t.userName.trim().toLowerCase() === activeKey)
+                          : [];
+                        const combined = [...roomTypers, ...dmTypers].filter(
+                          (item, idx, arr) =>
+                            item.userId !== currentUser?.id &&
+                            arr.findIndex((x) => x.userId === item.userId) === idx
+                        );
+                        if (combined.length === 0) return null;
+                        const label =
+                          combined.length === 1
+                            ? `${combined[0].userName} is typing...`
+                            : `${combined.map((t) => t.userName).slice(0, 2).join(', ')} ${
+                                combined.length > 2 ? `+${combined.length - 2} ` : ''
+                              }are typing...`;
+                        return (
+                          <div className="px-2 text-[11px] font-semibold italic text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                            <span>{label}</span>
+                          </div>
+                        );
+                      })()}
+
+                      {replyingToMessage && (
+                        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-100/80 dark:bg-emerald-900/70 border border-emerald-300 dark:border-emerald-700 text-xs">
+                          <div className="min-w-0">
+                            <div className="text-[10px] font-black text-emerald-800 dark:text-emerald-200 flex items-center gap-1">
+                              <Reply className="w-3 h-3 shrink-0" />
+                              <span>Replying to {replyingToMessage.sender}</span>
+                            </div>
+                            <div className="text-[11px] text-emerald-950 dark:text-white truncate">
+                              {replyingToMessage.text ||
+                                (replyingToMessage.mediaType === 'audio'
+                                  ? 'Voice message'
+                                  : replyingToMessage.mediaType === 'image'
+                                  ? 'Photo'
+                                  : 'Attachment')}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setReplyingToMessage(null)}
+                            className="p-1 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-200 dark:hover:bg-emerald-800 shrink-0"
+                            title="Cancel reply"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
                       <form onSubmit={handleSendMessage}>
                         <div
                           className={`border rounded-2xl overflow-hidden transition ${
@@ -11587,7 +14275,21 @@ export default function App() {
                                 : `Message ${activeChat}...`
                             }
                             value={msgInput}
-                            onChange={(e) => setMsgInput(e.target.value)}
+                            onChange={(e) => {
+                              const nextVal = e.target.value;
+                              setMsgInput(nextVal);
+                              if (typingIdleTimerRef.current) {
+                                window.clearTimeout(typingIdleTimerRef.current);
+                              }
+                              if (nextVal.trim()) {
+                                notifyTyping(true);
+                                typingIdleTimerRef.current = window.setTimeout(() => {
+                                  notifyTyping(false);
+                                }, 3200);
+                              } else {
+                                notifyTyping(false);
+                              }
+                            }}
                             className={`notranslate w-full px-3 pt-2.5 pb-1.5 bg-transparent text-sm sm:text-xs focus:outline-none ${
                               msgBgMode === 'black'
                                 ? 'text-white placeholder-neutral-400'
@@ -11685,6 +14387,15 @@ export default function App() {
                               >
                                 <Smile className="w-4 h-4" />
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => setAngpaoSplitModalMode('angpao')}
+                                className="px-2 py-1 rounded-lg bg-gradient-to-r from-rose-600 to-amber-500 hover:from-rose-500 hover:to-amber-400 text-white text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap shrink-0 shadow-xs transition"
+                                title="Send Choy Angpao or Split-Bill"
+                              >
+                                <Gift className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Angpao / Split</span>
+                              </button>
                             </div>
                             <button
                               type="submit"
@@ -11742,12 +14453,52 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    onClick={() => void handleCopyLedgerCSV()}
+                    className="px-3.5 py-2 bg-white hover:bg-emerald-50 dark:bg-emerald-950 dark:hover:bg-emerald-900 text-emerald-900 dark:text-emerald-100 font-bold text-xs rounded-xl flex items-center gap-1.5 border border-emerald-300 dark:border-emerald-600 transition"
+                    title="Copy Ledger CSV to clipboard"
+                  >
+                    {copiedLedgerCsv ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedLedgerCsv ? 'Copied CSV' : 'Copy CSV'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExportAccountingLedgerCSV()}
+                    className="px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl flex items-center gap-1.5 shadow transition"
+                    title="Fetch full ledger data and trigger an immediate accounting CSV download"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export Ledger
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleDownloadLedgerPDF}
                     className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow transition"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5" /> Download PDF
                   </button>
                 </div>
+              </div>
+
+              {/* Search Bar Above Ledger Panel */}
+              <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/50 rounded-2xl p-3.5 shadow-xs flex items-center gap-3">
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-emerald-600 dark:text-emerald-400" />
+                  <input
+                    type="text"
+                    placeholder="Search inventory rows by Account or Member name..."
+                    value={ledgerSearchQuery}
+                    onChange={(e) => setLedgerSearchQuery(e.target.value)}
+                    className="w-full pl-10 pr-4 py-2.5 text-xs bg-slate-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 rounded-xl text-emerald-950 dark:text-white font-semibold focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                {ledgerSearchQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setLedgerSearchQuery('')}
+                    className="px-3 py-2 bg-slate-200 dark:bg-emerald-800 hover:bg-slate-300 text-slate-800 dark:text-slate-200 text-xs font-bold rounded-xl transition"
+                  >
+                    Clear
+                  </button>
+                )}
               </div>
 
               {/* BLUE & RED VISIBLE SUMMARY CARDS (ADMIN ONLY) */}
@@ -12215,6 +14966,12 @@ export default function App() {
                       </div>
                     </div>
 
+                    {ledgerFormError && (
+                      <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-bold">
+                        {ledgerFormError}
+                      </div>
+                    )}
+
                     {/* Live Preview & Submit */}
                     <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-emerald-100/70 dark:bg-emerald-950/90 border border-emerald-300 dark:border-emerald-700">
                       <div className="text-xs">
@@ -12311,7 +15068,7 @@ export default function App() {
                         <th className="p-3">Half Sack (₱{unitPrices.halfSack})</th>
                         <th className="p-3">One Sack (₱{unitPrices.oneSack})</th>
                         <th className="p-3">Bal. (₱)</th>
-                        <th className="p-3 text-right">Row Total</th>
+                        <th className="p-3 text-right">Grand Total</th>
                         <th className="p-3 text-center">Action</th>
                       </tr>
                     </thead>
@@ -12532,7 +15289,7 @@ export default function App() {
                       {filteredLedgerRows.length === 0 && (
                         <tr>
                           <td colSpan={10} className="p-6 text-center text-xs font-sans text-emerald-700 dark:text-emerald-300">
-                            No matching {ledgerColorFilter !== 'all' ? ledgerColorFilter.toUpperCase() : ''} ledger records found.
+                            No matching {ledgerColorFilter && ledgerColorFilter !== 'all' ? String(ledgerColorFilter).toUpperCase() : ''} ledger records found.
                           </td>
                         </tr>
                       )}
@@ -12648,13 +15405,25 @@ export default function App() {
                 {aiChatMessages.map((m, idx) => (
                   <div key={idx} className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
                     <div
-                      className={`p-3 rounded-2xl max-w-[85%] whitespace-pre-wrap break-words leading-relaxed shadow-xs ${
+                      className={`p-3 rounded-2xl max-w-[85%] whitespace-pre-wrap break-words leading-relaxed shadow-xs space-y-2 ${
                         m.sender === 'user'
                           ? 'bg-emerald-500 dark:bg-emerald-400 text-white dark:text-slate-950 font-semibold'
-                          : 'bg-emerald-50 dark:bg-emerald-950 text-emerald-950 dark:text-cyan-100 border border-emerald-200 dark:border-emerald-800'
+                          : m.isError
+                            ? 'bg-rose-50 dark:bg-rose-950/70 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-700'
+                            : 'bg-emerald-50 dark:bg-emerald-950 text-emerald-950 dark:text-cyan-100 border border-emerald-200 dark:border-emerald-800'
                       }`}
                     >
-                      {m.text}
+                      <div>{m.text}</div>
+                      {m.isError && m.retryQuestion && (
+                        <button
+                          type="button"
+                          disabled={isChoyAIThinking}
+                          onClick={() => void sendChoyAIQuestion(m.retryQuestion!)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition disabled:opacity-50"
+                        >
+                          Retry
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -12770,8 +15539,12 @@ export default function App() {
                             }`}
                           />
                           <div className="min-w-0">
-                            <div className="font-bold text-emerald-950 dark:text-white truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline">
-                              {u.name} ({u.phone})
+                            <div className="font-bold text-emerald-950 dark:text-white truncate group-hover:text-emerald-700 dark:group-hover:text-emerald-300 group-hover:underline flex items-center gap-1.5">
+                              <span className="truncate">{u.name} ({u.phone})</span>
+                              {(() => {
+                                const sub = getUserSubscriptionInfo({ id: u.id, name: u.name });
+                                return sub.isSubscribed ? <SubscriptionCrownBadge plan={sub.plan} size="xs" showLabel /> : null;
+                              })()}
                             </div>
                             <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
                               Last Active: {u.loginDate} · Tap to view profile
@@ -13054,6 +15827,137 @@ export default function App() {
             />
           )}
 
+          {/* CHOY LOAN & ADMIN LOAN SETUP */}
+          {!activeTabBlockedComingSoon && activeTab === 'loan' && currentUser && (
+            <LoanPanel
+              currentUser={{
+                id: currentUser.id,
+                name: currentUser.name,
+                phone: currentUser.phone,
+                role: currentUser.role,
+              }}
+              authToken={authToken}
+              view={loanView}
+              loanFeatureEnabled={featureToggles.loan}
+              onViewChange={(next) => setLoanView(next)}
+              onConfigSynced={(loanEnabled) =>
+                setChoyProgramsConfig((prev) => ({
+                  ...prev,
+                  featureToggles: {
+                    ...DEFAULT_FEATURE_TOGGLES,
+                    ...(prev.featureToggles || {}),
+                    loan: loanEnabled,
+                  },
+                }))
+              }
+              theme={{
+                cardBg: 'bg-white dark:bg-emerald-900/60',
+                cardBorder: 'border-emerald-200 dark:border-emerald-700/60',
+                textMain: 'text-emerald-950 dark:text-white',
+                textMuted: 'text-emerald-700 dark:text-emerald-300',
+              }}
+            />
+          )}
+
+          {/* CHOY STORE — COINS REDEEM & ADMIN CATALOG */}
+          {!activeTabBlockedComingSoon && activeTab === 'choy_store' && currentUser && (
+            <ChoyStorePanel
+              currentUser={{
+                id: currentUser.id,
+                name: currentUser.name,
+                phone: currentUser.phone,
+                role: currentUser.role,
+              }}
+              authToken={authToken}
+              dashboard={userDashboardData}
+              choyProgramsConfig={choyProgramsConfig}
+              view={choyStoreView}
+              onViewChange={(next) => setChoyStoreView(next)}
+              onOwnDashboardUpdated={(next) => handleSetUserDashboardData(next)}
+              onConfigSaved={(next) => setChoyProgramsConfig(next)}
+              onOpenChoyCoins={() => setActiveTab('choy_wallet')}
+              onOpenAgentDesk={() => setActiveTab('agent_desk')}
+              onOpenPaymentTerminal={() => {
+                setPaymentTerminalView('terminal');
+                setActiveTab('payment_terminal');
+              }}
+              onOpenWallet={() => setActiveTab('wallet')}
+              onOpenSupportChat={handleOpenOrderSupportChat}
+              syncTick={agentSyncTick}
+            />
+          )}
+
+          {/* ACHIEVEMENT & USER INVITE REFERRALS + CROWN COUPON CARD STOCK */}
+          {activeTab === 'achievements' && currentUser && (
+            <AchievementPanel
+              currentUser={{
+                id: currentUser.id,
+                name: currentUser.name,
+                phone: currentUser.phone,
+                role: currentUser.role,
+              }}
+              authToken={authToken}
+              dashboard={userDashboardData}
+              onOwnDashboardUpdated={(next) => {
+                handleSetUserDashboardData(next);
+                setUserDashboardMeta((prev) => ({
+                  ...prev,
+                  [currentUser.id]: {
+                    publicShowName: next.publicShowName,
+                    choyProActive: next.choyProActive,
+                    subscriptionPlan: next.subscriptionPlan,
+                    subscriptionStatus: next.subscriptionStatus,
+                  },
+                }));
+              }}
+              onUnclaimedCountChanged={(count) => setUnclaimedAchievementsCount(count)}
+              onOpenChoyStore={() => {
+                setChoyStoreView('store');
+                setActiveTab('choy_store');
+              }}
+            />
+          )}
+
+          {/* AGENT DUTY DESK (AGENTS & ADMIN) */}
+          {activeTab === 'agent_desk' && currentUser && (isAdmin || isActiveAgent) && (
+            <AgentCenterPanel
+              mode="agent"
+              authToken={authToken || undefined}
+              isAdmin={isAdmin}
+              isDarkMode={resolvedTheme === 'dark'}
+              syncTick={agentSyncTick}
+            />
+          )}
+
+          {/* ADMIN SETUP: CREATE & MANAGE AGENTS */}
+          {activeTab === 'admin_agents' && isAdmin && (
+            <AgentCenterPanel
+              mode="admin"
+              authToken={authToken || undefined}
+              isAdmin={isAdmin}
+              isDarkMode={resolvedTheme === 'dark'}
+              syncTick={agentSyncTick}
+            />
+          )}
+
+          {/* ADMIN CSV EXPORT DIARY & SYNC FILE */}
+          {activeTab === 'admin_csv_diary' && isAdmin && (
+            <AdminCsvDiaryPanel
+              authToken={authToken || undefined}
+              isDarkMode={resolvedTheme === 'dark'}
+              syncTick={csvDiarySyncTick}
+            />
+          )}
+
+          {/* PROMO AD KIT & DOWNLOADABLE CAMPAIGN POSTERS */}
+          {activeTab === 'promo_kit' && currentUser && (
+            <PromoAdKitPanel
+              userName={currentUser.name}
+              authToken={authToken}
+              isAdmin={isAdmin}
+            />
+          )}
+
           {/* NEWSFEED SETUP (ADMIN ONLY SIDEBAR VIEW) */}
           {activeTab === 'admin_newsfeeds' && isAdmin && (
             <div className="max-w-3xl mx-auto space-y-4">
@@ -13258,7 +16162,7 @@ export default function App() {
                 setEmojiLinks(links);
                 setActiveEmojiLink(links.find((l) => l.pinnedToAppIcon) || links[0] || null);
               }}
-              defaultAppIcon={DEFAULT_AVATAR}
+              defaultAppIcon={messagesIconImg}
               syncTick={securitySyncTick}
               newsfeedConfig={newsfeedConfig}
               onNewsfeedConfigChanged={(cfg) => {
@@ -13474,118 +16378,194 @@ export default function App() {
           {activeTab === 'github' && <GitHubIntelligence authToken={authToken} />}
         </div>
 
-        <footer className="border-t border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 py-3 px-4 text-center text-[10px] text-emerald-700 dark:text-emerald-300 shrink-0">
-          CHOYCHAT 2026: All Rights Reserved
+        <footer className="border-t border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 py-3 px-4 text-center shrink-0">
+          <div className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">CHOYCHAT 2026: All Rights Reserved</div>
         </footer>
       </div>
 
-      {/* FLOATING ASK CHOY POPUP WIDGET (Draggable, Circular, Labeled) */}
-      <div
-        className="fixed z-40 select-none touch-none"
-        style={
-          askChoyPos
-            ? { left: askChoyPos.x, top: askChoyPos.y }
-            : { bottom: '24px', right: '24px' }
-        }
-      >
-        {!isChoyAIPopupOpen && (
+      {/* FLOATING ASK CHOY BUTTON (Draggable, Circular, Labeled) */}
+      {!isChoyAIPopupOpen && (
+        <div
+          className="fixed z-40 select-none touch-none"
+          style={
+            askChoyPos
+              ? { left: askChoyPos.x, top: askChoyPos.y }
+              : { bottom: '24px', right: '24px' }
+          }
+        >
           <div
+            role="button"
+            tabIndex={0}
+            aria-label="Open Ask Choy AI Assistant"
             onPointerDown={handleAskChoyPointerDown}
             onPointerMove={handleAskChoyPointerMove}
             onPointerUp={handleAskChoyPointerUp}
-            onClick={() => {
-              if (!askChoyDragRef.current.moved) {
+            onPointerCancel={() => {
+              askChoyDragRef.current.active = false;
+              askChoyDragRef.current.moved = false;
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
                 setIsChoyAIPopupOpen(true);
               }
             }}
-            className="flex flex-col items-center cursor-pointer group"
+            className="flex flex-col items-center cursor-pointer group focus:outline-none"
             title="Drag anywhere or tap to Ask Choy"
           >
             <div className="w-12 h-12 md:w-14 md:h-14 bg-emerald-950 dark:bg-emerald-900 border-2 border-cyan-400 rounded-full shadow-2xl flex items-center justify-center overflow-hidden p-1 group-hover:scale-105 transition">
-              <img src={DEFAULT_AVATAR} alt="Ask Choy" className="w-full h-full object-cover rounded-full" />
+              <img
+                src={DEFAULT_AVATAR}
+                alt="Ask Choy"
+                draggable={false}
+                className="w-full h-full object-cover rounded-full pointer-events-none"
+              />
             </div>
             <span className="mt-1 px-2 py-0.5 rounded-full bg-cyan-500 text-slate-950 font-black text-[9px] uppercase tracking-wider shadow-md whitespace-nowrap">
               ASK CHOY
             </span>
           </div>
-        )}
+        </div>
+      )}
 
-        {isChoyAIPopupOpen && (
-          <div className="w-80 sm:w-96 h-[420px] bg-white dark:bg-emerald-950 border border-cyan-500/50 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
-            <div className="p-3 bg-emerald-100/80 dark:bg-emerald-900 border-b border-cyan-500/40 text-cyan-900 dark:text-cyan-200 font-bold text-xs flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <img
-                  src={DEFAULT_AVATAR}
-                  alt=""
-                  className="w-5 h-6 rounded bg-emerald-50 dark:bg-emerald-950 object-contain border border-cyan-400 shrink-0"
-                />
-                <div className="min-w-0">
-                  <div className="truncate">Choy AI Assistant</div>
-                  <div className="text-[9px] font-semibold text-emerald-700 dark:text-cyan-300/80 truncate">
-                    {isAdmin ? 'Admin Sync · Milestone & Messages' : 'App Guide · Any Language'}
-                  </div>
+      {/* DOCKED ASK CHOY POPUP WINDOW (Always viewport-safe, touch-scrollable, with Quick Suggestions) */}
+      {isChoyAIPopupOpen && (
+        <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 w-[min(24rem,calc(100vw-2rem))] h-[min(480px,calc(100dvh-5.5rem))] bg-white dark:bg-emerald-950 border border-cyan-500/50 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+          <div className="p-3 bg-emerald-100/80 dark:bg-emerald-900 border-b border-cyan-500/40 text-cyan-900 dark:text-cyan-200 font-bold text-xs flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <img
+                src={DEFAULT_AVATAR}
+                alt=""
+                className="w-6 h-6 rounded-full bg-emerald-50 dark:bg-emerald-950 object-cover border border-cyan-400 shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="truncate font-black">Ask Choy AI</div>
+                <div className="text-[9px] font-semibold text-emerald-700 dark:text-cyan-300/80 truncate">
+                  {isAdmin ? 'Admin Sync · Milestone & Messages' : 'App Guide · Any Language'}
                 </div>
               </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={resetChoyAIChat}
+                disabled={isChoyAIThinking}
+                title="Reset chat"
+                className="px-2 py-1 rounded-lg text-[10px] font-bold text-emerald-800 dark:text-cyan-200 hover:bg-emerald-200/70 dark:hover:bg-emerald-800 transition disabled:opacity-50"
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsChoyAIPopupOpen(false);
+                  setActiveTab('choyai');
+                }}
+                title="Open full Choy AI tab"
+                className="px-2 py-1 rounded-lg text-[10px] font-bold text-emerald-800 dark:text-cyan-200 hover:bg-emerald-200/70 dark:hover:bg-emerald-800 transition"
+              >
+                Full View
+              </button>
               <button
                 type="button"
                 onClick={() => setIsChoyAIPopupOpen(false)}
-                className="text-emerald-800 dark:text-slate-300 hover:text-emerald-950 dark:hover:text-white font-bold px-1"
+                aria-label="Close Ask Choy"
+                className="text-emerald-800 dark:text-slate-300 hover:text-emerald-950 dark:hover:text-white font-bold px-1.5 py-0.5 rounded-lg hover:bg-emerald-200/70 dark:hover:bg-emerald-800 transition"
               >
                 ✕
               </button>
             </div>
-
-            <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
-              {aiChatMessages.map((m, idx) => (
-                <div key={idx} className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  <div
-                    className={`p-2.5 rounded-xl max-w-[85%] whitespace-pre-wrap break-words leading-relaxed ${
-                      m.sender === 'user'
-                        ? 'bg-cyan-500 dark:bg-cyan-400 text-white dark:text-slate-950 font-semibold'
-                        : 'bg-emerald-50 dark:bg-emerald-900 text-emerald-950 dark:text-cyan-100 border border-emerald-200 dark:border-emerald-800'
-                    }`}
-                  >
-                    {m.text}
-                  </div>
-                </div>
-              ))}
-              {isChoyAIThinking && (
-                <div className="flex justify-start">
-                  <div className="px-2.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-900 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-cyan-200 inline-flex items-center gap-1.5 text-[11px]">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>Thinking...</span>
-                  </div>
-                </div>
-              )}
-              <div ref={choyAiPopupEndRef} />
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void sendChoyAIQuestion(aiChatInput);
-              }}
-              className="p-2 border-t border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 flex gap-2"
-            >
-              <input
-                type="text"
-                disabled={isChoyAIThinking}
-                placeholder={isAdmin ? 'Ask Admin AI (any language)...' : 'Ask how to use app (any language)...'}
-                value={aiChatInput}
-                onChange={(e) => setAiChatInput(e.target.value)}
-                className="flex-1 p-2 bg-white dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs text-emerald-950 dark:text-white placeholder-emerald-600/60 dark:placeholder-emerald-300/70 focus:outline-none focus:border-cyan-500"
-              />
-              <button
-                type="submit"
-                disabled={isChoyAIThinking || !aiChatInput.trim()}
-                className="px-3 py-2 bg-cyan-500 hover:bg-cyan-600 dark:bg-cyan-400 dark:hover:bg-cyan-300 text-white dark:text-slate-950 font-bold text-xs rounded-xl shadow transition disabled:opacity-50"
-              >
-                {isChoyAIThinking ? '...' : 'Send'}
-              </button>
-            </form>
           </div>
-        )}
-      </div>
+
+          {/* Quick Suggested Prompts */}
+          <div className="px-3 pt-2 pb-1.5 border-b border-emerald-200/60 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/80 flex flex-wrap gap-1 shrink-0">
+            {(isAdmin
+              ? [
+                  'Summarize Milestone totals & balances',
+                  'Check all users messages for issues',
+                  'Unsaon pag-gamit ang Loan Payment History?',
+                ]
+              : [
+                  'Unsaon pag-gamit ang Choy Chat?',
+                  'How to toggle Read Receipts?',
+                  'How to check live PCSO Lotto results?',
+                ]
+            ).map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                disabled={isChoyAIThinking}
+                onClick={() => void sendChoyAIQuestion(prompt)}
+                className="px-2 py-1 rounded-lg bg-white dark:bg-emerald-900/90 hover:bg-cyan-50 dark:hover:bg-emerald-800 border border-emerald-200 dark:border-emerald-700 text-[10px] font-semibold text-emerald-900 dark:text-emerald-100 transition disabled:opacity-50 text-left"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+            {aiChatMessages.map((m, idx) => (
+              <div key={idx} className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}>
+                <div
+                  className={`p-2.5 rounded-xl max-w-[85%] whitespace-pre-wrap break-words leading-relaxed space-y-1.5 ${
+                    m.sender === 'user'
+                      ? 'bg-cyan-500 dark:bg-cyan-400 text-white dark:text-slate-950 font-semibold'
+                      : m.isError
+                        ? 'bg-rose-50 dark:bg-rose-950/80 text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-700'
+                        : 'bg-emerald-50 dark:bg-emerald-900 text-emerald-950 dark:text-cyan-100 border border-emerald-200 dark:border-emerald-800'
+                  }`}
+                >
+                  <div>{m.text}</div>
+                  {m.isError && m.retryQuestion && (
+                    <button
+                      type="button"
+                      disabled={isChoyAIThinking}
+                      onClick={() => void sendChoyAIQuestion(m.retryQuestion!)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold transition disabled:opacity-50"
+                    >
+                      Retry
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+            {isChoyAIThinking && (
+              <div className="flex justify-start">
+                <div className="px-2.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-900 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-cyan-200 inline-flex items-center gap-1.5 text-[11px]">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Choy AI is thinking...</span>
+                </div>
+              </div>
+            )}
+            <div ref={choyAiPopupEndRef} />
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void sendChoyAIQuestion(aiChatInput);
+            }}
+            className="p-2.5 border-t border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950 flex gap-2 shrink-0"
+          >
+            <input
+              type="text"
+              autoFocus
+              disabled={isChoyAIThinking}
+              placeholder={isAdmin ? 'Ask Admin AI (any language)...' : 'Ask how to use app (any language)...'}
+              value={aiChatInput}
+              onChange={(e) => setAiChatInput(e.target.value)}
+              className="flex-1 p-2 bg-white dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 rounded-xl text-xs text-emerald-950 dark:text-white placeholder-emerald-600/60 dark:placeholder-emerald-300/70 focus:outline-none focus:border-cyan-500"
+            />
+            <button
+              type="submit"
+              disabled={isChoyAIThinking || !aiChatInput.trim()}
+              className="px-3.5 py-2 bg-cyan-500 hover:bg-cyan-600 dark:bg-cyan-400 dark:hover:bg-cyan-300 text-white dark:text-slate-950 font-bold text-xs rounded-xl shadow transition disabled:opacity-50 shrink-0"
+            >
+              {isChoyAIThinking ? '...' : 'Send'}
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* CLICKABLE USER PROFILE MODAL */}
       {selectedProfileUser &&
@@ -13669,6 +16649,12 @@ export default function App() {
                         <h3 className="text-base sm:text-lg font-black text-emerald-950 dark:text-white truncate">
                           {viewed.name}
                         </h3>
+                        {(() => {
+                          const sub = getUserSubscriptionInfo({ id: viewed.id, name: viewed.name });
+                          return sub.isSubscribed ? (
+                            <SubscriptionCrownBadge plan={sub.plan} size="sm" showLabel />
+                          ) : null;
+                        })()}
                         {viewed.isSelf && (
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 dark:bg-emerald-800 text-emerald-800 dark:text-emerald-200">
                             You
@@ -13736,6 +16722,16 @@ export default function App() {
                           <Clock className="w-3.5 h-3.5 shrink-0" />
                           <span>Last Active: {viewed.loginDate || 'Active recently'}</span>
                         </div>
+                        {viewed.id && isProfileNoteActive(profileNotes[viewed.id]) && (
+                          <div className="mt-1.5 p-2.5 rounded-xl bg-amber-100/90 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-xs font-bold text-amber-950 dark:text-amber-100 flex items-center justify-between gap-2">
+                            <span>
+                              {profileNotes[viewed.id].emoji || '💬'} {profileNotes[viewed.id].text}
+                            </span>
+                            <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 shrink-0">
+                              {formatNoteTimeLeft(profileNotes[viewed.id].expiresAt)}
+                            </span>
+                          </div>
+                        )}
                         {viewed.isSelf && (
                           <div className="pt-1.5 space-y-2">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -14097,21 +17093,21 @@ export default function App() {
         );
       })()}
 
-      {/* LEFT SLIDE-OUT FOREST-GREEN SIDEBAR DRAWER */}
+      {/* LEFT SLIDE-OUT DUAL-THEME ARCHITECTURAL SLATE / OBSIDIAN SAPPHIRE DRAWER */}
       {isMenuDrawerOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex justify-start"
+          className="fixed inset-0 z-50 bg-slate-950/60 dark:bg-slate-950/75 backdrop-blur-xs flex justify-start"
           onClick={() => setIsMenuDrawerOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="Navigation Menu"
         >
           <aside
-            className="w-[86%] max-w-[320px] h-full bg-[#0E4B1D] text-white border-r border-white/10 shadow-2xl flex flex-col overflow-hidden"
+            className="w-[86%] max-w-[336px] h-full bg-gradient-to-b from-[#F4F7FC] via-[#EDF2FA] to-[#E5ECF7] dark:from-[#090F22] dark:via-[#0D1630] dark:to-[#070C1B] text-slate-900 dark:text-slate-100 border-r border-slate-300/90 dark:border-[#1E2F59] shadow-2xl flex flex-col overflow-hidden transition-colors"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Brand Header matching reference */}
-            <div className="px-4 py-4 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+            {/* Brand Header matching Dual-Theme Sidebar */}
+            <div className="px-4 py-4 border-b border-slate-200/90 dark:border-[#1E2F59] bg-white/85 dark:bg-[#0B1229]/85 flex items-center justify-between gap-2 shrink-0">
               <div className="flex items-center gap-3 min-w-0">
                 <button
                   type="button"
@@ -14119,7 +17115,7 @@ export default function App() {
                     setIsMenuDrawerOpen(false);
                     setIsAppIconShareModalOpen(true);
                   }}
-                  className="w-11 h-11 rounded-xl border-2 border-[#FF5E1E]/85 bg-white p-0.5 shrink-0 shadow-sm"
+                  className="w-11 h-11 rounded-xl border-2 border-blue-500/65 dark:border-sky-400/60 bg-gradient-to-b from-[#172852] to-[#0B132B] p-0.5 shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_10px_rgba(15,23,42,0.25)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.22),0_4px_10px_rgba(2,6,23,0.5)] overflow-hidden"
                   title="Open App Icon Emoji Link"
                 >
                   <img
@@ -14129,10 +17125,10 @@ export default function App() {
                   />
                 </button>
                 <div className="min-w-0">
-                  <div className="text-[18px] font-extrabold text-[#FF5E1E] leading-tight tracking-tight truncate">
+                  <div className="text-[18px] font-extrabold text-slate-950 dark:text-white leading-tight tracking-tight truncate">
                     Choy Chat
                   </div>
-                  <div className="text-xs italic text-[#84B38D] truncate mt-0.5">
+                  <div className="text-xs italic text-[#1D4ED8] dark:text-sky-300 truncate mt-0.5">
                     All What You Want
                   </div>
                 </div>
@@ -14140,7 +17136,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setIsMenuDrawerOpen(false)}
-                className="p-2 rounded-xl text-white/85 hover:text-white hover:bg-white/10 transition shrink-0"
+                className="p-2 rounded-xl text-slate-600 hover:text-slate-950 hover:bg-slate-200/70 dark:text-white/85 dark:hover:text-white dark:hover:bg-[#192852] border border-transparent hover:border-slate-300 dark:hover:border-[#2C4278] transition shrink-0"
                 aria-label="Close menu"
               >
                 <X className="w-5 h-5" />
@@ -14148,46 +17144,51 @@ export default function App() {
             </div>
 
             {/* Scrollable Drawer Body */}
-            <div className="flex-1 overflow-y-auto overscroll-y-contain px-4 py-4 space-y-4">
-              {/* Translucent User / Admin Profile Card */}
+            <div className="flex-1 overflow-y-auto overscroll-y-contain px-3.5 py-4 space-y-4">
+              {/* Dual-Theme User / Admin Profile Card */}
               <button
                 type="button"
                 onClick={() => {
                   setActiveTab('profile');
                   setIsMenuDrawerOpen(false);
                 }}
-                className="w-full rounded-2xl bg-white/[0.07] hover:bg-white/[0.11] border border-white/15 p-4 text-left transition space-y-3"
+                className="w-full rounded-2xl bg-gradient-to-br from-white to-[#EEF3FB] hover:from-white hover:to-[#E2ECFA] dark:from-[#16244A] dark:to-[#0D1631] dark:hover:from-[#1B2D5C] dark:hover:to-[#111E42] border border-slate-200/95 dark:border-[#2A4075] shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_8px_rgba(15,23,42,0.06)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_12px_rgba(2,6,23,0.45)] p-4 text-left transition space-y-3"
               >
                 <div className="flex items-center gap-3.5">
                   {isCustomAvatar(getUserAvatar(currentUser)) ? (
                     <img
                       src={getUserAvatar(currentUser)}
                       alt={currentUser.name}
-                      className="w-12 h-12 rounded-full object-cover bg-white shrink-0 border border-white/25"
+                      className="w-12 h-12 rounded-full object-cover bg-slate-900 shrink-0 border-2 border-blue-500/50 dark:border-sky-400/55 shadow-md"
                     />
                   ) : (
-                    <div className="w-12 h-12 rounded-full bg-white text-[#0E4B1D] font-extrabold text-lg flex items-center justify-center shrink-0 shadow-xs">
+                    <div className="w-12 h-12 rounded-full bg-gradient-to-br from-[#3B82F6] to-[#1D4ED8] text-white font-extrabold text-lg flex items-center justify-center shrink-0 border border-blue-300/70 dark:border-sky-300/60 shadow-md">
                       {(currentUser.name || 'U').trim().charAt(0).toUpperCase()}
                     </div>
                   )}
                   <div className="min-w-0 flex-1">
-                    <div className="text-[16px] font-bold text-white truncate leading-tight">
-                      {currentUser.name}
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[16px] font-bold text-slate-950 dark:text-white truncate leading-tight">
+                        {currentUser.name}
+                      </span>
+                      {isSubscriptionActive(userDashboardData) && (
+                        <SubscriptionCrownBadge plan={userDashboardData.subscriptionPlan} size="sm" />
+                      )}
                     </div>
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#90BE99] mt-0.5">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#1D4ED8] dark:text-sky-300 mt-0.5">
                       {isAdmin ? 'ADMIN' : 'CUSTOMER'}
                     </div>
                   </div>
                 </div>
-                <div className="space-y-1.5 text-[13px] text-white/90">
+                <div className="space-y-1.5 text-[13px] text-slate-700 dark:text-slate-200">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <User className="w-4 h-4 text-[#8AB893] shrink-0" />
+                    <User className="w-4 h-4 text-[#1D4ED8] dark:text-sky-300 shrink-0" />
                     <span className="truncate font-medium">
                       {currentUser.id}
                     </span>
                   </div>
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <Phone className="w-4 h-4 text-[#8AB893] shrink-0" />
+                    <Phone className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
                     <span className="truncate font-mono text-[12.5px]">
                       {currentUser.phone || 'No contact number'}
                     </span>
@@ -14196,35 +17197,46 @@ export default function App() {
               </button>
 
               {/* Single-Column Primary Navigation */}
-              <nav className="flex flex-col gap-1">
-                {[
-                  { id: 'feed' as const, label: 'Newsfeed', icon: Home },
-                  { id: 'messages' as const, label: 'Message', icon: MessageSquare },
-                  { id: 'groupchat' as const, label: 'Groupchat', icon: Users },
-                  { id: 'marketplace' as const, label: 'Food Store & Marketplace', icon: ShoppingBag },
-                  { id: 'payment_terminal' as const, label: 'Payment Terminal', icon: QrCode },
-                  { id: 'choy_wallet' as const, label: 'Choy Wallet', icon: Coins },
-                  { id: 'choy_pro' as const, label: 'Choy Pro', icon: Crown },
-                  { id: 'subscription' as const, label: 'Subscription', icon: CreditCard },
-                  { id: 'wallet' as const, label: 'Wallet', icon: Wallet },
-                  { id: 'invest' as const, label: 'Invest', icon: TrendingUp },
-                  { id: 'acknowledgment' as const, label: 'Acknowledgement', icon: FileCheck2 },
-                  { id: 'profile' as const, label: 'Profile & PIN', icon: User },
-                  { id: 'user_created_name' as const, label: 'Created Name', icon: BadgeCheck },
-                  { id: 'games' as const, label: 'Games & Entertainment', icon: Gamepad2 },
-                  { id: 'employee_dtr' as const, label: 'Employee DTR', icon: CalendarClock },
-                  { id: 'rules' as const, label: 'Rules and regulations', icon: BookOpen },
-                ].map((item) => {
-                  const Icon = item.icon;
+              <nav className="flex flex-col gap-1.5">
+                {(
+                  [
+                    { id: 'feed', label: 'Newsfeed', iconId: 'feed' },
+                    { id: 'saved', label: 'Saved', iconId: 'saved' },
+                    { id: 'messages', label: 'Message', iconId: 'messages' },
+                    { id: 'groupchat', label: 'Groupchat', iconId: 'groupchat' },
+                    { id: 'marketplace', label: 'Food Store & Marketplace', iconId: 'marketplace' },
+                    { id: 'business_invoices', label: 'Business Invoices', iconId: 'wallet' },
+                    { id: 'payment_terminal', label: 'Payment Terminal', iconId: 'payment_terminal' },
+                    { id: 'choy_wallet', label: 'Choy Coins', iconId: 'choy_wallet' },
+                    { id: 'choy_store', label: 'CHOY STORE', iconId: 'choy_store' },
+                    { id: 'achievements', label: 'Achievement', iconId: 'achievements' },
+                    { id: 'choy_pro', label: 'Choy Pro', iconId: 'choy_pro' },
+                    { id: 'subscription', label: 'Subscription', iconId: 'subscription' },
+                    { id: 'wallet', label: 'Choy Wallet', iconId: 'wallet' },
+                    { id: 'invest', label: 'Invest', iconId: 'invest' },
+                    { id: 'loan', label: 'Loan', iconId: 'loan' },
+                    { id: 'acknowledgment', label: 'Acknowledgement', iconId: 'acknowledgment' },
+                    { id: 'profile', label: 'Profile & PIN', iconId: 'profile' },
+                    { id: 'user_created_name', label: 'Created Name', iconId: 'user_created_name' },
+                    { id: 'games', label: 'Games & Entertainment', iconId: 'games' },
+                    { id: 'employee_dtr', label: 'Employee DTR', iconId: 'employee_dtr' },
+                    { id: 'rules', label: 'Rules and regulations', iconId: 'rules' },
+                    { id: 'diary', label: 'User Diary', iconId: 'diary' },
+                  ] as const
+                ).map((item) => {
                   const isActive =
                     item.id === 'payment_terminal'
                       ? activeTab === 'payment_terminal' && paymentTerminalView !== 'admin'
                       : item.id === 'invest'
                       ? activeTab === 'invest' && investView !== 'admin'
+                      : item.id === 'loan'
+                      ? activeTab === 'loan' && loanView !== 'admin'
+                      : item.id === 'choy_store'
+                      ? activeTab === 'choy_store' && choyStoreView !== 'admin'
                       : activeTab === item.id;
                   return (
                     <button
-                      key={item.id}
+                      key={`mobile-nav-${item.id}`}
                       type="button"
                       onClick={() => {
                         if (item.id === 'payment_terminal') {
@@ -14233,24 +17245,66 @@ export default function App() {
                         if (item.id === 'invest') {
                           setInvestView('dashboard');
                         }
+                        if (item.id === 'loan') {
+                          setLoanView('dashboard');
+                        }
+                        if (item.id === 'choy_store') {
+                          setChoyStoreView('store');
+                        }
                         setActiveTab(item.id);
                         setIsMenuDrawerOpen(false);
                       }}
-                      className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
+                      className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                         isActive
-                          ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                          : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
+                          ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                          : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
                       }`}
                     >
-                      <Icon className="w-5 h-5 shrink-0" />
+                      <SidebarRealisticIcon id={item.iconId} active={isActive} size="md" />
                       <span className="truncate flex-1">{item.label}</span>
+                      {(item.id === 'invest' || item.id === 'loan' || item.id === 'games' || item.id === 'employee_dtr') && (
+                        <span title="Subscription Exclusive (VIP)" className="shrink-0 inline-flex">
+                          <Crown
+                            className={`w-4 h-4 ${
+                              isActive ? 'text-amber-200' : 'text-amber-500 dark:text-amber-400'
+                            }`}
+                          />
+                        </span>
+                      )}
+                      {item.id === 'achievements' && unclaimedAchievementsCount > 0 && (
+                        <span
+                          className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
+                            isActive ? 'text-white/95' : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {unclaimedAchievementsCount}
+                        </span>
+                      )}
+                      {item.id === 'saved' && (userDashboardData.bookmarkedPostIds?.length || 0) > 0 && (
+                        <span
+                          className={`text-xs font-mono font-bold tabular-nums shrink-0 ${
+                            isActive ? 'text-white/90' : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {userDashboardData.bookmarkedPostIds?.length}
+                        </span>
+                      )}
+                      {(item.id === 'wallet' || item.id === 'choy_wallet') &&
+                        userDashboardData.walletPinLockEnabled !== false &&
+                        !isWalletUnlocked && (
+                          <Lock
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isActive ? 'text-white/85' : 'text-slate-400 dark:text-slate-400'
+                            }`}
+                          />
+                        )}
                       {isTabFeatureDisabled(item.id) && (
                         <span
                           className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shrink-0 ${
                             isActive
                               ? 'bg-white/25 text-white'
                               : isAdmin
-                              ? 'bg-rose-500/80 text-white'
+                              ? 'bg-rose-600 text-white'
                               : 'bg-amber-400 text-slate-950'
                           }`}
                         >
@@ -14261,20 +17315,40 @@ export default function App() {
                   );
                 })}
 
+                {(isAdmin || isActiveAgent) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveTab('agent_desk');
+                      setIsMenuDrawerOpen(false);
+                    }}
+                    className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                      activeTab === 'agent_desk'
+                        ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)]'
+                        : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 font-medium'
+                    }`}
+                  >
+                    <SidebarRealisticIcon id="admin_approvals" active={activeTab === 'agent_desk'} size="md" />
+                    <span className="truncate flex-1">Agent Duty Desk</span>
+                  </button>
+                )}
+
                 {/* Workspace Section */}
-                <div className="border-t border-white/10 my-2 pt-2.5">
-                  <div className="px-4 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#84B38D]">
+                <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
+                  <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-widest text-[#1D4ED8] dark:text-sky-300/90">
                     Workspace
                   </div>
-                  <div className="flex flex-col gap-1">
-                    {[
-                      { id: 'people' as const, label: 'People', icon: Users },
-                      { id: 'videos' as const, label: 'Videos', icon: Video },
-                      { id: 'analytics' as const, label: 'Analytics', icon: Award },
-                      { id: 'choyai' as const, label: 'Choy AI', icon: Bot },
-                      { id: 'github' as const, label: 'GitHub Intelligence', icon: GitBranch },
-                    ].map((item) => {
-                      const Icon = item.icon;
+                  <div className="flex flex-col gap-1.5">
+                    {(
+                      [
+                        { id: 'people', label: 'People', iconId: 'people' },
+                        { id: 'videos', label: 'Videos', iconId: 'videos' },
+                        { id: 'analytics', label: 'Analytics', iconId: 'analytics' },
+                        { id: 'choyai', label: 'Choy AI', iconId: 'choyai' },
+                        { id: 'promo_kit', label: 'Promo Ad Kit', iconId: 'achievements' },
+                        { id: 'github', label: 'GitHub Intelligence', iconId: 'github' },
+                      ] as const
+                    ).map((item) => {
                       const isActive = activeTab === item.id;
                       return (
                         <button
@@ -14284,13 +17358,13 @@ export default function App() {
                             setActiveTab(item.id);
                             setIsMenuDrawerOpen(false);
                           }}
-                          className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
+                          className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
                             isActive
-                              ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                              : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
+                              ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                              : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
                           }`}
                         >
-                          <Icon className="w-5 h-5 shrink-0" />
+                          <SidebarRealisticIcon id={item.iconId} active={isActive} size="md" />
                           <span className="truncate flex-1">{item.label}</span>
                           {isTabFeatureDisabled(item.id) && (
                             <span
@@ -14298,7 +17372,7 @@ export default function App() {
                                 isActive
                                   ? 'bg-white/25 text-white'
                                   : isAdmin
-                                  ? 'bg-rose-500/80 text-white'
+                                  ? 'bg-rose-600 text-white'
                                   : 'bg-amber-400 text-slate-950'
                               }`}
                             >
@@ -14313,244 +17387,227 @@ export default function App() {
 
                 {/* Admin Panel Section */}
                 {isAdmin && (
-                  <div className="border-t border-white/10 my-2 pt-2.5">
-                    <div className="px-4 pb-1.5 text-[10px] font-bold uppercase tracking-widest text-[#FF976B]">
+                  <div className="border-t border-slate-200/90 dark:border-[#1E2F59] my-2.5 pt-3">
+                    <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-widest text-amber-700 dark:text-amber-300/95">
                       Admin Panel
                     </div>
-                    <div className="flex flex-col gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_dashboard');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_dashboard'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <LayoutDashboard className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Admin Dashboard</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_security');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_security'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Key className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Security Studio</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminChoySetupTab('feature_toggles');
-                          setActiveTab('admin_choy_setup');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_choy_setup' && adminChoySetupTab === 'feature_toggles'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Sliders className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Enable / Disable</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminChoySetupTab('choy_pro');
-                          setActiveTab('admin_choy_setup');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_pro'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Crown className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Choy Pro Sub</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminChoySetupTab('choy_promo');
-                          setActiveTab('admin_choy_setup');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_promo'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Tag className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Choy Promo</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAdminChoySetupTab('choy_wallet');
-                          setActiveTab('admin_choy_setup');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Coins className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Choy Wallet</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPaymentTerminalView('admin');
-                          setActiveTab('payment_terminal');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'payment_terminal' && paymentTerminalView === 'admin'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <QrCode className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Payment Terminal</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setInvestView('admin');
-                          setActiveTab('invest');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'invest' && investView === 'admin'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <TrendingUp className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Set Up: Invest</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('ledger');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'ledger'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <FileSpreadsheet className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Milestone</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_knowledge');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_knowledge'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Database className="w-5 h-5 shrink-0" />
-                        <span className="truncate">AI Brain</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_prices');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_prices'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Sliders className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Unit Prices</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_newsfeeds');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_newsfeeds'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <Globe className="w-5 h-5 shrink-0" />
-                        <span className="truncate">Newsfeed Setup</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveTab('admin_approvals');
-                          setIsMenuDrawerOpen(false);
-                        }}
-                        className={`w-full px-4 py-3 rounded-xl flex items-center gap-3.5 text-[14px] text-left transition whitespace-nowrap ${
-                          activeTab === 'admin_approvals'
-                            ? 'bg-[#FF5A1F] text-white font-bold shadow-sm'
-                            : 'text-white/90 hover:bg-white/10 hover:text-white font-medium'
-                        }`}
-                      >
-                        <ShieldCheck className="w-5 h-5 shrink-0" />
-                        <span className="truncate">User Accounts</span>
-                      </button>
+                    <div className="flex flex-col gap-1.5">
+                      {(
+                        [
+                          {
+                            key: 'admin_dashboard',
+                            label: 'Admin Dashboard & Choy Bank',
+                            iconId: 'admin_dashboard' as SidebarIconId,
+                            isActive: activeTab === 'admin_dashboard',
+                            onClick: () => {
+                              setActiveTab('admin_dashboard');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_security',
+                            label: 'Security Studio',
+                            iconId: 'admin_security' as SidebarIconId,
+                            isActive: activeTab === 'admin_security',
+                            onClick: () => {
+                              setActiveTab('admin_security');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_agents',
+                            label: 'Set Up: Create Agent',
+                            iconId: 'admin_approvals' as SidebarIconId,
+                            isActive: activeTab === 'admin_agents',
+                            onClick: () => {
+                              setActiveTab('admin_agents');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_csv_diary',
+                            label: 'Admin CSV Diary',
+                            iconId: 'diary' as SidebarIconId,
+                            isActive: activeTab === 'admin_csv_diary',
+                            onClick: () => {
+                              setActiveTab('admin_csv_diary');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_feature_toggles',
+                            label: 'Set Up: Enable / Disable',
+                            iconId: 'admin_feature_toggles' as SidebarIconId,
+                            isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'feature_toggles',
+                            onClick: () => {
+                              setAdminChoySetupTab('feature_toggles');
+                              setActiveTab('admin_choy_setup');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_choy_pro',
+                            label: 'Set Up: Choy Pro Sub',
+                            iconId: 'admin_choy_pro' as SidebarIconId,
+                            isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_pro',
+                            onClick: () => {
+                              setAdminChoySetupTab('choy_pro');
+                              setActiveTab('admin_choy_setup');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_choy_promo',
+                            label: 'Set Up: Choy Promo',
+                            iconId: 'admin_choy_promo' as SidebarIconId,
+                            isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_promo',
+                            onClick: () => {
+                              setAdminChoySetupTab('choy_promo');
+                              setActiveTab('admin_choy_setup');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_choy_wallet',
+                            label: 'Set Up: Choy Coins & Wallet',
+                            iconId: 'admin_choy_wallet' as SidebarIconId,
+                            isActive: activeTab === 'admin_choy_setup' && adminChoySetupTab === 'choy_wallet',
+                            onClick: () => {
+                              setAdminChoySetupTab('choy_wallet');
+                              setActiveTab('admin_choy_setup');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_choy_store',
+                            label: 'Set Up: CHOY STORE',
+                            iconId: 'admin_choy_store' as SidebarIconId,
+                            isActive: activeTab === 'choy_store' && choyStoreView === 'admin',
+                            onClick: () => {
+                              setChoyStoreView('admin');
+                              setActiveTab('choy_store');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_payment_terminal',
+                            label: 'Set Up: Payment Terminal',
+                            iconId: 'admin_payment_terminal' as SidebarIconId,
+                            isActive: activeTab === 'payment_terminal' && paymentTerminalView === 'admin',
+                            onClick: () => {
+                              setPaymentTerminalView('admin');
+                              setActiveTab('payment_terminal');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_invest',
+                            label: 'Set Up: Invest',
+                            iconId: 'admin_invest' as SidebarIconId,
+                            isActive: activeTab === 'invest' && investView === 'admin',
+                            onClick: () => {
+                              setInvestView('admin');
+                              setActiveTab('invest');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_loan',
+                            label: 'Set Up: Loan',
+                            iconId: 'admin_loan' as SidebarIconId,
+                            isActive: activeTab === 'loan' && loanView === 'admin',
+                            onClick: () => {
+                              setLoanView('admin');
+                              setActiveTab('loan');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'ledger',
+                            label: 'Milestone',
+                            iconId: 'ledger' as SidebarIconId,
+                            isActive: activeTab === 'ledger',
+                            onClick: () => {
+                              setActiveTab('ledger');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_knowledge',
+                            label: 'AI Brain',
+                            iconId: 'admin_knowledge' as SidebarIconId,
+                            isActive: activeTab === 'admin_knowledge',
+                            onClick: () => {
+                              setActiveTab('admin_knowledge');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_prices',
+                            label: 'Unit Prices',
+                            iconId: 'admin_prices' as SidebarIconId,
+                            isActive: activeTab === 'admin_prices',
+                            onClick: () => {
+                              setActiveTab('admin_prices');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_newsfeeds',
+                            label: 'Newsfeed Setup',
+                            iconId: 'admin_newsfeeds' as SidebarIconId,
+                            isActive: activeTab === 'admin_newsfeeds',
+                            onClick: () => {
+                              setActiveTab('admin_newsfeeds');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                          {
+                            key: 'admin_approvals',
+                            label: 'User Accounts',
+                            iconId: 'admin_approvals' as SidebarIconId,
+                            isActive: activeTab === 'admin_approvals',
+                            onClick: () => {
+                              setActiveTab('admin_approvals');
+                              setIsMenuDrawerOpen(false);
+                            },
+                          },
+                        ]
+                      ).map((item) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onClick={item.onClick}
+                          className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-3 text-[13.5px] text-left transition-all duration-150 whitespace-nowrap active:translate-y-[0.5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                            item.isActive
+                              ? 'bg-gradient-to-b from-[#2563EB] via-[#1D4ED8] to-[#1E40AF] dark:from-[#3B82F6] dark:via-[#2563EB] dark:to-[#1D4ED8] text-white font-bold border border-blue-400/70 dark:border-sky-300/50 shadow-[inset_0_1px_0_rgba(255,255,255,0.35),0_6px_14px_rgba(29,78,216,0.32)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_6px_14px_rgba(37,99,235,0.42)]'
+                              : 'bg-gradient-to-b from-white via-[#FAFBFD] to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] text-slate-800 hover:text-slate-950 border border-slate-200/95 hover:border-blue-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_2px_4px_rgba(15,23,42,0.06)] dark:from-[#162344]/95 dark:via-[#121D3B]/95 dark:to-[#0C152C]/95 dark:hover:from-[#1F315E] dark:hover:to-[#142247] dark:text-slate-100 dark:hover:text-white dark:border-[#243866]/90 dark:hover:border-sky-400/55 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.09),0_2px_6px_rgba(2,6,23,0.45)] font-medium'
+                          }`}
+                        >
+                          <SidebarRealisticIcon id={item.iconId} active={item.isActive} size="md" />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
               </nav>
 
               {/* Collapsible Settings, Appearance & Device Controls */}
-              <div className="border-t border-white/10 pt-3">
+              <div className="border-t border-slate-200/90 dark:border-[#1E2F59] pt-3">
                 <button
                   type="button"
                   onClick={() => setIsDrawerSettingsOpen((prev) => !prev)}
-                  className="w-full px-4 py-3 rounded-xl bg-white/[0.07] hover:bg-white/15 border border-white/15 flex items-center justify-between gap-2 text-[13.5px] font-semibold text-white/95 transition"
+                  className="w-full px-3.5 py-3 rounded-xl bg-gradient-to-b from-white to-[#EEF3FA] hover:from-white hover:to-[#E2ECFA] dark:from-[#162344] dark:to-[#0E1832] dark:hover:from-[#1F315E] dark:hover:to-[#142247] border border-slate-200/95 dark:border-[#273C6E] shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] flex items-center justify-between gap-2 text-[13.5px] font-semibold text-slate-900 dark:text-white transition"
                 >
                   <span className="flex items-center gap-3 truncate">
-                    <Palette className="w-4 h-4 text-[#84B38D] shrink-0" />
+                    <Palette className="w-4 h-4 text-[#1D4ED8] dark:text-sky-300 shrink-0" />
                     <span className="truncate">Settings &amp; Appearance</span>
                   </span>
                   {isDrawerSettingsOpen ? (
-                    <ChevronUp className="w-4 h-4 text-white/75 shrink-0" />
+                    <ChevronUp className="w-4 h-4 text-slate-600 dark:text-sky-200 shrink-0" />
                   ) : (
-                    <ChevronDown className="w-4 h-4 text-white/75 shrink-0" />
+                    <ChevronDown className="w-4 h-4 text-slate-600 dark:text-sky-200 shrink-0" />
                   )}
                 </button>
 
@@ -14563,16 +17620,39 @@ export default function App() {
                           setActiveTab('profile');
                           setIsMenuDrawerOpen(false);
                         }}
-                        className="px-3 py-2.5 rounded-xl bg-white/[0.08] border border-white/15 text-white hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                        className="px-3 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-slate-800 dark:text-white hover:bg-blue-50 dark:hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
                       >
-                        <User className="w-3.5 h-3.5" /> My Profile
+                        <User className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-300" /> My Profile
                       </button>
                       <button
                         type="button"
                         onClick={handleShareApp}
-                        className="px-3 py-2.5 rounded-xl bg-white/[0.08] border border-white/15 text-white hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                        className="px-3 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-slate-800 dark:text-white hover:bg-blue-50 dark:hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
                       >
-                        <Share2 className="w-3.5 h-3.5" /> {shareCopied ? 'Copied!' : 'Share App'}
+                        <Share2 className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-300" /> {shareCopied ? 'Copied!' : 'Share App'}
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuDrawerOpen(false);
+                          setShowProfileNoteModal(true);
+                        }}
+                        className="px-3 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/15 border border-amber-300/70 dark:border-amber-500/35 text-amber-900 dark:text-amber-200 hover:bg-amber-100 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                      >
+                        <StickyNote className="w-3.5 h-3.5" /> Profile Note
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMenuDrawerOpen(false);
+                          setShowStarRatingModal(true);
+                        }}
+                        className="px-3 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow-xs transition"
+                      >
+                        <Star className="w-3.5 h-3.5 fill-slate-950" /> {myAppRating ? `${myAppRating.rating}★ Rated` : 'Rate App (5★)'}
                       </button>
                     </div>
 
@@ -14581,18 +17661,18 @@ export default function App() {
                     </div>
 
                     {/* Background Home-Screen Notifications */}
-                    <div className="p-3 rounded-xl bg-white/[0.07] border border-white/15 space-y-2">
+                    <div className="p-3 rounded-xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-2">
                       <div className="flex items-center gap-2 min-w-0">
                         {isPushSubscribed ? (
-                          <Bell className="w-4 h-4 text-[#84B38D] shrink-0" />
+                          <Bell className="w-4 h-4 text-[#1D4ED8] dark:text-sky-400 shrink-0" />
                         ) : (
-                          <BellOff className="w-4 h-4 text-amber-300 shrink-0" />
+                          <BellOff className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
                         )}
                         <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                             Background Notifications
                           </div>
-                          <div className="text-[10px] text-white/70">
+                          <div className="text-[10px] text-slate-600 dark:text-white/70">
                             {pushPermission === 'unsupported'
                               ? 'Install PWA on Home Screen to enable'
                               : pushPermission === 'denied'
@@ -14614,8 +17694,8 @@ export default function App() {
                           }
                           className={`w-full py-2 rounded-lg text-xs font-bold transition disabled:opacity-50 ${
                             isPushSubscribed
-                              ? 'bg-white/10 border border-white/20 text-white hover:bg-white/20'
-                              : 'bg-[#FF5A1F] hover:bg-[#EA4E14] text-white shadow-xs'
+                              ? 'bg-slate-100 dark:bg-white/10 border border-slate-300 dark:border-white/20 text-slate-800 dark:text-white hover:bg-slate-200 dark:hover:bg-white/20'
+                              : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-xs'
                           }`}
                         >
                           {isSubscribingPush
@@ -14628,15 +17708,15 @@ export default function App() {
                     </div>
 
                     {/* Chat Headbubble Popup Toggle */}
-                    <div className="p-3 rounded-xl bg-white/[0.07] border border-white/15 space-y-2">
+                    <div className="p-3 rounded-xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <MessageSquare className="w-4 h-4 text-[#84B38D] shrink-0" />
+                          <MessageSquare className="w-4 h-4 text-[#1D4ED8] dark:text-sky-400 shrink-0" />
                           <div className="min-w-0">
-                            <div className="text-xs font-bold text-white truncate">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
                               Headbubble Popup
                             </div>
-                            <div className="text-[10px] text-white/70">
+                            <div className="text-[10px] text-slate-600 dark:text-white/70">
                               In-app bubble + OS heads-up popup
                             </div>
                           </div>
@@ -14656,8 +17736,8 @@ export default function App() {
                           }}
                           className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition ${
                             chatHeadBubbleEnabled
-                              ? 'bg-[#FF5A1F] text-white shadow-xs'
-                              : 'bg-white/15 text-white/80'
+                              ? 'bg-[#2563EB] text-white shadow-xs'
+                              : 'bg-slate-200 text-slate-700 dark:bg-white/15 dark:text-white/80'
                           }`}
                         >
                           {chatHeadBubbleEnabled ? 'ON' : 'OFF'}
@@ -14670,24 +17750,61 @@ export default function App() {
                             setIsMenuDrawerOpen(false);
                             void openFloatingHeadBubbleWindow();
                           }}
-                          className="w-full py-2 rounded-lg text-xs font-bold bg-[#FF5A1F] hover:bg-[#EA4E14] text-white transition shadow-xs"
+                          className="w-full py-2 rounded-lg text-xs font-bold bg-[#2563EB] hover:bg-[#1D4ED8] text-white transition shadow-xs"
                         >
                           {isHeadBubblePipOpen ? 'Focus Floating Mini-Window' : 'Pop Out Floating Mini-Window'}
                         </button>
                       )}
                     </div>
 
+                    {/* Message Read Receipts Privacy Toggle */}
+                    <div className="p-3 rounded-xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {readReceiptsEnabled ? (
+                            <CheckCheck className="w-4 h-4 text-[#1D4ED8] dark:text-sky-400 shrink-0" />
+                          ) : (
+                            <EyeOff className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                              Read Receipts
+                            </div>
+                            <div className="text-[10px] text-slate-600 dark:text-white/70">
+                              {readReceiptsEnabled
+                                ? 'Active — Others can see when you read messages'
+                                : 'Private — Your Seen status is hidden & not sent'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={readReceiptsEnabled}
+                          disabled={isSavingReadReceipts}
+                          onClick={() => void handleToggleReadReceipts()}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition disabled:opacity-60 ${
+                            readReceiptsEnabled
+                              ? 'bg-[#2563EB] text-white shadow-xs'
+                              : 'bg-slate-200 text-slate-700 dark:bg-white/15 dark:text-white/80'
+                          }`}
+                        >
+                          {readReceiptsEnabled ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                    </div>
+
                     {/* Live GPS Location Activation */}
-                    <div className="p-3 rounded-xl bg-white/[0.07] border border-white/15 space-y-2">
+                    <div className="p-3 rounded-xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <MapPin
                           className={`w-4 h-4 shrink-0 ${
-                            appPermissions.location === 'granted' ? 'text-[#84B38D]' : 'text-amber-300'
+                            appPermissions.location === 'granted' ? 'text-[#1D4ED8] dark:text-sky-400' : 'text-amber-600 dark:text-amber-300'
                           }`}
                         />
                         <div className="min-w-0">
-                          <div className="text-xs font-bold text-white truncate">GPS Location</div>
-                          <div className="text-[10px] text-white/70">
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">GPS Location</div>
+                          <div className="text-[10px] text-slate-600 dark:text-white/70">
                             {appPermissions.location === 'granted'
                               ? 'Active — Live GPS location is ON'
                               : appPermissions.location === 'denied'
@@ -14741,8 +17858,8 @@ export default function App() {
                         }}
                         className={`w-full py-2 rounded-lg text-xs font-bold transition disabled:opacity-50 ${
                           appPermissions.location === 'granted'
-                            ? 'bg-white/10 border border-white/20 text-white hover:bg-white/20'
-                            : 'bg-[#FF5A1F] hover:bg-[#EA4E14] text-white shadow-xs'
+                            ? 'bg-slate-100 dark:bg-white/10 border border-slate-300 dark:border-white/20 text-slate-800 dark:text-white hover:bg-slate-200 dark:hover:bg-white/20'
+                            : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-xs'
                         }`}
                       >
                         {appPermissions.location === 'granted' ? 'Refresh Live GPS Location' : 'Turn On GPS Location'}
@@ -14757,9 +17874,9 @@ export default function App() {
                           showNotice(ok ? 'Playing video call ringtone!' : 'Tap again or check device volume.');
                         });
                       }}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.08] border border-white/15 text-white hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-slate-800 dark:text-white hover:bg-blue-50 dark:hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
                     >
-                      <PhoneCall className="w-3.5 h-3.5 text-[#84B38D]" /> Test Video Call Ringtone
+                      <PhoneCall className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-400" /> Test Video Call Ringtone
                     </button>
 
                     <button
@@ -14768,27 +17885,27 @@ export default function App() {
                         setIsMenuDrawerOpen(false);
                         setIsPrivacyModalOpen(true);
                       }}
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-white/[0.08] border border-white/15 text-white hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/15 text-slate-800 dark:text-white hover:bg-blue-50 dark:hover:bg-white/15 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition"
                     >
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#84B38D]" /> Privacy Policy &amp; Acknowledgments
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#1D4ED8] dark:text-sky-400" /> Privacy Policy &amp; Acknowledgments
                     </button>
 
                     {/* Themes & Appearance Controls */}
-                    <section className="p-3.5 rounded-2xl bg-white/[0.07] border border-white/15 space-y-3.5">
-                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+                    <section className="p-3.5 rounded-2xl bg-white/95 dark:bg-white/[0.07] border border-slate-200 dark:border-white/15 space-y-3.5">
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-white/10">
                         <div>
-                          <h3 className="text-xs font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
-                            <Palette className="w-3.5 h-3.5 shrink-0 text-[#FF5E1E]" />
+                          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <Palette className="w-3.5 h-3.5 shrink-0 text-[#2563EB] dark:text-sky-400" />
                             <span>Themes</span>
                           </h3>
-                          <p className="text-[10px] mt-0.5 text-white/70">
+                          <p className="text-[10px] mt-0.5 text-slate-600 dark:text-white/70">
                             {theme.name} · {resolvedTheme === 'dark' ? 'Dark' : 'Light'}
                           </p>
                         </div>
                         <button
                           type="button"
                           onClick={resetAppearance}
-                          className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white inline-flex items-center gap-1 transition"
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-white/10 dark:hover:bg-white/20 text-[11px] font-semibold text-slate-800 dark:text-white inline-flex items-center gap-1 transition"
                         >
                           <RotateCcw className="w-3 h-3" /> Reset
                         </button>
@@ -14809,11 +17926,11 @@ export default function App() {
                               }}
                               className={`p-2 rounded-xl border text-left transition flex flex-col gap-1.5 ${
                                 isSelected
-                                  ? 'bg-white/15 border-[#FF5A1F] ring-1 ring-[#FF5A1F]'
-                                  : 'bg-white/[0.05] border-white/10 hover:bg-white/10'
+                                  ? 'bg-blue-50 dark:bg-white/15 border-[#2563EB] dark:border-sky-400 ring-1 ring-[#2563EB] dark:ring-sky-400'
+                                  : 'bg-slate-50 dark:bg-white/[0.05] border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/10'
                               }`}
                             >
-                              <div className="w-full rounded-md overflow-hidden bg-black/25 p-1 space-y-1">
+                              <div className="w-full rounded-md overflow-hidden bg-slate-200/80 dark:bg-black/25 p-1 space-y-1">
                                 <div className={`h-1.5 w-full rounded-full bg-gradient-to-r ${preset.previewHeaderBar}`} />
                                 <div className="flex flex-col gap-0.5">
                                   <div className={`h-1.5 w-7 rounded-full self-start ${preset.previewBubbleOther}`} />
@@ -14821,8 +17938,8 @@ export default function App() {
                                 </div>
                               </div>
                               <div className="flex items-center justify-between gap-1">
-                                <span className="text-[11px] font-bold text-white truncate">{preset.name}</span>
-                                {isSelected && <Check className="w-3 h-3 text-[#FF5E1E] shrink-0" />}
+                                <span className="text-[11px] font-bold text-slate-900 dark:text-white truncate">{preset.name}</span>
+                                {isSelected && <Check className="w-3 h-3 text-[#2563EB] dark:text-sky-400 shrink-0" />}
                               </div>
                             </button>
                           );
@@ -14830,9 +17947,9 @@ export default function App() {
                       </div>
 
                       {/* Brightness Mode */}
-                      <div className="space-y-1.5 pt-2 border-t border-white/10">
-                        <div className="text-[11px] font-bold text-white/90">Brightness Mode</div>
-                        <div role="radiogroup" aria-label="Brightness mode" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/25">
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-white/10">
+                        <div className="text-[11px] font-bold text-slate-800 dark:text-white/90">Brightness Mode</div>
+                        <div role="radiogroup" aria-label="Brightness mode" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black/25">
                           {(
                             [
                               { id: 'light', label: 'Light', icon: Sun },
@@ -14850,7 +17967,9 @@ export default function App() {
                                 aria-checked={isActive}
                                 onClick={() => setThemeMode(opt.id)}
                                 className={`py-1.5 rounded-lg flex items-center justify-center gap-1 text-[11px] font-semibold transition ${
-                                  isActive ? 'bg-[#FF5A1F] text-white' : 'text-white/75 hover:text-white'
+                                  isActive
+                                    ? 'bg-[#2563EB] text-white shadow-xs'
+                                    : 'text-slate-700 hover:text-slate-950 dark:text-white/75 dark:hover:text-white'
                                 }`}
                               >
                                 <Icon className="w-3 h-3 shrink-0" />
@@ -14862,9 +17981,9 @@ export default function App() {
                       </div>
 
                       {/* Message Background */}
-                      <div className="space-y-1.5 pt-2 border-t border-white/10">
-                        <div className="text-[11px] font-bold text-white/90">Message Background</div>
-                        <div role="radiogroup" aria-label="Message background color" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/25">
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-white/10">
+                        <div className="text-[11px] font-bold text-slate-800 dark:text-white/90">Message Background</div>
+                        <div role="radiogroup" aria-label="Message background color" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black/25">
                           {(
                             [
                               { id: 'default', label: 'Themed' },
@@ -14881,7 +18000,9 @@ export default function App() {
                                 aria-checked={isActive}
                                 onClick={() => selectMsgBgMode(opt.id)}
                                 className={`py-1.5 rounded-lg text-[11px] font-semibold transition ${
-                                  isActive ? 'bg-[#FF5A1F] text-white' : 'text-white/75 hover:text-white'
+                                  isActive
+                                    ? 'bg-[#2563EB] text-white shadow-xs'
+                                    : 'text-slate-700 hover:text-slate-950 dark:text-white/75 dark:hover:text-white'
                                 }`}
                               >
                                 {opt.label}
@@ -14892,8 +18013,8 @@ export default function App() {
                       </div>
 
                       {/* Dark Mode Switch */}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
-                        <span className="text-xs font-semibold text-white/90">Dark Mode Switch</span>
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-white/10">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-white/90">Dark Mode Switch</span>
                         <button
                           type="button"
                           role="switch"
@@ -14901,7 +18022,7 @@ export default function App() {
                           aria-label="Toggle dark mode"
                           onClick={toggleLightDark}
                           className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                            resolvedTheme === 'dark' ? 'bg-[#FF5A1F]' : 'bg-white/25'
+                            resolvedTheme === 'dark' ? 'bg-[#2563EB]' : 'bg-slate-300 dark:bg-white/25'
                           }`}
                         >
                           <span
@@ -14913,14 +18034,14 @@ export default function App() {
                       </div>
 
                       {/* Reading Text Size */}
-                      <div className="space-y-1.5 pt-2 border-t border-white/10">
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-white/10">
                         <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-bold text-white/90 inline-flex items-center gap-1">
-                            <Type className="w-3 h-3 text-[#84B38D]" /> Text Size
+                          <span className="font-bold text-slate-800 dark:text-white/90 inline-flex items-center gap-1">
+                            <Type className="w-3 h-3 text-[#1D4ED8] dark:text-sky-400" /> Text Size
                           </span>
-                          <span className="font-mono capitalize text-white/70">{fontScale}</span>
+                          <span className="font-mono capitalize text-slate-600 dark:text-white/70">{fontScale}</span>
                         </div>
-                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-black/25">
+                        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-black/25">
                           {(
                             [
                               { id: 'compact', label: 'Compact' },
@@ -14933,7 +18054,9 @@ export default function App() {
                               type="button"
                               onClick={() => setFontScale(opt.id)}
                               className={`py-1.5 rounded-lg text-[11px] font-semibold transition ${
-                                fontScale === opt.id ? 'bg-[#FF5A1F] text-white' : 'text-white/75 hover:text-white'
+                                fontScale === opt.id
+                                  ? 'bg-[#2563EB] text-white shadow-xs'
+                                  : 'text-slate-700 hover:text-slate-950 dark:text-white/75 dark:hover:text-white'
                               }`}
                             >
                               {opt.label}
@@ -14943,8 +18066,8 @@ export default function App() {
                       </div>
 
                       {/* Reduce Motion */}
-                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
-                        <span className="text-xs font-semibold text-white/90">Reduce Motion</span>
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-white/10">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-white/90">Reduce Motion</span>
                         <button
                           type="button"
                           role="switch"
@@ -14952,7 +18075,7 @@ export default function App() {
                           aria-label="Toggle reduced motion"
                           onClick={() => setReducedMotion(!reducedMotion)}
                           className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-                            reducedMotion ? 'bg-[#FF5A1F]' : 'bg-white/25'
+                            reducedMotion ? 'bg-[#2563EB]' : 'bg-slate-300 dark:bg-white/25'
                           }`}
                         >
                           <span
@@ -14965,8 +18088,8 @@ export default function App() {
                     </section>
 
                     {/* Account Setup & Delete Account */}
-                    <section className="p-3.5 rounded-2xl bg-rose-950/50 border border-rose-400/30 space-y-2.5">
-                      <h3 className="text-xs font-bold uppercase tracking-wider text-rose-200 flex items-center gap-1.5">
+                    <section className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-400/30 space-y-2.5">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-rose-800 dark:text-rose-200 flex items-center gap-1.5">
                         <Trash2 className="w-3.5 h-3.5" /> Account Setup &amp; Delete
                       </h3>
                       {isAdmin ? (
@@ -14990,7 +18113,7 @@ export default function App() {
                               setDeleteAccountPin('');
                               setDeleteAccountConfirmed(false);
                             }}
-                            className="w-full px-3 py-2 rounded-xl border border-rose-400/40 bg-rose-950/70 text-rose-100 hover:bg-rose-900/70 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
+                            className="w-full px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-400/40 bg-white dark:bg-rose-950/70 text-rose-700 dark:text-rose-100 hover:bg-rose-100 dark:hover:bg-rose-900/70 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                             <span>{showDeleteAccountSetup ? 'Cancel Delete Setup' : 'Set Up Delete Account'}</span>
@@ -14998,8 +18121,8 @@ export default function App() {
 
                           {showDeleteAccountSetup && (
                             <form onSubmit={handleDeleteMyAccount} className="space-y-2.5 pt-1">
-                              <div className="p-2.5 rounded-xl bg-rose-950/80 border border-rose-400/30 space-y-1.5">
-                                <p className="text-[11px] font-bold text-rose-100">
+                              <div className="p-2.5 rounded-xl bg-rose-100/80 dark:bg-rose-950/80 border border-rose-300 dark:border-rose-400/30 space-y-1.5">
+                                <p className="text-[11px] font-bold text-rose-900 dark:text-rose-100">
                                   Are you sure you want to permanently delete your account?
                                 </p>
                                 <label className="flex items-start gap-2 cursor-pointer select-none">
@@ -15007,15 +18130,15 @@ export default function App() {
                                     type="checkbox"
                                     checked={deleteAccountConfirmed}
                                     onChange={(e) => setDeleteAccountConfirmed(e.target.checked)}
-                                    className="mt-0.5 w-4 h-4 rounded accent-rose-500 shrink-0"
+                                    className="mt-0.5 w-4 h-4 rounded accent-rose-600 shrink-0"
                                   />
-                                  <span className="text-[11px] text-rose-100/90 leading-tight">
+                                  <span className="text-[11px] text-rose-800 dark:text-rose-100/90 leading-tight">
                                     I understand that deleting my account is permanent and irreversible.
                                   </span>
                                 </label>
                               </div>
                               {deleteAccountError && (
-                                <div role="alert" className="p-2 rounded-lg bg-rose-950 border border-rose-400/40 text-[11px] text-rose-200">
+                                <div role="alert" className="p-2 rounded-lg bg-rose-100 dark:bg-rose-950 border border-rose-300 dark:border-rose-400/40 text-[11px] text-rose-800 dark:text-rose-200">
                                   {deleteAccountError}
                                 </div>
                               )}
@@ -15026,7 +18149,7 @@ export default function App() {
                                 value={deleteAccountPin}
                                 onChange={(e) => setDeleteAccountPin(e.target.value)}
                                 placeholder="Enter your account PIN..."
-                                className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-black/30 border border-rose-400/40 text-xs text-white placeholder:text-white/50 focus:outline-none"
+                                className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-white dark:bg-black/30 border border-rose-300 dark:border-rose-400/40 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-white/50 focus:outline-none"
                               />
                               <button
                                 type="submit"
@@ -15045,15 +18168,15 @@ export default function App() {
               </div>
             </div>
 
-            {/* Sticky Forest-Green Footer: Logout */}
-            <div className="px-4 py-3 border-t border-white/10 bg-[#0B3D17] shrink-0">
+            {/* Sticky Dual-Theme Footer: Logout */}
+            <div className="px-4 py-3 border-t border-slate-200/90 dark:border-[#1E2F59] bg-white/85 dark:bg-[#070C1D] shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   setIsMenuDrawerOpen(false);
                   handleLogout();
                 }}
-                className="w-full px-4 py-2.5 rounded-xl bg-white/[0.08] hover:bg-rose-600/90 border border-white/15 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition"
+                className="w-full px-4 py-2.5 rounded-xl bg-gradient-to-b from-white to-[#EEF3FA] hover:from-rose-600 hover:to-rose-700 dark:from-[#1A2850] dark:to-[#101A38] dark:hover:from-rose-600 dark:hover:to-rose-700 border border-slate-300 dark:border-[#2B4075] hover:border-rose-500 shadow-[inset_0_1px_0_rgba(255,255,255,0.9)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.1)] text-slate-800 hover:text-white dark:text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition"
               >
                 <LogOut className="w-4 h-4" /> Logout Account
               </button>
@@ -15267,7 +18390,7 @@ export default function App() {
         candidates={visibleUsersList}
         currentUserId={currentUser?.id || ''}
         onlineUsers={onlineUsers}
-        defaultAvatar={DEFAULT_AVATAR}
+        defaultAvatar={BLANK_USER_AVATAR}
         onCreateGroup={handleCreateGroupChat}
       />
 
@@ -15278,7 +18401,7 @@ export default function App() {
         currentUserId={currentUser?.id || ''}
         isAdmin={isAdmin}
         onlineUsers={onlineUsers}
-        defaultAvatar={DEFAULT_AVATAR}
+        defaultAvatar={BLANK_USER_AVATAR}
         onAddMembers={handleAddGroupMembers}
         onRemoveMember={handleRemoveGroupMember}
         onRenameGroup={handleRenameGroupChat}
@@ -15691,6 +18814,286 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Delete Conversation Confirmation Modal */}
+      {deleteConvoTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => !isDeletingConvo && setDeleteConvoTarget(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-emerald-950 border border-rose-500/40 p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-black text-emerald-950 dark:text-white">Delete Conversation?</h3>
+                <p className="text-xs text-emerald-700 dark:text-emerald-300">
+                  Clear all messages in <strong>{deleteConvoTarget.label}</strong>? This action cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeletingConvo}
+                onClick={() => setDeleteConvoTarget(null)}
+                className="px-4 py-2 rounded-xl border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-900 dark:text-emerald-100 hover:bg-emerald-100 dark:hover:bg-emerald-900"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingConvo}
+                onClick={() => void handleConfirmDeleteConversation()}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {isDeletingConvo ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                {isDeletingConvo ? 'Deleting...' : 'Delete Convo'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <NotificationCenterModal
+        isOpen={isNotificationModalOpen}
+        onClose={() => setIsNotificationModalOpen(false)}
+        notifications={notifications}
+        onMarkRead={(id, isRead) => void handleMarkNotificationRead(id, isRead)}
+        onDelete={(id) => void handleDeleteNotification(id)}
+        onMarkAllRead={() => void handleMarkAllNotificationsRead()}
+        onClearAll={() => void handleClearAllNotifications()}
+        onOpenLink={(item) => {
+          if (item.linkRoomId) {
+            setActiveChat(item.linkRoomId);
+            setActiveChatMobileView(true);
+            setActiveTab('messages');
+          } else if (item.linkTab) {
+            setActiveTab(item.linkTab as any);
+          }
+          setIsNotificationModalOpen(false);
+        }}
+      />
+
+      <TransactionReceiptModal
+        receipt={activeTransactionReceipt}
+        onClose={() => setActiveTransactionReceipt(null)}
+      />
+
+      {currentUser && (
+        <ProfileNoteComposerModal
+          open={showProfileNoteModal}
+          currentNote={profileNotes[currentUser.id]}
+          onClose={() => setShowProfileNoteModal(false)}
+          onSave={handleSaveProfileNote}
+          onClear={handleClearProfileNote}
+        />
+      )}
+
+      {currentUser && (
+        <AppStarRatingModal
+          open={showStarRatingModal}
+          userName={currentUser.name}
+          sessionMinutes={sessionMinutesElapsed}
+          initialRating={myAppRating?.rating || 5}
+          initialComment={myAppRating?.comment || ''}
+          onClose={handleDismissRating}
+          onSubmit={handleSubmitAppRating}
+        />
+      )}
+
+      {/* CHAT ANGPAO & SPLIT-BILL MODAL */}
+      {angpaoSplitModalMode && currentUser && (
+        <ChatAngpaoSplitModal
+          open={Boolean(angpaoSplitModalMode)}
+          initialMode={angpaoSplitModalMode}
+          roomId={activeChat}
+          roomLabel={getRoomDisplayName(activeChat, chatGroups)}
+          walletBalance={userDashboardData.walletBalance}
+          choyWalletBalance={userDashboardData.choyWalletBalance}
+          onClose={() => setAngpaoSplitModalMode(null)}
+          apiFetch={apiFetch}
+          onCreated={({ angpao, splitBill, userDashboard, feedback }) => {
+            if (angpao) setChatAngpaos((prev) => [angpao, ...prev.filter((a) => a.id !== angpao.id)]);
+            if (splitBill) setChatSplitBills((prev) => [splitBill, ...prev.filter((s) => s.id !== splitBill.id)]);
+            if (userDashboard) handleSetUserDashboardData(userDashboard as UserDashboardData);
+            showNotice(feedback);
+            void fetchSyncedState(true);
+          }}
+        />
+      )}
+
+      {/* MY DAY / STORY VIEWER MODAL WITH 24H PROGRESS, REACTION COINS, MUSIC & VIDEO */}
+      {activeStoryModalPost && (() => {
+        const storyPosts = filteredPosts.filter((p) => p.category === 'myday' && isStoryWithin24h(p));
+        const activeIdx = Math.max(0, storyPosts.findIndex((p) => p.id === activeStoryModalPost.id));
+        const myReactions = activeStoryModalPost.storyReactions || [];
+        const isSelfStory = currentUser?.id === activeStoryModalPost.authorId;
+        const vipActive = isSubscriptionActive(userDashboardData);
+        const alreadyRewarded = Boolean(
+          (userDashboardData.storyRewardedPostIds || []).includes(activeStoryModalPost.id)
+        );
+        return (
+        <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6 animate-in fade-in">
+          <div className="relative w-full max-w-lg bg-slate-900 border border-emerald-500/50 rounded-3xl overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+            {/* Segmented Story Progress Bars */}
+            {storyPosts.length > 0 && (
+              <div className="px-4 pt-3 bg-slate-950/90 flex items-center gap-1">
+                {storyPosts.map((sp, sIdx) => (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    onClick={() => setActiveStoryModalPost(sp)}
+                    aria-label={`Jump to story ${sIdx + 1}`}
+                    className="flex-1 h-1.5 rounded-full overflow-hidden bg-white/15"
+                  >
+                    <div
+                      className={`h-full transition-all ${
+                        sIdx < activeIdx ? 'w-full bg-emerald-400' : sIdx === activeIdx ? 'w-full bg-amber-400' : 'w-0'
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Header */}
+            <div className="p-4 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src={getUserAvatar({ id: activeStoryModalPost.authorId, name: activeStoryModalPost.author.name, avatar: activeStoryModalPost.author.avatar })}
+                  alt=""
+                  className="w-9 h-9 rounded-full border border-emerald-500 object-cover"
+                />
+                <div>
+                  <div className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                    <span>{activeStoryModalPost.author.name}</span>
+                    <span className="text-[10px] text-amber-400 font-mono">
+                      24h MyDay · {formatStoryTimeLeft(activeStoryModalPost)}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400">{activeStoryModalPost.timestamp}</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveStoryModalPost(null)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center font-bold text-sm transition"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Media Viewer (Image or Video) */}
+            <div className="relative flex-1 bg-black flex items-center justify-center min-h-[300px] max-h-[52vh] overflow-hidden">
+              {activeStoryModalPost.mediaType === 'image' && activeStoryModalPost.mediaUrl ? (
+                <img src={activeStoryModalPost.mediaUrl} alt="Story media" className="max-h-full max-w-full object-contain" />
+              ) : activeStoryModalPost.mediaType === 'video' && activeStoryModalPost.mediaUrl ? (
+                <div className="w-full h-full flex items-center justify-center p-2">
+                  <ChatVideoPlayer src={activeStoryModalPost.mediaUrl} />
+                </div>
+              ) : (
+                <div className="p-8 text-center text-sm font-bold text-white bg-gradient-to-br from-emerald-900 to-slate-900 w-full h-full flex items-center justify-center">
+                  {activeStoryModalPost.content}
+                </div>
+              )}
+            </div>
+
+            {/* Caption, Background Music & Story Coin Reactions */}
+            <div className="p-4 bg-slate-950 border-t border-slate-800 space-y-3">
+              {activeStoryModalPost.mediaType !== 'text' && activeStoryModalPost.content && (
+                <p className="text-xs text-slate-200 leading-relaxed font-sans">{activeStoryModalPost.content}</p>
+              )}
+
+              {/* Quick Emoji Reactions (+2 CHOY / +4 VIP CHOY) */}
+              <div className="rounded-2xl bg-slate-900/90 border border-slate-800 p-2.5 space-y-2">
+                <div className="flex items-center justify-between text-[10px] font-bold text-slate-300">
+                  <span>
+                    {isSelfStory
+                      ? `Story Reactions (${myReactions.length})`
+                      : alreadyRewarded
+                      ? 'Story Reward Claimed ✓'
+                      : `React to earn +${vipActive ? 4 : 2} CHOY${vipActive ? ' (VIP 2×)' : ''}`}
+                  </span>
+                  <span className="text-amber-400 tabular-nums">{myReactions.length} reactions</span>
+                </div>
+                <div className="flex items-center justify-between gap-1.5">
+                  {(['❤️', '🔥', '😂', '👏', '🤩'] as const).map((emoji) => {
+                    const count = myReactions.filter((r) => r.emoji === emoji).length;
+                    const iReacted = myReactions.some((r) => r.userId === currentUser?.id && r.emoji === emoji);
+                    return (
+                      <button
+                        key={emoji}
+                        type="button"
+                        disabled={storyReactingId === activeStoryModalPost.id}
+                        onClick={() => void handleStoryReact(activeStoryModalPost.id, emoji)}
+                        className={`flex-1 py-1.5 px-2 rounded-xl border text-xs font-bold inline-flex items-center justify-center gap-1 transition disabled:opacity-50 ${
+                          iReacted
+                            ? 'bg-emerald-600/30 border-emerald-400 text-white'
+                            : 'bg-white/5 hover:bg-white/15 border-white/10 text-slate-200'
+                        }`}
+                      >
+                        <span>{emoji}</span>
+                        {count > 0 && <span className="text-[10px] font-mono text-amber-300">{count}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Background Music Widget */}
+              {activeStoryModalPost.musicUrl && (
+                <div className="rounded-2xl bg-emerald-950/80 border border-emerald-500/50 p-3 flex items-center justify-between gap-3 shadow-inner">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/50 flex items-center justify-center text-emerald-400 shrink-0 animate-pulse">
+                      <Music className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[10px] text-emerald-300 font-semibold uppercase tracking-wider">Background Music</div>
+                      <div className="text-xs font-bold text-white truncate">
+                        {activeStoryModalPost.musicTitle || 'Attached Story Audio'}
+                      </div>
+                    </div>
+                  </div>
+                  <audio
+                    src={activeStoryModalPost.musicUrl}
+                    controls
+                    autoPlay
+                    className="h-9 w-44 sm:w-56 shrink-0 accent-emerald-500"
+                  />
+                </div>
+              )}
+
+              {/* Navigation Footer */}
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeIdx > 0) setActiveStoryModalPost(storyPosts[activeIdx - 1]);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition"
+                >
+                  ← Previous Story
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeIdx >= 0 && activeIdx < storyPosts.length - 1) setActiveStoryModalPost(storyPosts[activeIdx + 1]);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition"
+                >
+                  Next Story →
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+        );
+      })()}
 
       <OfflineIndicator />
     </div>
