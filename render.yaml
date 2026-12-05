@@ -41,7 +41,17 @@ services:
       - key: SEMAPHORE_SENDER_NAME
         sync: false
       - key: APP_URL
+        value: https://choychat.onrender.com
+      - key: SUPABASE_URL
         sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: choychat-media
+      - key: SUPABASE_PRIVATE_KYC_BUCKET
+        value: choychat-private-kyc
       - key: RESEND_API_KEY
         sync: false
       - key: BREVO_API_KEY

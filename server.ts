@@ -794,11 +794,18 @@ app.use('/api', (_req, res, next) => {
   next();
 });
 
-// Health check endpoint for Render hosting (immediate 200 response to prevent deploy timeouts)
+// Health check endpoint (immediate 200 response for AI Studio / Cloud / Docker hosting)
 app.get('/api/health', (_req, res) => {
+  const hostEnv = process.env.SPACE_ID
+    ? 'huggingface'
+    : process.env.RENDER
+    ? 'render'
+    : process.env.K_SERVICE
+    ? 'cloud-run'
+    : 'ai-studio';
   res.status(200).json({
     status: 'ok',
-    host: 'render',
+    host: hostEnv,
     storageMode: store.storageMode,
     storageStatus: store.storageStatus,
     timestamp: new Date().toISOString(),
@@ -842,7 +849,7 @@ app.get('/api/admin/env-status', requireAuth, requireAdmin, async (_req, res) =>
       publicUrlOrigin: r2Storage.publicUrlOrigin,
     },
     defaults: {
-      APP_URL: (process.env.APP_URL || 'https://chat-9-si9x.onrender.com').trim(),
+      APP_URL: (process.env.APP_URL || 'https://choychat.onrender.com').trim(),
       ADMIN_PHONE: (process.env.ADMIN_PHONE || '09361223978').trim(),
       SUPABASE_URL: (process.env.SUPABASE_URL || '').trim(),
       SUPABASE_BUCKET: mediaStorage.bucket,
@@ -853,7 +860,7 @@ app.get('/api/admin/env-status', requireAuth, requireAdmin, async (_req, res) =>
       DATABASE_POOL_URL: Boolean((process.env.DATABASE_POOL_URL || '').trim()),
       ADMIN_PHONE: Boolean((process.env.ADMIN_PHONE || '').trim()),
       ADMIN_PIN: Boolean((process.env.ADMIN_PIN || '').trim()),
-      APP_URL: Boolean((process.env.APP_URL || 'https://chat-9-si9x.onrender.com').trim()),
+      APP_URL: Boolean((process.env.APP_URL || 'https://choychat.onrender.com').trim()),
       GEMINI_API_KEY: Boolean((process.env.GEMINI_API_KEY || '').trim()),
       R2_ACCOUNT_ID: r2Storage.hasAccountId,
       R2_ACCESS_KEY_ID: r2Storage.hasAccessKeyId,
@@ -2868,7 +2875,7 @@ app.get('/go', async (req: Request, res: Response) => {
     const codeParam = typeof req.query?.e === 'string' ? req.query.e.trim() : '';
     const resolved = await store.resolveEmojiLink(codeParam);
     const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'chat-9-si9x.onrender.com').split(',')[0].trim();
+    const host = String(req.headers['x-forwarded-host'] || req.get('host') || 'choychat.onrender.com').split(',')[0].trim();
     const baseOrigin = `${proto}://${host}`;
 
     const safeTargetUrl = sanitizeWebsiteUrl(resolved?.targetUrl) || baseOrigin;
@@ -3857,7 +3864,7 @@ app.delete('/api/choy/messages/:id', requireAuth, async (req: AuthedRequest, res
     if (!messageId) {
       return res.status(400).json({ error: 'Message ID required' });
     }
-    const isAdminUser = user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+    const isAdminUser = user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com' || user.phone === 'choyjiez07@gmail.com';
     const success = await store.deleteMessage(messageId, user.id, isAdminUser);
     if (!success) {
       return res.status(403).json({ error: 'Message not found or unauthorized to delete' });
@@ -3877,7 +3884,7 @@ app.delete('/api/choy/messages/room/:room', requireAuth, async (req: AuthedReque
       return res.status(400).json({ error: 'Conversation room is required' });
     }
     const isAdminUser =
-      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com' || user.phone === 'choyjiez07@gmail.com';
     const result = await store.deleteRoomConversation(room, user.id, user.name, isAdminUser);
     if (!result.allowed) {
       return res.status(403).json({ error: 'You are not allowed to clear this group conversation' });
@@ -13734,7 +13741,7 @@ app.post('/api/choy/loan/apply', requireAuth, async (req: AuthedRequest, res: Re
     const user = req.choyUser!;
     const [config, programs] = await Promise.all([store.getLoanConfig(), store.getChoyProgramsConfig()]);
     const isAdminUser =
-      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com' || user.phone === 'choyjiez07@gmail.com';
     const loanEnabled = programs.featureToggles?.loan !== false;
     if (!loanEnabled && !isAdminUser) {
       return res.status(403).json({
@@ -13967,7 +13974,7 @@ app.post('/api/choy/loan/payments', requireAuth, async (req: AuthedRequest, res:
   try {
     const user = req.choyUser!;
     const isAdminUser =
-      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com' || user.phone === 'choyjiez07@gmail.com';
     const body = req.body || {};
     const loanId = typeof body.loanId === 'string' ? body.loanId.trim().slice(0, 80) : '';
     const amountPhp = Number(Number(body.amountPhp).toFixed(2));
@@ -14196,7 +14203,7 @@ app.get('/api/choy/store/state', requireAuth, async (req: AuthedRequest, res: Re
     ]);
     const storeEnabled = programs.featureToggles?.choyStore !== false;
     const isAdminUser =
-      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com' || user.phone === 'choyjiez07@gmail.com';
     const visibleItems = isAdminUser ? items : items.filter((item) => item.active !== false);
     const myOrders = allOrders.filter((o) => o.userId === user.id);
     return res.json({
@@ -14216,7 +14223,7 @@ app.post('/api/choy/store/redeem', requireAuth, async (req: AuthedRequest, res: 
   try {
     const user = req.choyUser!;
     const isAdminUser =
-      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com';
+      user.role === 'admin' || user.phone === '09361223978' || user.phone === 'choycounterflow@gmail.com' || user.phone === 'choyjiez07@gmail.com';
     const [programs, items, allOrders, dash] = await Promise.all([
       store.getChoyProgramsConfig(),
       store.listChoyStoreItems(),
@@ -16726,7 +16733,7 @@ app.get('/api/admin/project-code/env-guide', requireAuth, requireAdmin, async (_
       {
         key: 'APP_URL',
         category: 'App Domain & Redirects',
-        sample: 'https://chat-9-si9x.onrender.com',
+        sample: 'https://choychat.onrender.com',
         isSet: Boolean((process.env.APP_URL || '').trim()),
         purpose:
           'Official public URL sa imong Choy Chat website. Gigamit kini sa Stripe Checkout return URLs (`success_url`/`cancel_url`), share links, ug PWA metadata.',

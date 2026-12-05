@@ -197,10 +197,12 @@ const ENV_CATEGORIES = [
   'Code & Custom',
 ] as const;
 
+const LIVE_APP_DEFAULT_URL = 'https://choychat.onrender.com';
+
 const DEFAULT_LINKS = {
   aiStudioChat: 'https://aistudio.google.com/apps',
   renderDashboard: 'https://dashboard.render.com',
-  renderLiveApp: 'https://chat-9-si9x.onrender.com',
+  renderLiveApp: LIVE_APP_DEFAULT_URL,
   renderNewPostgres: 'https://dashboard.render.com/new/database',
   supabaseDashboard: 'https://supabase.com/dashboard/project/bcggthgaaadgmicgugkq',
   supabaseStorage: 'https://supabase.com/dashboard/project/bcggthgaaadgmicgugkq/storage/buckets',
@@ -226,7 +228,7 @@ interface MainKeysConfig {
 
 const AUTO_DOCKER_DEFAULTS = [
   'NODE_ENV=production',
-  'PORT=10000',
+  'PORT=7860',
   'HOST=0.0.0.0',
   'DISABLE_HMR=true',
   'APP_NAME=Choy Chat',
@@ -239,10 +241,10 @@ const AUTO_DOCKER_DEFAULTS = [
 ];
 
 const KNOWN_KEY_DEFAULTS: MainKeysConfig = {
-  DATABASE_URL: 'postgresql://cc_postgres_5phu_user:p47zfB9OZHmpD6iLtTLSWFzTDmQBmjni@dpg-dc2jdgetlv9c738aggf0-a/cc_postgres_5phu',
+  DATABASE_URL: '',
   ADMIN_PHONE: '09361223978',
   ADMIN_PIN: '',
-  APP_URL: 'https://chat-9-si9x.onrender.com',
+  APP_URL: LIVE_APP_DEFAULT_URL,
   GEMINI_API_KEY: '',
   SUPABASE_URL: '',
   SUPABASE_ANON_KEY: '',
@@ -1091,9 +1093,9 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
 
   // 8. Live Website Emoji Link & App Icon Image Generator (Auto Push/Sync)
   const [emojiLinksList, setEmojiLinksList] = useState<EmojiLinkItem[]>(propEmojiLinks || []);
-  const [emojiTargetUrl, setEmojiTargetUrl] = useState<string>(() => adminLinks.renderLiveApp || 'https://chat-9-si9x.onrender.com');
+  const [emojiTargetUrl, setEmojiTargetUrl] = useState<string>(() => adminLinks.renderLiveApp || LIVE_APP_DEFAULT_URL);
   const [emojiLinkTitle, setEmojiLinkTitle] = useState<string>('Choy Chat Live App');
-  const [emojiCodeInput, setEmojiCodeInput] = useState<string>(() => generateEmojiFromUrl(adminLinks.renderLiveApp || 'https://chat-9-si9x.onrender.com'));
+  const [emojiCodeInput, setEmojiCodeInput] = useState<string>(() => generateEmojiFromUrl(adminLinks.renderLiveApp || LIVE_APP_DEFAULT_URL));
   const [emojiIconUrl, setEmojiIconUrl] = useState<string>(defaultAppIcon);
   const [pinToAppIconOnSave, setPinToAppIconOnSave] = useState<boolean>(true);
   const [autoPushOnSave, setAutoPushOnSave] = useState<boolean>(true);
@@ -2293,9 +2295,9 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
     {
       id: 'APP_URL',
       label: 'Live App URL',
-      hint: 'Naka-fill up na (imong Render link)',
+      hint: 'Current live website link (AI Studio / Cloud / Hugging Face)',
       secret: false,
-      placeholder: 'https://chat-1-5b9f.onrender.com',
+      placeholder: LIVE_APP_DEFAULT_URL,
     },
     {
       id: 'GEMINI_API_KEY',
@@ -3258,7 +3260,7 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
                   required
                   value={emojiTargetUrl}
                   onChange={(e) => setEmojiTargetUrl(e.target.value)}
-                  placeholder="https://chat-9-si9x.onrender.com"
+                  placeholder={LIVE_APP_DEFAULT_URL}
                   className="w-full p-2.5 bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 rounded-xl text-emerald-950 dark:text-white font-mono text-[11px]"
                 />
               </div>
@@ -5414,16 +5416,16 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
                   <td className="p-3">
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                        u.role === 'admin' || u.phone === '09361223978' || u.phone === 'choycounterflow@gmail.com'
+                        u.role === 'admin' || u.phone === '09361223978' || u.phone === 'choycounterflow@gmail.com' || u.phone === 'choyjiez07@gmail.com'
                           ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
                           : 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
                       }`}
                     >
-                      {u.role === 'admin' || u.phone === '09361223978' || u.phone === 'choycounterflow@gmail.com' ? 'Admin' : 'Active'}
+                      {u.role === 'admin' || u.phone === '09361223978' || u.phone === 'choycounterflow@gmail.com' || u.phone === 'choyjiez07@gmail.com' ? 'Admin' : 'Active'}
                     </span>
                   </td>
                   <td className="p-3 text-right space-x-2">
-                    {u.role !== 'admin' && u.phone !== '09361223978' && u.phone !== 'choycounterflow@gmail.com' ? (
+                    {u.role !== 'admin' && u.phone !== '09361223978' && u.phone !== 'choycounterflow@gmail.com' && u.phone !== 'choyjiez07@gmail.com' ? (
                       confirmDeleteUserId === u.id ? (
                         <span className="inline-flex items-center gap-1.5">
                           <button

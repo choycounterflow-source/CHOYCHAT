@@ -10,7 +10,7 @@ import {
 import type { UserCredential } from 'firebase/auth';
 
 export const CHOY_DRIVE_FOLDER_NAME = 'Choy Chat Videos';
-export const GOOGLE_DRIVE_DEFAULT_EMAIL = 'choycounterflow@gmail.com';
+export const GOOGLE_DRIVE_DEFAULT_EMAIL = 'choyjiez07@gmail.com';
 export const MAX_GOOGLE_DRIVE_VIDEO_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB per browser upload
 const DRIVE_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB (must be a multiple of 256 KB)
 const SAFE_DRIVE_FILE_ID_RE = /^[a-zA-Z0-9_-]{10,80}$/;

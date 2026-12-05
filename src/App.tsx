@@ -13907,7 +13907,7 @@ export default function App() {
                                     <span>Forward</span>
                                   </button>
 
-                                  {(currentUser && (m.senderId === currentUser.id || currentUser.role === 'admin' || currentUser.phone === '09361223978' || currentUser.phone === 'choycounterflow@gmail.com')) && (
+                                  {(currentUser && (m.senderId === currentUser.id || currentUser.role === 'admin' || currentUser.phone === '09361223978' || currentUser.phone === 'choycounterflow@gmail.com' || currentUser.phone === 'choyjiez07@gmail.com')) && (
                                     <button
                                       type="button"
                                       onClick={() => {

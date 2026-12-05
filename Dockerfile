@@ -16,9 +16,12 @@ ENV HOST=0.0.0.0
 ENV DISABLE_HMR=true
 ENV APP_NAME="Choy Chat"
 ENV APP_VERSION="2.6.0"
+ENV APP_URL="https://choychat.onrender.com"
 ENV STORAGE_PROVIDER="Supabase Cloud Storage"
 ENV STORAGE_QUOTA_GB="1"
 ENV SUPABASE_BUCKET="choychat-media"
+ENV SUPABASE_PRIVATE_KYC_BUCKET="choychat-private-kyc"
+ENV R2_BUCKET="choychat"
 ENV PWA_THEME_COLOR="#022c22"
 ENV CACHE_MODE="lightweight-auto"
 

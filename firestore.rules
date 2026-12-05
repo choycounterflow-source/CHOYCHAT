@@ -317,7 +317,7 @@ service cloud.firestore {
     }
 
     match /knowledge/{qaId} {
-      allow get, list: if isAuthenticated() && (resource.data.visibility == 'public' || isAdmin());
+      allow get, list: if isAuthenticated();
       allow create: if isValidId(qaId)
         && isAdmin()
         && isValidKnowledgeQA(incoming())

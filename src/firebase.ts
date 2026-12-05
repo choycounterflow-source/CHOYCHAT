@@ -35,7 +35,6 @@ void setPersistence(auth, browserLocalPersistence).catch(() => {});
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({
   prompt: 'select_account',
-  login_hint: 'choycounterflow@gmail.com',
 });
 
 export const GOOGLE_DRIVE_SCOPES = [
@@ -46,7 +45,6 @@ export const googleDriveProvider = new GoogleAuthProvider();
 GOOGLE_DRIVE_SCOPES.forEach((scope) => googleDriveProvider.addScope(scope));
 googleDriveProvider.setCustomParameters({
   prompt: 'select_account',
-  login_hint: 'choycounterflow@gmail.com',
 });
 
 export const FIREBASE_PROJECT_ID = firebaseCfg.projectId;

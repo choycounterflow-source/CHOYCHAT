@@ -2361,7 +2361,9 @@ export class ChoyStore {
     {
       id: 'el_default',
       emojiCode: '🔐🟢💬✨🚀',
-      targetUrl: 'https://chat-9-si9x.onrender.com',
+      targetUrl:
+        (process.env.APP_URL || '').trim() ||
+        'https://choychat.onrender.com',
       title: 'Choy Chat Live App',
       iconUrl: DEFAULT_AVATAR,
       pinnedToAppIcon: true,

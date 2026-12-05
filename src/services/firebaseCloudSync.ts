@@ -335,7 +335,7 @@ export async function runFirebaseDiagnostic(): Promise<FirebaseDiagnosticResult>
     summary = 'Firestore server is reachable, but no Google Admin account is signed in yet.';
     nextStep = isExternalDeployHost
       ? `Make sure "${hostname}" is added in Firebase Console → Authentication → Settings → Authorized domains, then tap "Mobile Redirect Sign-In" (on phones) or "Connect Google Cloud Sync".`
-      : 'Tap "Connect Google Cloud Sync" and sign in with choycounterflow@gmail.com.';
+      : 'Tap "Connect Google Cloud Sync" and sign in with choyjiez07@gmail.com or choycounterflow@gmail.com.';
   } else if (!isAllowedAdminEmail) {
     category = 'wrong_email';
     summary = `Signed in as ${signedInEmail || 'unknown'}, which is not an allowed Admin email.`;
