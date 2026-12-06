@@ -252,7 +252,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
   const animRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const audioSourceRef = useRef<AudioBufferSourceNode | null>(null);
-  const pauseTimeRef = useRef<number>(0);
+  const activeAudioStopRef = useRef<(() => void) | null>(null);
 
   const effectiveCode = referralCode || 'CHOY2026';
   const effectiveUrl = inviteUrl || window.location.origin;
@@ -261,6 +261,10 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
 
   const stopAllAudio = useCallback(() => {
     try {
+      if (activeAudioStopRef.current) {
+        activeAudioStopRef.current();
+        activeAudioStopRef.current = null;
+      }
       if (audioSourceRef.current) {
         audioSourceRef.current.stop();
         audioSourceRef.current.disconnect();
@@ -476,7 +480,6 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
     if (isPlaying) {
       setIsPlaying(false);
       stopAllAudio();
-      pauseTimeRef.current = currentTime;
       return;
     }
 
@@ -524,6 +527,13 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
         source.connect(audioCtxRef.current.destination);
         source.start(0);
         audioSourceRef.current = source;
+        activeAudioStopRef.current = () => {
+          try {
+            source.stop();
+          } catch {
+            // already stopped
+          }
+        };
       }
     } catch {
       speakBrowserAdFallback(CHOY_INVEST_VOICEOVER[lang]);
@@ -533,7 +543,6 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
   const handleReset = () => {
     setIsPlaying(false);
     setCurrentTime(0);
-    pauseTimeRef.current = 0;
     stopAllAudio();
     setStatusMsg('Reset ad preview.');
   };
@@ -551,47 +560,112 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
 
   const handleDownloadMp4Video = async () => {
     setIsGeneratingVideo(true);
-    setGenProgress('Initializing WebM recorder...');
+    setGenProgress('Rendering WebM video with audio...');
     try {
       const canvas = canvasRef.current;
       if (!canvas) throw new Error('Canvas missing');
 
-      const stream = canvas.captureStream(30);
-      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') await ctx.resume();
+
+      const voiceRes = await fetchMultiPartPromoVoiceoverWavs({
+        segments: [...CHOY_INVEST_VOICEOVER_PARTS[lang]],
+        voiceName: selectedVoice,
+        style: 'Persuasive, clear, energetic commercial narrator with smooth continuous delivery',
+        authToken,
+      });
+
+      const decodedVoices: AudioBuffer[] = [];
+      for (const wavBuf of voiceRes.wavBuffers) {
+        try {
+          const decoded = await ctx.decodeAudioData(wavBuf.slice(0));
+          if (decoded.length > 0) decodedVoices.push(decoded);
+        } catch {
+          // skip
+        }
+      }
+
+      const rendered = await renderCommercialSoundtrackBuffer({
+        voiceBuffers: decodedVoices,
+        musicStyle: selectedMusic,
+        targetDurationSec: DURATION_SEC,
+        targetSampleRate: ctx.sampleRate || 48000,
+        gapSec: 0.24,
+      });
+
+      const exportDurationSec = Math.max(DURATION_SEC, Math.ceil(rendered.mixedBuffer.duration));
+      const audioDest = ctx.createMediaStreamDestination();
+      const src = ctx.createBufferSource();
+      src.buffer = rendered.mixedBuffer;
+      const gain = ctx.createGain();
+      gain.gain.value = 0.96;
+      src.connect(gain);
+      gain.connect(audioDest);
+      src.start(ctx.currentTime + 0.05);
+
+      const videoStream = canvas.captureStream(30);
+      const combined = new MediaStream([
+        ...videoStream.getVideoTracks(),
+        ...audioDest.stream.getAudioTracks(),
+      ]);
+
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+        ? 'video/webm;codecs=vp9,opus'
         : 'video/webm';
 
+      const recorder = new MediaRecorder(combined, { mimeType, videoBitsPerSecond: 3_500_000 });
       const chunks: Blob[] = [];
-      const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 2500000 });
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunks.push(e.data);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
 
-      recorder.onstop = () => {
-        const blob = new Blob(chunks, { type: mimeType });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `ChoyInvest-PromoAd-${lang}-${Date.now()}.webm`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        setIsGeneratingVideo(false);
-        setGenProgress('');
-        setStatusMsg('Video ad downloaded successfully!');
-      };
+      const recordingDone = new Promise<Blob>((resolve) => {
+        recorder.onstop = () => resolve(new Blob(chunks, { type: mimeType }));
+      });
 
-      setCurrentTime(0);
-      setIsPlaying(true);
       recorder.start();
+      const recStart = performance.now();
 
-      setTimeout(() => {
-        setIsPlaying(false);
-        if (recorder.state === 'recording') {
-          recorder.stop();
-        }
-      }, DURATION_SEC * 1000);
+      await new Promise<void>((resolve) => {
+        const renderLoop = (now: number) => {
+          const elapsed = (now - recStart) / 1000;
+          const clamped = Math.min(exportDurationSec, elapsed);
+          setCurrentTime(clamped);
+          const c2d = canvas.getContext('2d');
+          if (c2d) {
+            drawSceneToCanvas(c2d, canvas.width, canvas.height, clamped);
+          }
+          if (elapsed >= exportDurationSec) {
+            resolve();
+            return;
+          }
+          animRef.current = requestAnimationFrame(renderLoop);
+        };
+        animRef.current = requestAnimationFrame(renderLoop);
+      });
+
+      recorder.stop();
+      const blob = await recordingDone;
+      try {
+        src.stop();
+        ctx.close();
+      } catch {
+        // ignore
+      }
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ChoyInvest-PromoAd-${lang}-${Date.now()}.webm`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+
+      setIsGeneratingVideo(false);
+      setGenProgress('');
+      setStatusMsg('Video ad downloaded successfully!');
     } catch (err) {
       console.error(err);
       setIsGeneratingVideo(false);
