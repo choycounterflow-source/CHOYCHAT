@@ -427,7 +427,7 @@ export const ChoySlotModal: React.FC<ChoySlotModalProps> = ({
     bet: number;
     subtitle?: string;
   } | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string>('Bet ₱1+ with Choy Wallet · 20 Paylines · Big/Super/Mega/Ultra Wins!');
+  const [statusMessage, setStatusMessage] = useState<string>('Bet ₱1+ with Choy Wallet · 20 Paylines');
   const [localBalanceDelta, setLocalBalanceDelta] = useState<number>(0);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [showSidebar, setShowSidebar] = useState<boolean>(false);
@@ -798,7 +798,7 @@ export const ChoySlotModal: React.FC<ChoySlotModalProps> = ({
                 CHOY SLOT 777
               </h1>
               <div className="text-[10px] sm:text-[11px] font-bold text-amber-200/80 tracking-wide">
-                20 Paylines · Choy Wallet Only · {freeSpinsLeft > 0 ? `${freeSpinsLeft} FREE SPINS ACTIVE` : 'Grand 48× Ultra Win'}
+                20 Paylines · Choy Wallet Only · {freeSpinsLeft > 0 ? `${freeSpinsLeft} FREE SPINS ACTIVE` : 'Auto & Turbo'}
               </div>
             </div>
 
@@ -823,27 +823,7 @@ export const ChoySlotModal: React.FC<ChoySlotModalProps> = ({
             </div>
           </div>
 
-          {/* 4-Tier Jackpot Marquee Strip (exact ₱6 / ₱12 / ₱24 / ₱48 scale!) */}
-          <div className="mt-2 grid grid-cols-4 gap-1.5 sm:gap-2.5 text-center">
-            {[
-              { label: 'BIG WIN', mult: 6, cls: 'from-amber-700/85 to-amber-950 border-amber-400/70 text-amber-200' },
-              { label: 'SUPER WIN', mult: 12, cls: 'from-emerald-700/85 to-emerald-950 border-emerald-400/70 text-emerald-200' },
-              { label: 'MEGA WIN', mult: 24, cls: 'from-rose-700/85 to-rose-950 border-rose-400/70 text-rose-200' },
-              { label: 'ULTRA WIN', mult: 48, cls: 'from-fuchsia-700/85 to-purple-950 border-yellow-300/80 text-yellow-200' },
-            ].map((tier) => (
-              <div
-                key={tier.label}
-                className={`rounded-xl bg-gradient-to-b ${tier.cls} border py-1 px-1.5 shadow-inner`}
-              >
-                <div className="text-[9px] sm:text-[10px] font-black tracking-wider leading-tight">
-                  {tier.label}
-                </div>
-                <div className="font-mono font-black text-xs sm:text-sm text-white tabular-nums">
-                  ₱{(betAmount * tier.mult).toLocaleString()}
-                </div>
-              </div>
-            ))}
-          </div>
+          {/* 4-Tier Jackpot guide strip hidden by default (details available in Help modal) */}
         </div>
 
         {/* ==================== CENTER 5×3 REALISTIC REEL CABINET ==================== */}

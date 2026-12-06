@@ -23,6 +23,8 @@ import posterRewardsImg from '../assets/images/promo_poster_rewards_179609979697
 import posterStoreImg from '../assets/images/promo_poster_store_1796099797008.jpg';
 import { PromoVideoPreviewPlayer, type VideoPresetSync } from './PromoVideoPreviewPlayer';
 import { ChoySlotVideoPosterAd } from './ChoySlotVideoPosterAd';
+import { ChoyLoanVideoPosterAd } from './ChoyLoanVideoPosterAd';
+import { ChoyInvestVideoPosterAd } from './ChoyInvestVideoPosterAd';
 import {
   fetchMultiPartPromoVoiceoverWavs,
   mixMultiVoiceoverAndMusicToWavBlob,
@@ -400,7 +402,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
   isAdmin = false,
   onCreateAccount,
 }) => {
-  const [activeStudioView, setActiveStudioView] = useState<'choy_slot' | 'admin_saved'>('choy_slot');
+  const [activeStudioView, setActiveStudioView] = useState<'choy_slot' | 'choy_loan' | 'choy_invest' | 'admin_saved'>('choy_slot');
   const [lang, setLang] = useState<PromoLanguage>('bisaya');
   const [customCode, setCustomCode] = useState(referralCode);
   const [activePosterId, setActivePosterId] = useState<PromoPosterId>('all_in_one');
@@ -1227,8 +1229,7 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
           </div>
         </div>
 
-        {/* Admin Vault Switcher: Active CHOY SLOT Video Poster vs Admin Saved Videos (Old Ads) */}
-        {isAdmin && (
+        {/* Admin Vault Switcher: CHOY SLOT vs CHOY LOAN vs CHOY INVEST vs Admin Saved Videos */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
             <div className="inline-flex flex-wrap items-center gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
               <button
@@ -1237,37 +1238,68 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
                   stopAllPanelAudio();
                   setActiveStudioView('choy_slot');
                 }}
-                className={`px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition ${
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
                   activeStudioView === 'choy_slot'
                     ? 'bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 shadow-sm'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>CHOY SLOT Video Poster Ad</span>
+                <span>Slot Ad</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
                   stopAllPanelAudio();
-                  setActiveStudioView('admin_saved');
+                  setActiveStudioView('choy_loan');
                 }}
-                className={`px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition ${
-                  activeStudioView === 'admin_saved'
-                    ? 'bg-emerald-700 text-white shadow-sm'
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                  activeStudioView === 'choy_loan'
+                    ? 'bg-emerald-500 text-slate-950 shadow-sm'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                 }`}
               >
-                <Archive className="w-3.5 h-3.5" />
-                <span>Admin Saved Videos (Old Ads)</span>
+                <Film className="w-3.5 h-3.5" />
+                <span>Loan Ad</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllPanelAudio();
+                  setActiveStudioView('choy_invest');
+                }}
+                className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                  activeStudioView === 'choy_invest'
+                    ? 'bg-amber-400 text-slate-950 shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                }`}
+              >
+                <Film className="w-3.5 h-3.5" />
+                <span>Invest Ad</span>
+              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopAllPanelAudio();
+                    setActiveStudioView('admin_saved');
+                  }}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
+                    activeStudioView === 'admin_saved'
+                      ? 'bg-emerald-700 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                  }`}
+                >
+                  <Archive className="w-3.5 h-3.5" />
+                  <span>Saved Vault</span>
+                </button>
+              )}
             </div>
             <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
               <ShieldCheck className="w-4 h-4 shrink-0" />
-              <span>Admin Access · Old Ads Safely Preserved</span>
+              <span>Promo Ad Kit · Slot, Loan &amp; Invest</span>
             </div>
           </div>
-        )}
 
         {/* Referral Code & Link Stamp Input */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
@@ -1314,9 +1346,27 @@ export const PromoAdKitPanel: React.FC<PromoAdKitPanelProps> = ({
         )}
       </section>
 
-      {/* ACTIVE FEATURED AD: CHOY SLOT ANIMATED VIDEO POSTER */}
-      {(!isAdmin || activeStudioView === 'choy_slot') && (
+      {/* ACTIVE FEATURED AD RENDERER */}
+      {activeStudioView === 'choy_slot' && (
         <ChoySlotVideoPosterAd
+          referralCode={effectiveCode}
+          inviteUrl={inviteUrl}
+          lang={lang}
+          authToken={authToken}
+        />
+      )}
+
+      {activeStudioView === 'choy_loan' && (
+        <ChoyLoanVideoPosterAd
+          referralCode={effectiveCode}
+          inviteUrl={inviteUrl}
+          lang={lang}
+          authToken={authToken}
+        />
+      )}
+
+      {activeStudioView === 'choy_invest' && (
+        <ChoyInvestVideoPosterAd
           referralCode={effectiveCode}
           inviteUrl={inviteUrl}
           lang={lang}

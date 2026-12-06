@@ -3,7 +3,7 @@
 import { clientsClaim } from 'workbox-core';
 import { precacheAndRoute, cleanupOutdatedCaches, createHandlerBoundToURL } from 'workbox-precaching';
 import { registerRoute, NavigationRoute } from 'workbox-routing';
-import { CacheFirst, NetworkOnly } from 'workbox-strategies';
+import { CacheFirst, NetworkFirst, NetworkOnly } from 'workbox-strategies';
 import { ExpirationPlugin } from 'workbox-expiration';
 import { CacheableResponsePlugin } from 'workbox-cacheable-response';
 
@@ -28,7 +28,18 @@ try {
     })
   );
 } catch {
-  // Dev mode without precached /index.html
+  // Dev / AI Studio preview mode without precached /index.html:
+  // register a NetworkFirst navigation handler so Chrome PWA checks see an active fetch handler for start_url
+  registerRoute(
+    ({ request, url }) =>
+      request.mode === 'navigate' &&
+      !url.pathname.startsWith('/api/') &&
+      !url.pathname.startsWith('/__/'),
+    new NetworkFirst({
+      cacheName: 'choychat-nav-cache',
+      networkTimeoutSeconds: 5,
+    })
+  );
 }
 
 // Cache Google Fonts stylesheets & font files

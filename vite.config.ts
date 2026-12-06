@@ -15,6 +15,7 @@ export default defineConfig(() => {
         srcDir: 'src',
         filename: 'sw.ts',
         registerType: 'autoUpdate',
+        useCredentials: true,
         includeAssets: [
           'icon.svg',
           'favicon.ico',
@@ -60,7 +61,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,webp,woff,woff2}'],
         },
         devOptions: {
-          enabled: false,
+          enabled: true,
           type: 'module',
           navigateFallback: 'index.html',
         },

@@ -1060,30 +1060,7 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
             </div>
           ) : (
             <>
-              {/* Win Tier Payout Guide Strip */}
-              <div className={`rounded-2xl border p-4 ${theme.cardBg} ${theme.cardBorder}`}>
-                <div className={`text-xs font-bold mb-2.5 ${theme.textMain}`}>
-                  Center Dashboard Win Tiers &amp; Voice Announcements (Example on ₱1 Bet)
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-700/50">
-                    <div className="text-xs font-black text-amber-700 dark:text-amber-300">BIG WIN</div>
-                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱6+ (6× Bet)</div>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-700/50">
-                    <div className="text-xs font-black text-emerald-700 dark:text-emerald-300">SUPER WIN</div>
-                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱12+ (12× Bet)</div>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-700/50">
-                    <div className="text-xs font-black text-rose-700 dark:text-rose-300">MEGA WIN</div>
-                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱24+ (24× Bet)</div>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-purple-50 dark:bg-purple-950/50 border border-purple-200 dark:border-purple-700/50">
-                    <div className="text-xs font-black text-purple-700 dark:text-purple-300">ULTRA WIN</div>
-                    <div className={`font-mono text-xs font-bold tabular-nums ${theme.textMain}`}>₱48+ (48× Bet)</div>
-                  </div>
-                </div>
-              </div>
+              {/* Win Tier Payout Guide hidden by default to keep Choy Ace & Choy Slot lobby clean */}
 
               {/* List of Slot Games (2-Column Full-Screen Launch Cards) */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -1154,7 +1131,7 @@ export const GamesPanel: React.FC<GamesPanelProps> = ({
                       <span aria-hidden="true">·</span>
                       <span>Full-Screen Table</span>
                       <span aria-hidden="true">·</span>
-                      <span>Big / Super / Mega / Ultra Win Voice</span>
+                      <span>20 Paylines · Auto &amp; Turbo</span>
                     </div>
                   </div>
 

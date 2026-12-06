@@ -7934,11 +7934,20 @@ export default function App() {
     );
 
     try {
-      await apiFetch(`/api/choy/messages/${encodeURIComponent(msg.id)}/reactions`, {
-        method: 'POST',
-        body: JSON.stringify({ emoji })
-      });
-      await fetchSyncedState();
+      const data = (await apiFetch(
+        `/api/choy/messages/${encodeURIComponent(msg.id)}/reactions`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ emoji }),
+        }
+      )) as { ok?: boolean; reactions?: string[] } | null;
+      if (Array.isArray(data?.reactions)) {
+        setCloudMessages((prev) =>
+          prev.map((m) => (m.id === msg.id ? { ...m, reactions: data.reactions } : m))
+        );
+      } else {
+        await fetchSyncedState();
+      }
     } catch (err) {
       setCloudMessages((prev) =>
         prev.map((m) => (m.id === msg.id ? { ...m, reactions: currentReactions } : m))

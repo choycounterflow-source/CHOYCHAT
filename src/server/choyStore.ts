@@ -4289,6 +4289,57 @@ export class ChoyStore {
     return item;
   }
 
+  public async addMessageReaction(
+    messageId: string,
+    emoji: string
+  ): Promise<StoredMessage | null> {
+    await this.ready();
+    const cleanId = String(messageId || '').trim();
+    const cleanEmoji = String(emoji || '').trim().slice(0, 16);
+    if (!cleanId || !cleanEmoji) return null;
+
+    if (this.usePostgres && this.pool) {
+      const found = await this.pool.query('SELECT * FROM app_messages WHERE id = $1 LIMIT 1', [cleanId]);
+      if (found.rows.length === 0) return null;
+      const r = found.rows[0];
+      const existing: string[] = Array.isArray(r.reactions)
+        ? r.reactions.map((item: unknown) => String(item || '')).filter(Boolean)
+        : [];
+      const nextReactions = existing.length < 20 ? [...existing, cleanEmoji] : existing;
+      await this.pool.query('UPDATE app_messages SET reactions = $1::jsonb WHERE id = $2', [
+        JSON.stringify(nextReactions),
+        cleanId,
+      ]);
+      return {
+        id: r.id,
+        senderId: r.sender_id,
+        senderName: r.sender_name,
+        roomId: r.room_id,
+        text: r.text || '',
+        mediaUrl: r.media_url || undefined,
+        mediaType: r.media_type,
+        transcript: r.transcript || undefined,
+        replyTo: r.reply_to && typeof r.reply_to === 'object' ? (r.reply_to as MessageReplyRef) : undefined,
+        reactions: nextReactions,
+        seenBy: this.normalizeMessageSeenBy(r.seen_by),
+        createdAt: new Date(r.created_at).toISOString(),
+      };
+    }
+
+    const idx = this.memMessages.findIndex((m) => m.id === cleanId);
+    if (idx < 0) return null;
+    const target = this.memMessages[idx];
+    const existing = Array.isArray(target.reactions) ? target.reactions : [];
+    const nextReactions = existing.length < 20 ? [...existing, cleanEmoji] : existing;
+    const updated: StoredMessage = {
+      ...target,
+      reactions: nextReactions,
+    };
+    this.memMessages[idx] = updated;
+    await this.persistMemory();
+    return updated;
+  }
+
   public async markMessagesSeen(params: {
     roomId: string;
     roomType: 'dm' | 'group' | 'vip';

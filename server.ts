@@ -4019,6 +4019,37 @@ app.post('/api/choy/messages/typing', requireAuth, async (req: AuthedRequest, re
   }
 });
 
+app.post('/api/choy/messages/:id/reactions', requireAuth, async (req: AuthedRequest, res: Response) => {
+  try {
+    const user = req.choyUser!;
+    const msgId = String(req.params.id || '').trim();
+    const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim().slice(0, 16) : '';
+    if (!msgId) {
+      return res.status(400).json({ error: 'Message ID is required.' });
+    }
+    if (!emoji) {
+      return res.status(400).json({ error: 'Reaction emoji is required.' });
+    }
+    const messages = await store.listMessages();
+    const target = messages.find((m) => m.id === msgId);
+    if (!target) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+    const roomAccess = await resolveAccessibleChatRoom(user, target.roomId);
+    if (!roomAccess.ok) {
+      return res.status(roomAccess.status).json({ error: roomAccess.error });
+    }
+    const updated = await store.addMessageReaction(msgId, emoji);
+    if (!updated) {
+      return res.status(404).json({ error: 'Message not found.' });
+    }
+    broadcastSync('messages');
+    return res.json({ ok: true, message: updated, reactions: updated.reactions });
+  } catch (err: unknown) {
+    return res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to save message reaction.' });
+  }
+});
+
 app.post('/api/choy/messages/:id/pin', requireAuth, async (req: AuthedRequest, res: Response) => {
   try {
     const user = req.choyUser!;
@@ -9916,6 +9947,16 @@ async function startServer() {
     // Start preparing Vite immediately without blocking TCP port binding
     void getVite().catch((err) => {
       console.error('[Vite] Failed to initialize dev middleware:', err);
+    });
+
+    app.get('/manifest.webmanifest', (_req, res, next) => {
+      const publicManifest = path.resolve(process.cwd(), 'public', 'manifest.webmanifest');
+      if (fs.existsSync(publicManifest)) {
+        res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        return res.sendFile(publicManifest);
+      }
+      return next();
     });
 
     app.use((req, res, next) => {
