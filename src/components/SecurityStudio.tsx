@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { copyCsvToClipboard, exportAndLogCsv } from '../utils/adminCsvDiary';
 import {
   ShieldCheck,
   Users,
@@ -196,10 +197,12 @@ const ENV_CATEGORIES = [
   'Code & Custom',
 ] as const;
 
+const LIVE_APP_DEFAULT_URL = 'https://choychat.onrender.com';
+
 const DEFAULT_LINKS = {
   aiStudioChat: 'https://aistudio.google.com/apps',
   renderDashboard: 'https://dashboard.render.com',
-  renderLiveApp: 'https://chat-9-si9x.onrender.com',
+  renderLiveApp: LIVE_APP_DEFAULT_URL,
   renderNewPostgres: 'https://dashboard.render.com/new/database',
   supabaseDashboard: 'https://supabase.com/dashboard/project/bcggthgaaadgmicgugkq',
   supabaseStorage: 'https://supabase.com/dashboard/project/bcggthgaaadgmicgugkq/storage/buckets',
@@ -225,7 +228,7 @@ interface MainKeysConfig {
 
 const AUTO_DOCKER_DEFAULTS = [
   'NODE_ENV=production',
-  'PORT=10000',
+  'PORT=7860',
   'HOST=0.0.0.0',
   'DISABLE_HMR=true',
   'APP_NAME=Choy Chat',
@@ -238,10 +241,10 @@ const AUTO_DOCKER_DEFAULTS = [
 ];
 
 const KNOWN_KEY_DEFAULTS: MainKeysConfig = {
-  DATABASE_URL: 'postgresql://cc_postgres_5phu_user:p47zfB9OZHmpD6iLtTLSWFzTDmQBmjni@dpg-dc2jdgetlv9c738aggf0-a/cc_postgres_5phu',
+  DATABASE_URL: '',
   ADMIN_PHONE: '09361223978',
   ADMIN_PIN: '',
-  APP_URL: 'https://chat-9-si9x.onrender.com',
+  APP_URL: LIVE_APP_DEFAULT_URL,
   GEMINI_API_KEY: '',
   SUPABASE_URL: '',
   SUPABASE_ANON_KEY: '',
@@ -1090,9 +1093,9 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
 
   // 8. Live Website Emoji Link & App Icon Image Generator (Auto Push/Sync)
   const [emojiLinksList, setEmojiLinksList] = useState<EmojiLinkItem[]>(propEmojiLinks || []);
-  const [emojiTargetUrl, setEmojiTargetUrl] = useState<string>(() => adminLinks.renderLiveApp || 'https://chat-9-si9x.onrender.com');
+  const [emojiTargetUrl, setEmojiTargetUrl] = useState<string>(() => adminLinks.renderLiveApp || LIVE_APP_DEFAULT_URL);
   const [emojiLinkTitle, setEmojiLinkTitle] = useState<string>('Choy Chat Live App');
-  const [emojiCodeInput, setEmojiCodeInput] = useState<string>(() => generateEmojiFromUrl(adminLinks.renderLiveApp || 'https://chat-9-si9x.onrender.com'));
+  const [emojiCodeInput, setEmojiCodeInput] = useState<string>(() => generateEmojiFromUrl(adminLinks.renderLiveApp || LIVE_APP_DEFAULT_URL));
   const [emojiIconUrl, setEmojiIconUrl] = useState<string>(defaultAppIcon);
   const [pinToAppIconOnSave, setPinToAppIconOnSave] = useState<boolean>(true);
   const [autoPushOnSave, setAutoPushOnSave] = useState<boolean>(true);
@@ -1641,16 +1644,39 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
     }
   };
 
-  const handleExportUsers = () => {
+  const [copiedUsersCsv, setCopiedUsersCsv] = useState(false);
+
+  const buildUsersCsvBody = () => {
     const headers = ['ID', 'Name', 'Phone', 'Status', 'Login Date'];
-    const rows = usersList.map((u) => [u.id, `"${u.name}"`, u.phone, u.status, `"${u.loginDate}"`]);
-    const csv = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
-    const link = document.createElement('a');
-    link.href = encodeURI(csv);
-    link.download = `choychat_users_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    const rows = usersList.map((u) => [
+      u.id,
+      `"${String(u.name || '').replace(/"/g, '""')}"`,
+      u.phone,
+      u.status,
+      `"${String(u.loginDate || '').replace(/"/g, '""')}"`,
+    ]);
+    return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+  };
+
+  const handleExportUsers = async () => {
+    const csvBody = buildUsersCsvBody();
+    await exportAndLogCsv({
+      title: 'Registered Users Directory CSV',
+      fileName: `choychat_users_${new Date().toISOString().slice(0, 10)}.csv`,
+      source: 'Admin Security Studio',
+      csvContent: csvBody,
+      rowCount: usersList.length,
+      authToken: authToken || undefined,
+      isAdmin: true,
+    });
+  };
+
+  const handleCopyUsersCsv = async () => {
+    const ok = await copyCsvToClipboard(buildUsersCsvBody());
+    if (ok) {
+      setCopiedUsersCsv(true);
+      window.setTimeout(() => setCopiedUsersCsv(false), 2000);
+    }
   };
 
   const handleDownloadJsonBackup = async () => {
@@ -1794,6 +1820,71 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
     }
   };
 
+  const handleDownloadFullJsonBackup = async () => {
+    if (!authToken) return;
+    setR2VaultBusy('backup');
+    setR2VaultMsg('');
+    try {
+      const res = await fetch('/api/admin/full-backup/export', {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      const data = await res.json();
+      if (!res.ok || !data.backup) throw new Error(data.error || 'Failed to export full backup');
+      const blob = new Blob([JSON.stringify(data.backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `choychat-full-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setR2VaultMsg(
+        `Downloaded full JSON backup (${data.backup.users?.length || 0} accounts, ${
+          data.backup.marketplaceOrders?.length || 0
+        } orders, ${data.backup.marketplaceItems?.length || 0} listings).`
+      );
+    } catch (err) {
+      setR2VaultMsg(err instanceof Error ? err.message : 'Full JSON export failed.');
+    } finally {
+      setR2VaultBusy('idle');
+    }
+  };
+
+  const handleImportFullJsonBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !authToken) return;
+    setR2VaultBusy('restore');
+    setR2VaultMsg('');
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const res = await fetch('/api/admin/full-backup/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ backup: parsed }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to import full backup');
+      await onCloudStateRestored?.();
+      await fetchR2VaultStatus();
+      setR2VaultMsg(
+        `Restored ${data.restoredUsersCount ?? 0} accounts, ${data.restoredDashboardsCount ?? 0} wallets/KYC & ${
+          data.restoredOrdersCount ?? 0
+        } orders from JSON backup.`
+      );
+    } catch (err) {
+      setR2VaultMsg(err instanceof Error ? err.message : 'Full JSON restore failed.');
+    } finally {
+      setR2VaultBusy('idle');
+    }
+  };
+
   const renderFirebaseCloudSyncCard = () => {
     const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
     const isExternalDeployHost =
@@ -1815,10 +1906,10 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
             <Lock className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0" />
             <div>
               <div className="text-xs font-bold text-slate-900 dark:text-white">
-                Cloudflare R2 Encrypted Account Vault (No Google / No 2VF)
+                Cloudflare R2 &amp; Cloud Database Full Encrypted Vault
               </div>
               <div className="text-[11px] text-slate-600 dark:text-slate-300">
-                Auto-saves user accounts, PIN hashes, settings &amp; ledger encrypted (AES-256) directly to your Cloudflare R2 bucket ({r2VaultStatus?.bucket || r2StorageInfo.bucket || 'choychat'}).
+                Auto-saves full state encrypted (AES-256) to Cloudflare R2 ({r2VaultStatus?.bucket || r2StorageInfo.bucket || 'choychat'}): accounts, wallets, CHOY coins, KYC, marketplace items, orders, Angpao, Split-Bills &amp; pinned chat.
               </div>
             </div>
           </div>
@@ -1848,7 +1939,7 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
             className="px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold inline-flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
           >
             <Save className="w-3.5 h-3.5" />
-            <span>{r2VaultBusy === 'backup' ? 'Saving to Cloud...' : 'Backup Accounts to Cloud (R2)'}</span>
+            <span>{r2VaultBusy === 'backup' ? 'Saving to Cloud...' : 'Backup Full State to R2'}</span>
           </button>
           <button
             type="button"
@@ -1859,6 +1950,24 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
             <RefreshCw className={`w-3.5 h-3.5 ${r2VaultBusy === 'restore' ? 'animate-spin' : ''}`} />
             <span>{r2VaultBusy === 'restore' ? 'Restoring...' : 'Restore from Cloud (R2)'}</span>
           </button>
+          <button
+            type="button"
+            disabled={r2VaultBusy !== 'idle'}
+            onClick={handleDownloadFullJsonBackup}
+            className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-bold inline-flex items-center gap-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 transition disabled:opacity-50"
+          >
+            <span>Download Full JSON Backup</span>
+          </button>
+          <label className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 font-bold inline-flex items-center gap-1.5 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer">
+            <span>Restore JSON Backup</span>
+            <input
+              type="file"
+              accept="application/json,.json"
+              disabled={r2VaultBusy !== 'idle'}
+              onChange={handleImportFullJsonBackup}
+              className="hidden"
+            />
+          </label>
         </div>
 
         {r2VaultMsg && (
@@ -2186,9 +2295,9 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
     {
       id: 'APP_URL',
       label: 'Live App URL',
-      hint: 'Naka-fill up na (imong Render link)',
+      hint: 'Current live website link (AI Studio / Cloud / Hugging Face)',
       secret: false,
-      placeholder: 'https://chat-1-5b9f.onrender.com',
+      placeholder: LIVE_APP_DEFAULT_URL,
     },
     {
       id: 'GEMINI_API_KEY',
@@ -2471,7 +2580,7 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
               />
             ) : (
               <div className="w-11 h-11 rounded-full bg-white text-[#0E4B1D] font-extrabold text-base flex items-center justify-center shrink-0 shadow-xs">
-                {adminDisplayName.charAt(0).toUpperCase()}
+                {String(adminDisplayName || 'A').charAt(0).toUpperCase()}
               </div>
             )}
             <div className="min-w-0 flex-1">
@@ -3151,7 +3260,7 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
                   required
                   value={emojiTargetUrl}
                   onChange={(e) => setEmojiTargetUrl(e.target.value)}
-                  placeholder="https://chat-9-si9x.onrender.com"
+                  placeholder={LIVE_APP_DEFAULT_URL}
                   className="w-full p-2.5 bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 rounded-xl text-emerald-950 dark:text-white font-mono text-[11px]"
                 />
               </div>
@@ -4612,7 +4721,7 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
                           </span>
                         </div>
                         <span className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
-                          {slide.tone.toUpperCase()}
+                          {String(slide.tone || 'emerald').toUpperCase()}
                         </span>
                       </div>
                       <div className="text-xs font-extrabold text-emerald-950 dark:text-white">
@@ -5215,7 +5324,15 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleExportUsers}
+              onClick={() => void handleCopyUsersCsv()}
+              className="px-3 py-1.5 rounded-lg border border-emerald-400/50 bg-emerald-950/30 text-emerald-700 dark:text-emerald-200 font-bold flex items-center gap-1.5"
+            >
+              {copiedUsersCsv ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedUsersCsv ? 'Copied CSV' : 'Copy CSV'}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleExportUsers()}
               className="px-3 py-1.5 rounded-lg bg-emerald-400 text-slate-950 font-bold flex items-center gap-1.5"
             >
               <Download className="w-3.5 h-3.5" /> Export CSV
@@ -5299,16 +5416,16 @@ export const SecurityStudio: React.FC<SecurityStudioProps> = ({
                   <td className="p-3">
                     <span
                       className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                        u.role === 'admin' || u.phone === '09361223978' || u.phone === 'choycounterflow@gmail.com'
+                        u.role === 'admin' || u.phone === '09361223978' || u.phone === 'choycounterflow@gmail.com' || u.phone === 'choyjiez07@gmail.com'
                           ? 'bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300'
                           : 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300'
                       }`}
                     >
-                      {u.role === 'admin' || u.phone === '09361223978' || u.phone === 'choycounterflow@gmail.com' ? 'Admin' : 'Active'}
+                      {u.role === 'admin' || u.phone === '09361223978' || u.phone === 'choycounterflow@gmail.com' || u.phone === 'choyjiez07@gmail.com' ? 'Admin' : 'Active'}
                     </span>
                   </td>
                   <td className="p-3 text-right space-x-2">
-                    {u.role !== 'admin' && u.phone !== '09361223978' && u.phone !== 'choycounterflow@gmail.com' ? (
+                    {u.role !== 'admin' && u.phone !== '09361223978' && u.phone !== 'choycounterflow@gmail.com' && u.phone !== 'choyjiez07@gmail.com' ? (
                       confirmDeleteUserId === u.id ? (
                         <span className="inline-flex items-center gap-1.5">
                           <button

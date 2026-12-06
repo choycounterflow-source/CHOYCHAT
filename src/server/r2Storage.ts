@@ -56,7 +56,7 @@ const R2_ALLOWED_MIME_MAP: Record<string, MimeSpec> = {
 };
 
 function stripOuterQuotes(val: string): string {
-  const t = val.trim();
+  const t = val.replace(/[\r\n]+/g, '').trim();
   if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
     return t.slice(1, -1).trim();
   }
@@ -176,8 +176,82 @@ function hmacSha256(key: Buffer, data: string): Buffer {
   return crypto.createHmac('sha256', key).update(data, 'utf8').digest();
 }
 
+function encodeRfc3986Segment(segment: string): string {
+  return encodeURIComponent(segment).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+function normalizeCanonicalUri(uri: string): string {
+  const withLeadingSlash = uri.startsWith('/') ? uri : `/${uri}`;
+  return withLeadingSlash
+    .split('/')
+    .map((segment) => encodeRfc3986Segment(decodeURIComponentSafe(segment)))
+    .join('/');
+}
+
+function decodeURIComponentSafe(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+let cachedDerivedSecretKeySource = '';
+let cachedDerivedSecretKeyValue = '';
+let r2VaultAuthSuspendedReason: string | null = null;
+
+export function isR2VaultAuthSuspended(): boolean {
+  return r2VaultAuthSuspendedReason !== null;
+}
+
+export function getR2VaultAuthSuspendedReason(): string | null {
+  return r2VaultAuthSuspendedReason;
+}
+
+function resolveSigningSecret(rawSecret: string): string {
+  if (cachedDerivedSecretKeySource && cachedDerivedSecretKeySource === rawSecret && cachedDerivedSecretKeyValue) {
+    return cachedDerivedSecretKeyValue;
+  }
+  return rawSecret;
+}
+
+function formatR2ErrorDetail(prefix: string, status: number, bodyText: string): {
+  message: string;
+  code: string;
+  isAuthError: boolean;
+} {
+  const codeMatch = bodyText.match(/<Code>([\s\S]*?)<\/Code>/i);
+  const msgMatch = bodyText.match(/<Message>([\s\S]*?)<\/Message>/i);
+  const code = codeMatch ? codeMatch[1].trim() : '';
+  const msg = msgMatch ? msgMatch[1].trim() : '';
+  const isAuthError =
+    status === 401 ||
+    status === 403 ||
+    code === 'SignatureDoesNotMatch' ||
+    code === 'InvalidAccessKeyId' ||
+    code === 'AccessDenied';
+
+  if (code) {
+    const cleanMsg = msg ? `: ${msg.slice(0, 140)}` : '';
+    return {
+      message: `${prefix} (HTTP ${status} ${code})${cleanMsg}`,
+      code,
+      isAuthError,
+    };
+  }
+  const cleanFallback = bodyText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  return {
+    message: `${prefix} (HTTP ${status})${cleanFallback ? `: ${cleanFallback.slice(0, 140)}` : ''}`,
+    code,
+    isAuthError,
+  };
+}
+
 interface SignedR2RequestOptions {
-  method: 'GET' | 'HEAD' | 'PUT';
+  method: 'GET' | 'HEAD' | 'PUT' | 'DELETE';
   accountId: string;
   accessKeyId: string;
   secretAccessKey: string;
@@ -193,6 +267,7 @@ function signR2Request(opts: SignedR2RequestOptions): {
 } {
   const now = new Date();
   const host = `${opts.accountId}.r2.cloudflarestorage.com`;
+  const canonicalUri = normalizeCanonicalUri(opts.canonicalUri);
   const payloadHash = sha256Hex(opts.payload ?? Buffer.alloc(0));
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
   const dateStamp = amzDate.slice(0, 8);
@@ -225,7 +300,7 @@ function signR2Request(opts: SignedR2RequestOptions): {
 
   const canonicalRequest = [
     opts.method,
-    opts.canonicalUri,
+    canonicalUri,
     query,
     canonicalHeaders,
     '',
@@ -248,8 +323,50 @@ function signR2Request(opts: SignedR2RequestOptions): {
 
   outgoingHeaders.Authorization = `AWS4-HMAC-SHA256 Credential=${opts.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
-  const url = `https://${host}${opts.canonicalUri}${query ? `?${query}` : ''}`;
+  const url = `https://${host}${canonicalUri}${query ? `?${query}` : ''}`;
   return { url, headers: outgoingHeaders };
+}
+
+async function fetchSignedR2Request(
+  opts: SignedR2RequestOptions,
+  timeoutMs = 15000
+): Promise<Response> {
+  const effectiveSecret = resolveSigningSecret(opts.secretAccessKey);
+  const body = opts.payload ? new Uint8Array(opts.payload) : undefined;
+  const firstSigned = signR2Request({ ...opts, secretAccessKey: effectiveSecret });
+  const firstRes = await fetch(firstSigned.url, {
+    method: opts.method,
+    headers: firstSigned.headers,
+    body,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  // Cloudflare R2 Secret Access Keys are 64-char hex (SHA-256 of the R2 API Token value).
+  // If a user pasted the raw API Token value into R2_SECRET_ACCESS_KEY, R2 returns 403
+  // SignatureDoesNotMatch; retry once with SHA-256(secret) to recover automatically.
+  const isHex64 = /^[a-f0-9]{64}$/i.test(opts.secretAccessKey);
+  if (firstRes.status === 403 && !isHex64 && effectiveSecret === opts.secretAccessKey) {
+    const derivedSecret = sha256Hex(opts.secretAccessKey);
+    const retrySigned = signR2Request({ ...opts, secretAccessKey: derivedSecret });
+    const retryRes = await fetch(retrySigned.url, {
+      method: opts.method,
+      headers: retrySigned.headers,
+      body,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (retryRes.status !== 403 && retryRes.status !== 401) {
+      cachedDerivedSecretKeySource = opts.secretAccessKey;
+      cachedDerivedSecretKeyValue = derivedSecret;
+      r2VaultAuthSuspendedReason = null;
+      return retryRes;
+    }
+    return retryRes;
+  }
+
+  if (firstRes.status !== 403 && firstRes.status !== 401) {
+    r2VaultAuthSuspendedReason = null;
+  }
+  return firstRes;
 }
 
 export async function uploadToR2Storage(
@@ -296,28 +413,26 @@ export async function uploadToR2Storage(
       : mimeType;
   const cacheControl = 'public, max-age=31536000, immutable';
 
-  const signed = signR2Request({
-    method: 'PUT',
-    accountId,
-    accessKeyId,
-    secretAccessKey,
-    canonicalUri,
-    payload: buffer,
-    extraHeaders: {
-      'Content-Type': contentType,
-      'Cache-Control': cacheControl,
+  const uploadRes = await fetchSignedR2Request(
+    {
+      method: 'PUT',
+      accountId,
+      accessKeyId,
+      secretAccessKey,
+      canonicalUri,
+      payload: buffer,
+      extraHeaders: {
+        'Content-Type': contentType,
+        'Cache-Control': cacheControl,
+      },
     },
-  });
-
-  const uploadRes = await fetch(signed.url, {
-    method: 'PUT',
-    headers: signed.headers,
-    body: new Uint8Array(buffer),
-  });
+    30000
+  );
 
   if (!uploadRes.ok) {
     const detail = await uploadRes.text().catch(() => '');
-    throw new Error(`Cloudflare R2 upload failed (HTTP ${uploadRes.status})${detail ? `: ${detail.slice(0, 140)}` : ''}`);
+    const parsedErr = formatR2ErrorDetail('Cloudflare R2 upload failed', uploadRes.status, detail);
+    throw new Error(parsedErr.message);
   }
 
   return {
@@ -934,20 +1049,18 @@ export async function getR2VaultBackupStatus(): Promise<R2VaultStatus> {
   }
 
   const canonicalUri = `/${coords.bucket}/${coords.objectKey}`;
-  const signed = signR2Request({
-    method: 'HEAD',
-    accountId: coords.accountId,
-    accessKeyId: coords.accessKeyId,
-    secretAccessKey: coords.secretAccessKey,
-    canonicalUri,
-  });
 
   try {
-    const res = await fetch(signed.url, {
-      method: 'HEAD',
-      headers: signed.headers,
-      signal: AbortSignal.timeout(10000),
-    });
+    const res = await fetchSignedR2Request(
+      {
+        method: 'HEAD',
+        accountId: coords.accountId,
+        accessKeyId: coords.accessKeyId,
+        secretAccessKey: coords.secretAccessKey,
+        canonicalUri,
+      },
+      10000
+    );
     if (res.status === 404) {
       return {
         configured: true,
@@ -960,6 +1073,10 @@ export async function getR2VaultBackupStatus(): Promise<R2VaultStatus> {
       };
     }
     if (!res.ok) {
+      const detailText =
+        res.status === 403 || res.status === 401
+          ? 'Cloudflare R2 rejected credentials (HTTP 403). Verify R2_ACCESS_KEY_ID and R2_SECRET_ACCESS_KEY (use S3 Access Key + Secret Access Key).'
+          : `Cloudflare R2 returned HTTP ${res.status} while checking vault status.`;
       return {
         configured: true,
         bucket: coords.bucket,
@@ -967,7 +1084,7 @@ export async function getR2VaultBackupStatus(): Promise<R2VaultStatus> {
         lastModified: null,
         sizeBytes: null,
         encrypted: true,
-        detail: `Cloudflare R2 returned HTTP ${res.status} while checking vault status.`,
+        detail: detailText,
       };
     }
     const lastModHeader = res.headers.get('last-modified');
@@ -1020,29 +1137,29 @@ export async function saveEncryptedVaultToR2<T>(snapshot: T): Promise<R2VaultSav
   const payloadBuf = Buffer.from(JSON.stringify(envelope), 'utf8');
 
   const canonicalUri = `/${coords.bucket}/${coords.objectKey}`;
-  const signed = signR2Request({
-    method: 'PUT',
-    accountId: coords.accountId,
-    accessKeyId: coords.accessKeyId,
-    secretAccessKey: coords.secretAccessKey,
-    canonicalUri,
-    payload: payloadBuf,
-    extraHeaders: {
-      'Content-Type': 'application/octet-stream',
-      'Cache-Control': 'no-store',
+  const res = await fetchSignedR2Request(
+    {
+      method: 'PUT',
+      accountId: coords.accountId,
+      accessKeyId: coords.accessKeyId,
+      secretAccessKey: coords.secretAccessKey,
+      canonicalUri,
+      payload: payloadBuf,
+      extraHeaders: {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      },
     },
-  });
-
-  const res = await fetch(signed.url, {
-    method: 'PUT',
-    headers: signed.headers,
-    body: new Uint8Array(payloadBuf),
-    signal: AbortSignal.timeout(15000),
-  });
+    15000
+  );
 
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
-    throw new Error(`Cloudflare R2 vault save failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+    const parsedErr = formatR2ErrorDetail('Cloudflare R2 vault save failed', res.status, detail);
+    if (parsedErr.isAuthError) {
+      r2VaultAuthSuspendedReason = parsedErr.code || `HTTP ${res.status}`;
+    }
+    throw new Error(parsedErr.message);
   }
 
   return {
@@ -1053,33 +1170,39 @@ export async function saveEncryptedVaultToR2<T>(snapshot: T): Promise<R2VaultSav
   };
 }
 
-export async function loadEncryptedVaultFromR2<T>(): Promise<R2VaultLoadResult<T> | null> {
+export async function loadEncryptedVaultFromR2<T>(options?: {
+  silentOnAuthError?: boolean;
+}): Promise<R2VaultLoadResult<T> | null> {
   const coords = getR2VaultCoordinates();
   if (!coords) {
     return null;
   }
 
   const canonicalUri = `/${coords.bucket}/${coords.objectKey}`;
-  const signed = signR2Request({
-    method: 'GET',
-    accountId: coords.accountId,
-    accessKeyId: coords.accessKeyId,
-    secretAccessKey: coords.secretAccessKey,
-    canonicalUri,
-  });
-
-  const res = await fetch(signed.url, {
-    method: 'GET',
-    headers: signed.headers,
-    signal: AbortSignal.timeout(15000),
-  });
+  const res = await fetchSignedR2Request(
+    {
+      method: 'GET',
+      accountId: coords.accountId,
+      accessKeyId: coords.accessKeyId,
+      secretAccessKey: coords.secretAccessKey,
+      canonicalUri,
+    },
+    15000
+  );
 
   if (res.status === 404) {
     return null;
   }
   if (!res.ok) {
     const detail = await res.text().catch(() => '');
-    throw new Error(`Cloudflare R2 vault load failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+    const parsedErr = formatR2ErrorDetail('Cloudflare R2 vault load failed', res.status, detail);
+    if (parsedErr.isAuthError) {
+      r2VaultAuthSuspendedReason = parsedErr.code || `HTTP ${res.status}`;
+      if (options?.silentOnAuthError) {
+        return null;
+      }
+    }
+    throw new Error(parsedErr.message);
   }
 
   const rawText = await res.text();
@@ -1108,5 +1231,386 @@ export async function loadEncryptedVaultFromR2<T>(): Promise<R2VaultLoadResult<T
     sizeBytes: Buffer.byteLength(rawText, 'utf8'),
   };
 }
+
+// ---- USER DIARY CLOUDFLARE R2 STORAGE (ENCRYPTED SNAPSHOTS + PRIVATE DIARY FILES) ----
+
+const R2_DIARY_MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB per diary file
+
+const R2_DIARY_MIME_MAP: Record<string, { ext: string; mime: string }> = {
+  'text/plain': { ext: '.txt', mime: 'text/plain; charset=utf-8' },
+  'text/markdown': { ext: '.md', mime: 'text/markdown; charset=utf-8' },
+  'text/csv': { ext: '.csv', mime: 'text/csv; charset=utf-8' },
+  'text/html': { ext: '.html', mime: 'text/html; charset=utf-8' },
+  'application/json': { ext: '.json', mime: 'application/json; charset=utf-8' },
+  'application/pdf': { ext: '.pdf', mime: 'application/pdf' },
+  'application/msword': { ext: '.doc', mime: 'application/msword' },
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': {
+    ext: '.docx',
+    mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  },
+  'application/vnd.ms-excel': { ext: '.xls', mime: 'application/vnd.ms-excel' },
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': {
+    ext: '.xlsx',
+    mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  },
+  'application/vnd.ms-powerpoint': { ext: '.ppt', mime: 'application/vnd.ms-powerpoint' },
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': {
+    ext: '.pptx',
+    mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  },
+  'application/rtf': { ext: '.rtf', mime: 'application/rtf' },
+  'application/zip': { ext: '.zip', mime: 'application/zip' },
+  'application/x-zip-compressed': { ext: '.zip', mime: 'application/zip' },
+  'image/jpeg': { ext: '.jpg', mime: 'image/jpeg' },
+  'image/jpg': { ext: '.jpg', mime: 'image/jpeg' },
+  'image/png': { ext: '.png', mime: 'image/png' },
+  'image/webp': { ext: '.webp', mime: 'image/webp' },
+  'image/gif': { ext: '.gif', mime: 'image/gif' },
+  'audio/mpeg': { ext: '.mp3', mime: 'audio/mpeg' },
+  'audio/mp3': { ext: '.mp3', mime: 'audio/mpeg' },
+  'audio/wav': { ext: '.wav', mime: 'audio/wav' },
+  'audio/mp4': { ext: '.m4a', mime: 'audio/mp4' },
+  'audio/ogg': { ext: '.ogg', mime: 'audio/ogg' },
+  'audio/webm': { ext: '.webm', mime: 'audio/webm' },
+  'video/mp4': { ext: '.mp4', mime: 'video/mp4' },
+  'video/webm': { ext: '.webm', mime: 'video/webm' },
+};
+
+const R2_DIARY_EXT_FALLBACK: Record<string, { ext: string; mime: string }> = {
+  txt: { ext: '.txt', mime: 'text/plain; charset=utf-8' },
+  md: { ext: '.md', mime: 'text/markdown; charset=utf-8' },
+  csv: { ext: '.csv', mime: 'text/csv; charset=utf-8' },
+  html: { ext: '.html', mime: 'text/html; charset=utf-8' },
+  json: { ext: '.json', mime: 'application/json; charset=utf-8' },
+  pdf: { ext: '.pdf', mime: 'application/pdf' },
+  doc: { ext: '.doc', mime: 'application/msword' },
+  docx: { ext: '.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+  xls: { ext: '.xls', mime: 'application/vnd.ms-excel' },
+  xlsx: { ext: '.xlsx', mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
+  ppt: { ext: '.ppt', mime: 'application/vnd.ms-powerpoint' },
+  pptx: { ext: '.pptx', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' },
+  rtf: { ext: '.rtf', mime: 'application/rtf' },
+  zip: { ext: '.zip', mime: 'application/zip' },
+  jpg: { ext: '.jpg', mime: 'image/jpeg' },
+  jpeg: { ext: '.jpg', mime: 'image/jpeg' },
+  png: { ext: '.png', mime: 'image/png' },
+  webp: { ext: '.webp', mime: 'image/webp' },
+  gif: { ext: '.gif', mime: 'image/gif' },
+  mp3: { ext: '.mp3', mime: 'audio/mpeg' },
+  wav: { ext: '.wav', mime: 'audio/wav' },
+  m4a: { ext: '.m4a', mime: 'audio/mp4' },
+  ogg: { ext: '.ogg', mime: 'audio/ogg' },
+  mp4: { ext: '.mp4', mime: 'video/mp4' },
+  webm: { ext: '.webm', mime: 'video/webm' },
+};
+
+export function resolveDiaryFileSpec(
+  rawMimeType: string,
+  originalFileName?: string
+): { ext: string; mime: string } | null {
+  const normalized = normalizeMediaMime(rawMimeType || '').toLowerCase();
+  if (normalized && R2_DIARY_MIME_MAP[normalized]) {
+    return R2_DIARY_MIME_MAP[normalized];
+  }
+  const ext = (originalFileName || '').split('.').pop()?.toLowerCase() || '';
+  if (ext && R2_DIARY_EXT_FALLBACK[ext]) {
+    return R2_DIARY_EXT_FALLBACK[ext];
+  }
+  return null;
+}
+
+function getUserDiaryR2Coordinates(userId: string): {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucket: string;
+  userHash: string;
+  snapshotObjectKey: string;
+  encKey: Buffer;
+} | null {
+  const accountId = getValidatedR2AccountId();
+  const accessKeyId = getR2AccessKeyId();
+  const secretAccessKey = getR2SecretAccessKey();
+  const bucket = getSanitizedR2Bucket();
+  if (!accountId || !accessKeyId || !secretAccessKey || !userId) {
+    return null;
+  }
+  const secretMaterial = stripOuterQuotes(process.env.R2_VAULT_ENCRYPTION_KEY || '') || secretAccessKey;
+  const userHash = crypto
+    .createHmac('sha256', Buffer.from(secretMaterial, 'utf8'))
+    .update(`choy-diary-user-v1:${userId}`, 'utf8')
+    .digest('hex')
+    .slice(0, 24);
+  const encKey = crypto
+    .createHmac('sha256', Buffer.from(secretMaterial, 'utf8'))
+    .update(`choy-diary-aes256-v1:${accountId}:${bucket}:${userId}`, 'utf8')
+    .digest();
+
+  return {
+    accountId,
+    accessKeyId,
+    secretAccessKey,
+    bucket,
+    userHash,
+    snapshotObjectKey: `_private_vault/diary_${userHash}.enc`,
+    encKey,
+  };
+}
+
+export function isR2DiaryConfigured(): boolean {
+  return Boolean(getValidatedR2AccountId() && getR2AccessKeyId() && getR2SecretAccessKey());
+}
+
+export function getR2DiaryBucket(): string {
+  return getSanitizedR2Bucket();
+}
+
+export async function saveEncryptedDiaryToR2<T>(
+  userId: string,
+  snapshot: T
+): Promise<{ savedAt: string; sizeBytes: number; bucket: string; key: string }> {
+  const coords = getUserDiaryR2Coordinates(userId);
+  if (!coords) {
+    throw new Error('Cloudflare R2 is not configured on this server.');
+  }
+
+  const savedAt = new Date().toISOString();
+  const plaintext = Buffer.from(JSON.stringify(snapshot), 'utf8');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', coords.encKey, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+
+  const envelope: EncryptedVaultEnvelope = {
+    v: 1,
+    alg: 'aes-256-gcm',
+    savedAt,
+    iv: iv.toString('base64'),
+    tag: authTag.toString('base64'),
+    ciphertext: encrypted.toString('base64'),
+  };
+  const payloadBuf = Buffer.from(JSON.stringify(envelope), 'utf8');
+
+  const canonicalUri = `/${coords.bucket}/${coords.snapshotObjectKey}`;
+  const signed = signR2Request({
+    method: 'PUT',
+    accountId: coords.accountId,
+    accessKeyId: coords.accessKeyId,
+    secretAccessKey: coords.secretAccessKey,
+    canonicalUri,
+    payload: payloadBuf,
+    extraHeaders: {
+      'Content-Type': 'application/octet-stream',
+      'Cache-Control': 'no-store',
+    },
+  });
+
+  const res = await fetch(signed.url, {
+    method: 'PUT',
+    headers: signed.headers,
+    body: new Uint8Array(payloadBuf),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Cloudflare R2 diary save failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+  }
+
+  return {
+    savedAt,
+    sizeBytes: payloadBuf.length,
+    bucket: coords.bucket,
+    key: coords.snapshotObjectKey,
+  };
+}
+
+export async function loadEncryptedDiaryFromR2<T>(
+  userId: string
+): Promise<{ snapshot: T; savedAt: string; sizeBytes: number; bucket: string } | null> {
+  const coords = getUserDiaryR2Coordinates(userId);
+  if (!coords) {
+    return null;
+  }
+
+  const canonicalUri = `/${coords.bucket}/${coords.snapshotObjectKey}`;
+  const signed = signR2Request({
+    method: 'GET',
+    accountId: coords.accountId,
+    accessKeyId: coords.accessKeyId,
+    secretAccessKey: coords.secretAccessKey,
+    canonicalUri,
+  });
+
+  const res = await fetch(signed.url, {
+    method: 'GET',
+    headers: signed.headers,
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Cloudflare R2 diary load failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+  }
+
+  const rawText = await res.text();
+  const envelope = JSON.parse(rawText) as Partial<EncryptedVaultEnvelope>;
+  if (
+    envelope.v !== 1 ||
+    envelope.alg !== 'aes-256-gcm' ||
+    typeof envelope.iv !== 'string' ||
+    typeof envelope.tag !== 'string' ||
+    typeof envelope.ciphertext !== 'string'
+  ) {
+    throw new Error('Encrypted R2 diary snapshot format is invalid.');
+  }
+
+  const iv = Buffer.from(envelope.iv, 'base64');
+  const tag = Buffer.from(envelope.tag, 'base64');
+  const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', coords.encKey, iv);
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+  const snapshot = JSON.parse(decrypted) as T;
+
+  return {
+    snapshot,
+    savedAt: typeof envelope.savedAt === 'string' ? envelope.savedAt : new Date().toISOString(),
+    sizeBytes: Buffer.byteLength(rawText, 'utf8'),
+    bucket: coords.bucket,
+  };
+}
+
+const SAFE_DIARY_R2_OBJECT_REGEX =
+  /^_private_vault\/diary_files\/[a-f0-9]{24}\/[a-zA-Z0-9_-]+\.[a-z0-9]{1,8}$/;
+
+export async function uploadDiaryFileToR2(
+  userId: string,
+  buffer: Buffer,
+  rawMimeType: string,
+  originalFileName: string
+): Promise<{
+  fileId: string;
+  objectKey: string;
+  bucket: string;
+  mimeType: string;
+  sizeBytes: number;
+}> {
+  const coords = getUserDiaryR2Coordinates(userId);
+  if (!coords) {
+    throw new Error('Cloudflare R2 is not configured on this server.');
+  }
+  if (!buffer || buffer.length === 0) {
+    throw new Error('Cannot upload an empty diary file.');
+  }
+  if (buffer.length > R2_DIARY_MAX_FILE_BYTES) {
+    throw new Error('Diary file exceeds maximum 25 MB limit.');
+  }
+  const spec = resolveDiaryFileSpec(rawMimeType, originalFileName);
+  if (!spec) {
+    throw new Error(
+      'Unsupported diary file format. Allowed: TXT, MD, CSV, JSON, PDF, DOC/DOCX, XLS/XLSX, PPT/PPTX, RTF, ZIP, images, audio, and MP4/WebM video.'
+    );
+  }
+
+  const fileId = `df_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+  const objectKey = `_private_vault/diary_files/${coords.userHash}/${fileId}${spec.ext}`;
+  const canonicalUri = `/${coords.bucket}/${objectKey}`;
+
+  const signed = signR2Request({
+    method: 'PUT',
+    accountId: coords.accountId,
+    accessKeyId: coords.accessKeyId,
+    secretAccessKey: coords.secretAccessKey,
+    canonicalUri,
+    payload: buffer,
+    extraHeaders: {
+      'Content-Type': spec.mime,
+      'Cache-Control': 'private, no-store',
+    },
+  });
+
+  const res = await fetch(signed.url, {
+    method: 'PUT',
+    headers: signed.headers,
+    body: new Uint8Array(buffer),
+    signal: AbortSignal.timeout(30000),
+  });
+
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`Cloudflare R2 diary file upload failed (HTTP ${res.status})${detail ? `: ${detail.slice(0, 120)}` : ''}`);
+  }
+
+  return {
+    fileId,
+    objectKey,
+    bucket: coords.bucket,
+    mimeType: spec.mime,
+    sizeBytes: buffer.length,
+  };
+}
+
+export async function fetchDiaryFileFromR2(objectKey: string): Promise<globalThis.Response | null> {
+  if (!SAFE_DIARY_R2_OBJECT_REGEX.test(objectKey)) {
+    return null;
+  }
+  const accountId = getValidatedR2AccountId();
+  const accessKeyId = getR2AccessKeyId();
+  const secretAccessKey = getR2SecretAccessKey();
+  const bucket = getSanitizedR2Bucket();
+  if (!accountId || !accessKeyId || !secretAccessKey) {
+    return null;
+  }
+
+  const canonicalUri = `/${bucket}/${objectKey}`;
+  const signed = signR2Request({
+    method: 'GET',
+    accountId,
+    accessKeyId,
+    secretAccessKey,
+    canonicalUri,
+  });
+
+  return fetch(signed.url, {
+    method: 'GET',
+    headers: signed.headers,
+    signal: AbortSignal.timeout(30000),
+  });
+}
+
+export async function deleteDiaryFileFromR2(objectKey: string): Promise<boolean> {
+  if (!SAFE_DIARY_R2_OBJECT_REGEX.test(objectKey)) {
+    return false;
+  }
+  const accountId = getValidatedR2AccountId();
+  const accessKeyId = getR2AccessKeyId();
+  const secretAccessKey = getR2SecretAccessKey();
+  const bucket = getSanitizedR2Bucket();
+  if (!accountId || !accessKeyId || !secretAccessKey) {
+    return false;
+  }
+
+  const canonicalUri = `/${bucket}/${objectKey}`;
+  const signed = signR2Request({
+    method: 'DELETE',
+    accountId,
+    accessKeyId,
+    secretAccessKey,
+    canonicalUri,
+  });
+
+  const res = await fetch(signed.url, {
+    method: 'DELETE',
+    headers: signed.headers,
+    signal: AbortSignal.timeout(15000),
+  });
+
+  return res.ok || res.status === 404;
+}
+
 
 

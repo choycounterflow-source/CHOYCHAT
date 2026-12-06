@@ -1,4 +1,7 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
+import { SemaphoreOtpBox } from './SemaphoreOtpBox';
+import { SubscriptionCrownBadge, isSubscriptionActive } from './SubscriptionCrownBadge';
+import { DailyCheckinAndBadgesCard } from './DailyCheckinAndBadgesCard';
 import {
   Award,
   BadgeCheck,
@@ -49,7 +52,20 @@ import {
   MapPin,
   Phone,
   Settings2,
+  Lock,
+  KeyRound,
+  Zap,
+  Receipt,
+  ReceiptText,
 } from 'lucide-react';
+import { WalletPinLockGate } from './WalletPinLockGate';
+import { WalletBiometricSettingsCard } from './WalletBiometricSettingsCard';
+import { BusinessInvoicingPanel } from './BusinessInvoicingPanel';
+import { SavedPostsSection, type SavedFeedPostItem } from './SavedPostsSection';
+import { FlashDealsAndVouchersBar, getFlashDiscountedAmount } from './FlashDealsAndVouchersBar';
+import { LiveOrderTrackerCard } from './LiveOrderTrackerCard';
+import { TransactionReceiptModal, type TransactionReceiptData } from './TransactionReceiptModal';
+import type { WalletActionResponse } from '../utils/walletBiometrics';
 import {
   ResponsiveContainer,
   BarChart,
@@ -109,12 +125,20 @@ export interface UserDashboardData {
   coverPhotoUrl?: string;
   mediaFolders?: UserMediaFolder[];
   hasWithdrawalPin?: boolean;
+  hasWalletPin?: boolean;
+  walletPinLockEnabled?: boolean;
+  hasWalletBiometric?: boolean;
+  walletBiometricEnabled?: boolean;
+  walletBiometricCredentialId?: string;
+  walletBiometricDeviceLabel?: string;
+  walletBiometricEnrolledAt?: string;
+  bookmarkedPostIds?: string[];
   withdrawalRequests?: UserWithdrawalRequest[];
   walletBalance: number;
   choyWalletBalance: number;
   choyProActive: boolean;
   choyProActivatedAt?: string;
-  subscriptionPlan: 'free' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
+  subscriptionPlan: 'free' | 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
   subscriptionStatus: 'active' | 'trialing' | 'inactive' | 'cancelled';
   subscriptionAutoRenew: boolean;
   subscriptionRenewAt?: string;
@@ -123,7 +147,6 @@ export interface UserDashboardData {
   subscriptionPaymentLabel?: string;
   dtrSubscription?: Record<string, unknown>;
   dtrEmployees?: Array<Record<string, unknown>>;
-  lastDailyClaimAt?: string;
   rulesAcceptedAt?: string;
   acknowledgmentSignedName?: string;
   acknowledgmentSignedAt?: string;
@@ -139,6 +162,20 @@ export interface UserDashboardData {
   kycReviewedBy?: string;
   kycReviewedAt?: string;
   kycRejectionReason?: string;
+  dailyCheckinDay?: number;
+  lastCheckinDate?: string;
+  profileRewardClaimed?: boolean;
+  age18ConfirmedAt?: string;
+  claimedLevelPasses?: number[];
+  claimedSymbols?: string[];
+  mysteryBonusClaimed?: boolean;
+  firstFoodOrderClaimed?: boolean;
+  firstInvestClaimed?: boolean;
+  firstLoanClaimed?: boolean;
+  firstAddMusicClaimed?: boolean;
+  storyReactionDate?: string;
+  storyReactionCount?: number;
+  storyRewardedPostIds?: string[];
   transactions: UserWalletTx[];
   updatedAt: string;
 }
@@ -152,6 +189,10 @@ export interface MarketplaceItem {
   imageUrl?: string;
   stock: number;
   sellerName: string;
+  sellerUserId?: string;
+  isMemberListing?: boolean;
+  flashDealPercent?: number;
+  flashDealEndsAt?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -159,6 +200,7 @@ export interface MarketplaceItem {
 
 export type UserDashboardTabId =
   | 'dashboard'
+  | 'saved'
   | 'profile'
   | 'user_created_name'
   | 'messages'
@@ -170,7 +212,8 @@ export type UserDashboardTabId =
   | 'subscription'
   | 'rules'
   | 'acknowledgment'
-  | 'marketplace';
+  | 'marketplace'
+  | 'business_invoices';
 
 export interface DashboardUserInfo {
   id: string;
@@ -227,6 +270,19 @@ interface UserDashboardSectionProps {
   onDashboardUpdated?: (next: UserDashboardData) => void;
   choyProgramsConfig?: ChoyProgramsConfig;
   onOpenAdminChoySetup?: (tab: AdminChoySetupTab) => void;
+  onOpenChoyStore?: () => void;
+  authToken?: string | null;
+  posts?: SavedFeedPostItem[];
+  onToggleBookmarkPost?: (postId: string, mode?: 'toggle' | 'remove') => void;
+  onClearAllBookmarks?: () => void;
+  onTogglePostLike?: (postId: string) => void;
+  onSharePostById?: (postId: string) => void;
+  onZoomImage?: (url: string) => void;
+  isWalletUnlocked?: boolean;
+  onWalletUnlocked?: () => void;
+  onLockWallet?: () => void;
+  onWalletPinAction?: (payload: Record<string, unknown>) => Promise<WalletActionResponse>;
+  onOpenSupportChat?: (orderRef: string) => void;
 }
 
 export function buildAdminProfileCopyText(
@@ -241,15 +297,15 @@ export function buildAdminProfileCopyText(
     `Created Name (Public Show): ${user.name} (${handle})`,
     `Public Visibility: ${dashboard.publicShowName ? 'PUBLIC SHOW ON' : 'HIDDEN'}`,
     `Phone: ${user.phone}`,
-    `Role: ${user.role.toUpperCase()}`,
-    `Status: ${user.status.toUpperCase()}`,
+    `Role: ${String(user.role || 'member').toUpperCase()}`,
+    `Status: ${String(user.status || 'active').toUpperCase()}`,
   ];
   if (user.role === 'admin') {
     lines.push(`Newsfeed Channel: ${newsfeedLabel}`);
   }
   lines.push(
     `Choy Pro: ${dashboard.choyProActive ? 'ACTIVE' : 'STANDARD'}`,
-    `Subscription: ${formatPlanLabel(dashboard.subscriptionPlan)} (${dashboard.subscriptionStatus.toUpperCase()})`,
+    `Subscription: ${formatPlanLabel(dashboard.subscriptionPlan)} (${String(dashboard.subscriptionStatus || 'none').toUpperCase()})`,
     `Wallet Balance: PHP ${dashboard.walletBalance.toFixed(2)}`,
     `Choy Wallet: ${dashboard.choyWalletBalance.toFixed(2)} CHOY`,
     `Rules Accepted: ${dashboard.rulesAcceptedAt ? new Date(dashboard.rulesAcceptedAt).toLocaleString() : 'Pending'}`,
@@ -264,9 +320,10 @@ export function buildAdminProfileCopyText(
 }
 
 export function formatPlanLabel(plan: UserDashboardData['subscriptionPlan']): string {
-  if (plan === 'choy_pro_monthly') return 'Choy Pro Monthly';
-  if (plan === 'choy_pro_annual') return 'Choy Pro Annual';
-  if (plan === 'vip_supporter') return 'VIP Supporter';
+  if (plan === 'starter') return 'Starter Plan';
+  if (plan === 'choy_pro_monthly') return 'Pro Plan';
+  if (plan === 'choy_pro_annual') return 'Pro Annual';
+  if (plan === 'vip_supporter') return 'Enterprise Plan';
   return 'Free Starter';
 }
 
@@ -356,6 +413,19 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   onDashboardUpdated,
   choyProgramsConfig,
   onOpenAdminChoySetup,
+  onOpenChoyStore,
+  authToken,
+  posts = [],
+  onToggleBookmarkPost,
+  onClearAllBookmarks,
+  onTogglePostLike,
+  onSharePostById,
+  onZoomImage,
+  isWalletUnlocked = false,
+  onWalletUnlocked,
+  onLockWallet,
+  onWalletPinAction,
+  onOpenSupportChat,
 }) => {
   const [nameInput, setNameInput] = useState(currentUser.name);
   const [nameSaving, setNameSaving] = useState(false);
@@ -371,8 +441,75 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   const [newWithdrawalPin, setNewWithdrawalPin] = useState('');
   const [confirmWithdrawalPin, setConfirmWithdrawalPin] = useState('');
   const [showChangeWithdrawPin, setShowChangeWithdrawPin] = useState(false);
+  const [showWalletLockPanel, setShowWalletLockPanel] = useState(false);
+  const [currWalletLockPin, setCurrWalletLockPin] = useState('');
+  const [nextWalletLockPin, setNextWalletLockPin] = useState('');
+  const [confirmWalletLockPin, setConfirmWalletLockPin] = useState('');
+  const [disableLockPin, setDisableLockPin] = useState('');
+  const [walletLockBusy, setWalletLockBusy] = useState(false);
+  const [walletLockMsg, setWalletLockMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  const [trialPlan, setTrialPlan] = useState<'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter'>('choy_pro_monthly');
+  const [withdrawOtpToken, setWithdrawOtpToken] = useState<string | null>(null);
+  const [withdrawOtpRequired, setWithdrawOtpRequired] = useState(false);
+  const [withdrawOtpReset, setWithdrawOtpReset] = useState(0);
+
+  const [subOtpToken, setSubOtpToken] = useState<string | null>(null);
+  const [subOtpRequired, setSubOtpRequired] = useState(false);
+  const [subOtpReset, setSubOtpReset] = useState(0);
+
+  const handleWithdrawOtpStatus = useCallback(
+    ({ configured, verifiedToken }: { configured: boolean; verifiedToken: string | null }) => {
+      setWithdrawOtpRequired(configured);
+      setWithdrawOtpToken(verifiedToken);
+    },
+    []
+  );
+
+  const handleSubOtpStatus = useCallback(
+    ({ configured, verifiedToken }: { configured: boolean; verifiedToken: string | null }) => {
+      setSubOtpRequired(configured);
+      setSubOtpToken(verifiedToken);
+    },
+    []
+  );
+
+  const [stripeSubPlanBusy, setStripeSubPlanBusy] = useState<string | null>(null);
+  const [stripeSubError, setStripeSubError] = useState<string | null>(null);
+
+  const handleStartStripeSubscriptionCheckout = useCallback(
+    async (planId: string, promoCode?: string) => {
+      setStripeSubError(null);
+      setStripeSubPlanBusy(planId);
+      try {
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (authToken) headers.Authorization = `Bearer ${authToken}`;
+        const res = await fetch('/api/choy/subscription/stripe-checkout', {
+          method: 'POST',
+          credentials: 'include',
+          headers,
+          body: JSON.stringify({
+            plan: planId,
+            promoCode: promoCode?.trim() || undefined,
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { checkoutUrl?: string; error?: string };
+        if (!res.ok || !data.checkoutUrl) {
+          throw new Error(data.error || 'Could not start Stripe Subscription Checkout.');
+        }
+        window.location.assign(data.checkoutUrl);
+      } catch (err: unknown) {
+        setStripeSubError(err instanceof Error ? err.message : 'Stripe Checkout failed.');
+      } finally {
+        setStripeSubPlanBusy(null);
+      }
+    },
+    [authToken]
+  );
+
+  const [trialPlan, setTrialPlan] = useState<'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter'>('choy_pro_monthly');
   const [trialPayMethod, setTrialPayMethod] = useState<'stripe_card' | 'gcash'>('stripe_card');
   const [trialCardHolder, setTrialCardHolder] = useState(currentUser.name);
   const [trialCardLast4, setTrialCardLast4] = useState('');
@@ -381,10 +518,14 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   const [transferRecipientId, setTransferRecipientId] = useState('');
   const [transferAmount, setTransferAmount] = useState('50');
   const [transferNote, setTransferNote] = useState('');
+  const [walletTransferPin, setWalletTransferPin] = useState('');
 
   const [convertAmount, setConvertAmount] = useState('50');
+  const [redeemChoyAmount, setRedeemChoyAmount] = useState('100');
   const [choyTransferRecipientId, setChoyTransferRecipientId] = useState('');
   const [choyTransferAmount, setChoyTransferAmount] = useState('25');
+  const [choyTransferPin, setChoyTransferPin] = useState('');
+  const [selectedHistoryReceipt, setSelectedHistoryReceipt] = useState<TransactionReceiptData | null>(null);
 
   const [signNameDraft, setSignNameDraft] = useState(dashboard.acknowledgmentSignedName || currentUser.name);
   const [copiedSummary, setCopiedSummary] = useState(false);
@@ -412,6 +553,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   const [uploadingItemImage, setUploadingItemImage] = React.useState(false);
   const [checkoutError, setCheckoutError] = React.useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = React.useState<string | null>(null);
+  const [adminOrderRiders, setAdminOrderRiders] = React.useState<Record<string, { riderName?: string; etaMinutes?: string }>>({});
   const [promoCodeInput, setPromoCodeInput] = React.useState('');
 
   const programsCfg = choyProgramsConfig || DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG;
@@ -420,7 +562,10 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   const marketplacePromos = activePromos.filter((p) => p.appliesTo === 'all' || p.appliesTo === 'marketplace');
 
   const deliveryFee = deliveryDistanceKm <= 2 ? 25 : deliveryDistanceKm <= 5 ? 40 : deliveryDistanceKm <= 8 ? 65 : 90;
-  const itemsSubtotal = cartItems.reduce((acc, ci) => acc + (ci.item.price * ci.quantity), 0);
+  const itemsSubtotal = cartItems.reduce((acc, ci) => {
+    const unit = getFlashDiscountedAmount(ci.item.price, ci.item.flashDealPercent, ci.item.flashDealEndsAt, false).finalAmount;
+    return acc + unit * ci.quantity;
+  }, 0);
   const totalCartAmount = Math.round((itemsSubtotal + deliveryFee) * 100) / 100;
 
   React.useEffect(() => {
@@ -558,11 +703,18 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   const handleUpdateOrderStatus = async (orderId: string, status: string) => {
     try {
       setUpdatingOrderId(orderId);
+      const riderMeta = adminOrderRiders[orderId];
+      const parsedEta = riderMeta?.etaMinutes !== undefined && riderMeta.etaMinutes !== '' ? Number(riderMeta.etaMinutes) : undefined;
       const res = await fetch('/api/marketplace/orders/status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ orderId, status }),
+        body: JSON.stringify({
+          orderId,
+          status,
+          riderName: riderMeta?.riderName?.trim() || undefined,
+          etaMinutes: Number.isFinite(parsedEta) ? parsedEta : undefined,
+        }),
       });
       const data = await res.json();
       if (res.ok && Array.isArray(data.orders)) {
@@ -575,6 +727,67 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
       setMarketNotice(err instanceof Error ? err.message : 'Failed to update order status.');
     } finally {
       setUpdatingOrderId(null);
+    }
+  };
+
+  const handleConfirmOrderReceipt = async (orderId: string) => {
+    try {
+      setUpdatingOrderId(orderId);
+      const res = await fetch('/api/marketplace/orders/confirm-receipt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ orderId }),
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.orders)) {
+        setMarketplaceOrders(data.orders);
+        setMarketNotice(
+          Number(data.releasedAmount || 0) > 0
+            ? `Order #${orderId.slice(-6)} received! Escrow released to Seller.`
+            : `Order #${orderId.slice(-6)} marked as received!`
+        );
+      } else {
+        setMarketNotice(data.error || 'Failed to confirm order receipt.');
+      }
+    } catch (err: unknown) {
+      setMarketNotice(err instanceof Error ? err.message : 'Failed to confirm receipt.');
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const handleToggleMarketFlashDeal = async (item: MarketplaceItem) => {
+    const activeFlash = getFlashDiscountedAmount(item.price, item.flashDealPercent, item.flashDealEndsAt, false);
+    const nextPct = activeFlash.isFlashActive ? 0 : 20;
+    try {
+      setMarketLoading(true);
+      const res = await fetch('/api/choy/flash-deals/toggle', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          target: 'marketplace',
+          itemId: item.id,
+          flashDealPercent: nextPct,
+          durationHours: 12,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.items)) {
+        setMarketItems(data.items);
+        setMarketNotice(
+          nextPct > 0
+            ? `Flash Deal (-20% for 12h) activated on ${item.title}!`
+            : `Flash Deal ended on ${item.title}.`
+        );
+      } else {
+        setMarketNotice(data.error || 'Failed to toggle Flash Deal.');
+      }
+    } catch (err: unknown) {
+      setMarketNotice(err instanceof Error ? err.message : 'Failed to toggle Flash Deal.');
+    } finally {
+      setMarketLoading(false);
     }
   };
 
@@ -615,6 +828,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   const handleSaveMarketplaceItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingItem || !editingItem.title) return;
+    const isP2PSave = Boolean(editingItem.isMemberListing) || currentUser.role !== 'admin';
     try {
       setMarketLoading(true);
       const res = await fetch('/api/marketplace/items', {
@@ -622,7 +836,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          action: 'save',
+          action: isP2PSave ? 'member_save' : 'save',
           id: editingItem.id,
           category: editingItem.category || 'food',
           title: editingItem.title,
@@ -630,7 +844,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
           price: Number(editingItem.price) || 0,
           imageUrl: editingItem.imageUrl || '',
           stock: Number(editingItem.stock) || 100,
-          sellerName: editingItem.sellerName || 'Choy Store',
+          sellerName: editingItem.sellerName || currentUser.name || 'Choy Store',
+          flashDealPercent: editingItem.flashDealPercent ?? 0,
         }),
       });
       const data = await res.json();
@@ -638,7 +853,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         setMarketItems(data.items);
         setIsEditItemModalOpen(false);
         setEditingItem(null);
-        setMarketNotice('Marketplace item saved successfully!');
+        setMarketNotice(isP2PSave ? 'P2P listing saved with Buyer Escrow Protection!' : 'Marketplace item saved successfully!');
       } else {
         setMarketNotice(data.error || 'Failed to save item');
       }
@@ -649,20 +864,24 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
     }
   };
 
-  const handleDeleteMarketplaceItem = async (itemId: string) => {
-    if (!window.confirm('Are you sure you want to delete this item?')) return;
+  const handleDeleteMarketplaceItem = async (itemId: string, isMemberListing?: boolean) => {
     try {
       setMarketLoading(true);
       const res = await fetch('/api/marketplace/items', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ action: 'delete', id: itemId }),
+        body: JSON.stringify({
+          action: isMemberListing && currentUser.role !== 'admin' ? 'member_delete' : 'delete',
+          id: itemId,
+        }),
       });
       const data = await res.json();
       if (res.ok && Array.isArray(data.items)) {
         setMarketItems(data.items);
         setMarketNotice('Item deleted successfully.');
+      } else {
+        setMarketNotice(data.error || 'Failed to delete item.');
       }
     } catch {
       // ignore
@@ -774,6 +993,23 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
     return null;
   }
 
+  // 1B. SAVED (BOOKMARKED NEWSFEED POSTS)
+  if (section === 'saved') {
+    return (
+      <SavedPostsSection
+        currentUserId={currentUser.id}
+        bookmarkedPostIds={Array.isArray(dashboard.bookmarkedPostIds) ? dashboard.bookmarkedPostIds : []}
+        posts={posts}
+        onToggleBookmark={(postId, mode) => onToggleBookmarkPost?.(postId, mode)}
+        onClearAllBookmarks={() => onClearAllBookmarks?.()}
+        onToggleLike={(postId) => onTogglePostLike?.(postId)}
+        onSharePost={(postId) => onSharePostById?.(postId)}
+        onZoomImage={(url) => onZoomImage?.(url)}
+        onOpenFeed={() => onNavigate('feed')}
+      />
+    );
+  }
+
   // 2. CREATED NAME (PUBLIC SHOW)
   if (section === 'user_created_name') {
     const handleSaveName = async (e: React.FormEvent) => {
@@ -852,10 +1088,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                   <span className="text-sm font-black text-emerald-950 dark:text-white">
                     {dashboard.publicShowName ? currentUser.name : 'Choy Member'}
                   </span>
-                  {dashboard.choyProActive && (
-                    <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black inline-flex items-center gap-0.5">
-                      <Crown className="w-2.5 h-2.5" /> PRO
-                    </span>
+                  {isSubscriptionActive(dashboard) && (
+                    <SubscriptionCrownBadge plan={dashboard.subscriptionPlan} size="xs" showLabel />
                   )}
                   <span className="px-1.5 py-0.5 rounded bg-emerald-200/80 dark:bg-emerald-800 text-emerald-900 dark:text-emerald-100 text-[9px] font-bold">
                     {dashboard.publicShowName ? 'Public Show' : 'Private'}
@@ -1056,25 +1290,273 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
 
   // 4. WALLET (CASH / PHP WALLET)
   if (section === 'wallet') {
+    const walletLockEnabled = dashboard.walletPinLockEnabled !== false;
+    if (walletLockEnabled && !isWalletUnlocked) {
+      return (
+        <WalletPinLockGate
+          walletLabel="Choy Wallet"
+          userName={currentUser.name}
+          hasWalletPin={Boolean(dashboard.hasWalletPin)}
+          hasWalletBiometric={Boolean(dashboard.hasWalletBiometric)}
+          walletBiometricEnabled={Boolean(dashboard.walletBiometricEnabled)}
+          walletBiometricCredentialId={dashboard.walletBiometricCredentialId}
+          walletBiometricDeviceLabel={dashboard.walletBiometricDeviceLabel}
+          onSubmitAction={async (payload) => {
+            if (onWalletPinAction) return onWalletPinAction(payload);
+            const ok = await onDashboardAction(payload);
+            return { ok };
+          }}
+          onUnlocked={() => onWalletUnlocked?.()}
+          onBack={() => onNavigate('feed')}
+        />
+      );
+    }
+
     const walletTxs = dashboard.transactions.filter((t) => t.walletType === 'wallet');
+    const walletBiometricActive = Boolean(dashboard.hasWalletBiometric && dashboard.walletBiometricEnabled);
     return (
       <div className="max-w-4xl mx-auto space-y-4">
         {renderSectionBackBar(
-          'Wallet',
-          'Manage your Cash Wallet balance, cash-in/cash-out, and send money to members',
+          'Choy Wallet',
+          'Manage your Choy Wallet (PHP) balance, cash-in/cash-out, and send money to members',
           <Wallet className="w-5 h-5" />
         )}
         {renderFeedbackBanner()}
 
-        <div className="bg-gradient-to-br from-emerald-600 to-teal-700 text-white rounded-2xl p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        {/* Wallet Security & Lock Strip */}
+        <div className="rounded-2xl bg-white dark:bg-[#0A1124] border border-slate-200 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-lg bg-[#2563EB]/12 dark:bg-[#2563EB]/20 text-[#2563EB] dark:text-sky-300 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                Wallet Security: {walletLockEnabled ? 'PIN Lock Active' : 'Paused'}
+                {walletBiometricActive ? ' · Biometric Unlock On' : ''}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {walletBiometricActive
+                  ? `Unlock with ${dashboard.walletBiometricDeviceLabel || 'Fingerprint / Face ID'} or your Wallet PIN.`
+                  : walletLockEnabled
+                  ? 'PIN required whenever opening Choy Wallet or Choy Coins.'
+                  : 'Re-enable PIN Lock anytime to protect wallet access.'}
+              </div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setShowWalletLockPanel((prev) => !prev);
+                setWalletLockMsg(null);
+              }}
+              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-[#2563EB] text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 transition whitespace-nowrap"
+            >
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
+              <span>{showWalletLockPanel ? 'Close Security' : 'PIN & Biometrics'}</span>
+            </button>
+            {walletLockEnabled && (
+              <button
+                type="button"
+                onClick={() => onLockWallet?.()}
+                className="px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap"
+              >
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>Lock Now</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Inline Wallet PIN Lock Settings Drawer */}
+        {showWalletLockPanel && (
+          <div className="rounded-2xl bg-white dark:bg-[#0A1124] border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h3 className="text-sm font-bold text-slate-950 dark:text-white">
+                  Wallet Open PIN Lock Settings
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Update your 4–6 digit Wallet Lock PIN or manage lock-on-open protection.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={walletLockBusy}
+                onClick={async () => {
+                  setWalletLockMsg(null);
+                  const nextEnabled = !walletLockEnabled;
+                  if (!nextEnabled && dashboard.hasWalletPin && !disableLockPin.trim()) {
+                    setWalletLockMsg({
+                      type: 'err',
+                      text: 'Enter your current Wallet PIN below before pausing Wallet PIN Lock.',
+                    });
+                    return;
+                  }
+                  setWalletLockBusy(true);
+                  try {
+                    const res = onWalletPinAction
+                      ? await onWalletPinAction({
+                          action: 'toggle_wallet_pin_lock',
+                          enabled: nextEnabled,
+                          walletPin: disableLockPin.trim(),
+                        })
+                      : { ok: await onDashboardAction({ action: 'toggle_wallet_pin_lock', enabled: nextEnabled, walletPin: disableLockPin.trim() }) };
+                    if (res.ok) {
+                      setDisableLockPin('');
+                      setWalletLockMsg({
+                        type: 'ok',
+                        text: nextEnabled ? 'Wallet PIN Lock enabled.' : 'Wallet PIN Lock paused.',
+                      });
+                    } else {
+                      setWalletLockMsg({ type: 'err', text: res.error || 'Could not update Wallet PIN Lock.' });
+                    }
+                  } finally {
+                    setWalletLockBusy(false);
+                  }
+                }}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition whitespace-nowrap ${
+                  walletLockEnabled
+                    ? 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-rose-500/15 hover:text-rose-600 dark:hover:text-rose-300'
+                    : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white'
+                }`}
+              >
+                {walletLockEnabled ? 'Pause PIN Lock' : 'Enable PIN Lock'}
+              </button>
+            </div>
+
+            {walletLockEnabled && dashboard.hasWalletPin && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={disableLockPin}
+                  onChange={(e) => setDisableLockPin(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="Current PIN (only needed to pause lock)"
+                  className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                {dashboard.hasWalletPin ? 'Change Wallet Lock PIN' : 'Set Wallet Lock PIN'}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {dashboard.hasWalletPin && (
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={currWalletLockPin}
+                    onChange={(e) => setCurrWalletLockPin(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="Current Wallet PIN"
+                    className="min-h-[38px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+                  />
+                )}
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={nextWalletLockPin}
+                  onChange={(e) => setNextWalletLockPin(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="New 4–6 digit PIN"
+                  className="min-h-[38px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={confirmWalletLockPin}
+                  onChange={(e) => setConfirmWalletLockPin(e.target.value.replace(/[^0-9]/g, ''))}
+                  placeholder="Confirm new PIN"
+                  className="min-h-[38px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={
+                  walletLockBusy ||
+                  nextWalletLockPin.length < 4 ||
+                  nextWalletLockPin !== confirmWalletLockPin ||
+                  (Boolean(dashboard.hasWalletPin) && currWalletLockPin.length < 4)
+                }
+                onClick={async () => {
+                  setWalletLockMsg(null);
+                  setWalletLockBusy(true);
+                  try {
+                    const payload = {
+                      action: 'set_wallet_pin',
+                      walletPin: nextWalletLockPin,
+                      currentWalletPin: currWalletLockPin,
+                    };
+                    const res = onWalletPinAction
+                      ? await onWalletPinAction(payload)
+                      : { ok: await onDashboardAction(payload) };
+                    if (res.ok) {
+                      setCurrWalletLockPin('');
+                      setNextWalletLockPin('');
+                      setConfirmWalletLockPin('');
+                      setWalletLockMsg({ type: 'ok', text: 'Wallet Lock PIN updated successfully.' });
+                    } else {
+                      setWalletLockMsg({ type: 'err', text: res.error || 'Failed to update Wallet PIN.' });
+                    }
+                  } finally {
+                    setWalletLockBusy(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold transition disabled:opacity-50"
+              >
+                {walletLockBusy ? 'Saving...' : 'Save Wallet PIN'}
+              </button>
+              {nextWalletLockPin && confirmWalletLockPin && nextWalletLockPin !== confirmWalletLockPin && (
+                <div className="text-[11px] font-semibold text-rose-600 dark:text-rose-300">
+                  New PINs do not match.
+                </div>
+              )}
+            </div>
+
+            {walletLockMsg && (
+              <div
+                className={`rounded-xl px-3 py-2 text-xs font-semibold ${
+                  walletLockMsg.type === 'ok'
+                    ? 'bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-800 dark:text-sky-200'
+                    : 'bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-200'
+                }`}
+              >
+                {walletLockMsg.text}
+              </div>
+            )}
+
+            <WalletBiometricSettingsCard
+              compact
+              hasWalletPin={Boolean(dashboard.hasWalletPin)}
+              walletPinLockEnabled={walletLockEnabled}
+              hasWalletBiometric={Boolean(dashboard.hasWalletBiometric)}
+              walletBiometricEnabled={Boolean(dashboard.walletBiometricEnabled)}
+              walletBiometricDeviceLabel={dashboard.walletBiometricDeviceLabel}
+              walletBiometricEnrolledAt={dashboard.walletBiometricEnrolledAt}
+              userId={currentUser.id}
+              userName={currentUser.name}
+              onWalletSecurityAction={async (payload) => {
+                if (onWalletPinAction) return onWalletPinAction(payload);
+                const ok = await onDashboardAction(payload);
+                return { ok };
+              }}
+            />
+          </div>
+        )}
+
+        <div className="bg-gradient-to-br from-[#0F2454] via-[#1D4ED8] to-[#0EA5E9] text-white rounded-2xl p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-100">
-              Available Wallet Balance
+            <div className="text-[11px] font-bold uppercase tracking-wider text-sky-100">
+              Available Choy Wallet Balance
             </div>
             <div className="text-3xl font-black font-mono tabular-nums mt-1">
               ₱{dashboard.walletBalance.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </div>
-            <div className="text-xs text-emerald-100/90 mt-1">
+            <div className="text-xs text-sky-100/90 mt-1">
               Account: {currentUser.name} · {currentUser.phone}
             </div>
           </div>
@@ -1084,7 +1566,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 shrink-0 shadow transition"
           >
             <Coins className="w-4 h-4" />
-            <span>Open Choy Wallet ({dashboard.choyWalletBalance} CHOY)</span>
+            <span>Open Choy Coins ({dashboard.choyWalletBalance} CHOY)</span>
           </button>
         </div>
 
@@ -1147,7 +1629,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
           {/* Send Money to Member */}
           <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/60 rounded-2xl p-4 space-y-3 shadow-xs">
             <h3 className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-white">
-              Send Wallet to Member
+              Send Choy Wallet to Member
             </h3>
             <select
               value={transferRecipientId}
@@ -1177,19 +1659,56 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               placeholder="Message or purpose..."
               className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs text-emerald-950 dark:text-white focus:outline-none focus:border-emerald-500"
             />
+            {(() => {
+              const amt = Math.max(0, Number(transferAmount) || 0);
+              const vipActive = isSubscriptionActive(dashboard);
+              const fee = vipActive || amt < 20 ? 0 : Math.min(15, Math.round(amt * 0.02 * 100) / 100);
+              return (
+                <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800 text-[11px] space-y-0.5">
+                  <div className="flex items-center justify-between font-bold text-emerald-800 dark:text-emerald-200">
+                    <span>Transfer Fee:</span>
+                    <span className={vipActive ? 'text-amber-600 dark:text-amber-300 font-black' : ''}>
+                      {vipActive ? '₱0.00 (VIP Crown Zero-Fee Perk ✓)' : `₱${fee.toFixed(2)}`}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300">
+                    <span>Total Debit:</span>
+                    <span className="font-mono font-black">₱{(amt + fee).toFixed(2)}</span>
+                  </div>
+                </div>
+              );
+            })()}
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={6}
+              value={walletTransferPin}
+              onChange={(e) => setWalletTransferPin(e.target.value.replace(/[^0-9]/g, ''))}
+              placeholder={
+                walletLockEnabled
+                  ? 'Transaction PIN (4-6 digit Wallet or Login PIN)'
+                  : 'Optional PIN'
+              }
+              className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono text-emerald-950 dark:text-white focus:outline-none focus:border-emerald-500"
+            />
             <button
               type="button"
-              disabled={isBusy || !transferRecipientId}
-              onClick={() =>
-                void onDashboardAction({
+              disabled={isBusy || !transferRecipientId || (walletLockEnabled && walletTransferPin.trim().length < 4)}
+              onClick={async () => {
+                const ok = await onDashboardAction({
                   action: 'wallet_transfer',
                   walletType: 'wallet',
                   recipientId: transferRecipientId,
                   amount: Number(transferAmount),
                   note: transferNote,
-                })
-              }
-              className="w-full py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                  transactionPin: walletTransferPin.trim(),
+                });
+                if (ok) {
+                  setWalletTransferPin('');
+                  setTransferNote('');
+                }
+              }}
+              className="w-full min-h-[44px] py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <Send className="w-3.5 h-3.5" />
               <span>Send Money</span>
@@ -1361,6 +1880,15 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             </div>
           </div>
 
+          <SemaphoreOtpBox
+            purpose="withdrawal"
+            authToken={authToken}
+            defaultPhone={withdrawAccountNumber || currentUser.phone || ''}
+            label="Verification (SMS OTP, Email OTP, or Wallet PIN / Face ID)"
+            resetTrigger={withdrawOtpReset}
+            onStatusChange={handleWithdrawOtpStatus}
+          />
+
           <button
             type="button"
             disabled={
@@ -1369,7 +1897,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               !withdrawReceiverName.trim() ||
               !withdrawAccountNumber.trim() ||
               !withdrawPin ||
-              Number(withdrawAmount) <= 0
+              Number(withdrawAmount) <= 0 ||
+              (withdrawOtpRequired && !withdrawOtpToken)
             }
             onClick={async () => {
               const ok = await onDashboardAction({
@@ -1380,9 +1909,12 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                 withdrawalNumber: withdrawAccountNumber.trim(),
                 withdrawalPin: withdrawPin,
                 note: walletNote.trim(),
+                otpToken: withdrawOtpToken || undefined,
               });
               if (ok) {
                 setWithdrawPin('');
+                setWithdrawOtpToken(null);
+                setWithdrawOtpReset((n) => n + 1);
               }
             }}
             className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center justify-center gap-2 shadow transition disabled:opacity-50"
@@ -1422,11 +1954,11 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                         {req.receiverName} · {req.walletType} ({req.accountNumber || req.withdrawalNumber})
                       </div>
                       <div className="text-[10px] text-emerald-700 dark:text-emerald-300">
-                        {new Date(req.createdAt).toLocaleString()} · Status: {req.status.toUpperCase()}
+                        {req.createdAt ? new Date(req.createdAt).toLocaleString() : 'Recently'} · Status: {String(req.status || 'pending').toUpperCase()}
                       </div>
                     </div>
                     <div className="font-mono font-black text-rose-600 dark:text-rose-300 shrink-0">
-                      ₱{req.amount.toFixed(2)}
+                      ₱{Number(req.amount || 0).toFixed(2)}
                     </div>
                   </div>
                 ))}
@@ -1457,39 +1989,110 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                       {new Date(tx.createdAt).toLocaleString()}
                     </div>
                   </div>
-                  <div
-                    className={`font-mono font-black shrink-0 ${
-                      tx.amount >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-300'
-                    }`}
-                  >
-                    {tx.amount >= 0 ? `+₱${tx.amount.toFixed(2)}` : `-₱${Math.abs(tx.amount).toFixed(2)}`}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div
+                      className={`font-mono font-black tabular-nums ${
+                        tx.amount >= 0 ? 'text-emerald-600 dark:text-emerald-300' : 'text-rose-600 dark:text-rose-300'
+                      }`}
+                    >
+                      {tx.amount >= 0 ? `+₱${tx.amount.toFixed(2)}` : `-₱${Math.abs(tx.amount).toFixed(2)}`}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedHistoryReceipt({
+                          id: tx.id,
+                          createdAt: tx.createdAt,
+                          walletType: 'cash',
+                          kind: tx.kind.replace(/_/g, ' ').toUpperCase(),
+                          amount: Math.abs(tx.amount),
+                          senderName: currentUser.name,
+                          counterparty: tx.counterparty,
+                          note: tx.note,
+                        })
+                      }
+                      className="px-2 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900 inline-flex items-center gap-1"
+                      title="Open E-Receipt"
+                    >
+                      <ReceiptText className="w-3 h-3" />
+                      <span>Receipt</span>
+                    </button>
                   </div>
                 </div>
               ))}
             </div>
           )}
         </div>
+        <TransactionReceiptModal receipt={selectedHistoryReceipt} onClose={() => setSelectedHistoryReceipt(null)} />
       </div>
     );
   }
 
   // 5. CHOY WALLET (CHOY COINS & TOP-UP)
   if (section === 'choy_wallet') {
+    const walletLockEnabled = dashboard.walletPinLockEnabled !== false;
+    if (walletLockEnabled && !isWalletUnlocked) {
+      return (
+        <WalletPinLockGate
+          walletLabel="Choy Coins"
+          userName={currentUser.name}
+          hasWalletPin={Boolean(dashboard.hasWalletPin)}
+          hasWalletBiometric={Boolean(dashboard.hasWalletBiometric)}
+          walletBiometricEnabled={Boolean(dashboard.walletBiometricEnabled)}
+          walletBiometricCredentialId={dashboard.walletBiometricCredentialId}
+          walletBiometricDeviceLabel={dashboard.walletBiometricDeviceLabel}
+          onSubmitAction={async (payload) => {
+            if (onWalletPinAction) return onWalletPinAction(payload);
+            const ok = await onDashboardAction(payload);
+            return { ok };
+          }}
+          onUnlocked={() => onWalletUnlocked?.()}
+          onBack={() => onNavigate('feed')}
+        />
+      );
+    }
+
     const choyTxs = dashboard.transactions.filter((t) => t.walletType === 'choy_wallet');
     const walletCfg = programsCfg.choyWallet;
+    const choyBiometricActive = Boolean(dashboard.hasWalletBiometric && dashboard.walletBiometricEnabled);
     return (
       <div className="max-w-4xl mx-auto space-y-4">
         {renderSectionBackBar(
-          'Choy Wallet',
-          'Top up or convert Wallet funds to CHOY Coins for store purchases and tipping',
+          'Choy Coins',
+          'Top up or convert Choy Wallet funds to Choy Coins for store purchases, rewards, and tipping',
           <Coins className="w-5 h-5" />
         )}
         {renderFeedbackBanner()}
 
+        <DailyCheckinAndBadgesCard
+          dashboard={dashboard}
+          onDashboardAction={onDashboardAction}
+          actionError={actionError}
+        />
+
+        {walletLockEnabled && (
+          <div className="rounded-2xl bg-white dark:bg-[#0A1124] border border-slate-200 dark:border-slate-800 px-4 py-2.5 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300">
+              <ShieldCheck className="w-4 h-4 text-[#2563EB] dark:text-sky-400 shrink-0" />
+              <span>
+                Protected by Wallet PIN Lock{choyBiometricActive ? ' · Biometric Unlock On' : ''}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onLockWallet?.()}
+              className="px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold inline-flex items-center gap-1.5 transition whitespace-nowrap"
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>Lock Wallet</span>
+            </button>
+          </div>
+        )}
+
         <div className="bg-gradient-to-br from-amber-400 via-amber-500 to-orange-500 text-slate-950 rounded-2xl p-5 shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <div className="text-[11px] font-black uppercase tracking-wider opacity-80">
-              Choy Wallet Balance
+              Choy Coins Balance
             </div>
             <div className="text-3xl font-black font-mono tabular-nums mt-1">
               {dashboard.choyWalletBalance.toLocaleString()} <span className="text-base">CHOY</span>
@@ -1498,26 +2101,134 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               {walletCfg.topUpInstructions}
             </div>
           </div>
-          {currentUser.role === 'admin' && onOpenAdminChoySetup && (
-            <button
-              type="button"
-              onClick={() => onOpenAdminChoySetup('choy_wallet')}
-              className="px-4 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-900 text-amber-300 text-xs font-black inline-flex items-center gap-1.5 shadow shrink-0 transition"
-            >
-              <Settings2 className="w-4 h-4" />
-              <span>Admin Set Up Choy Wallet</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenChoyStore && (
+              <button
+                type="button"
+                onClick={() => onOpenChoyStore()}
+                className="px-4 py-2.5 rounded-xl bg-white hover:bg-amber-50 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 shadow transition"
+              >
+                <ShoppingBag className="w-4 h-4 text-amber-600" />
+                <span>Redeem in CHOY STORE</span>
+              </button>
+            )}
+            {currentUser.role === 'admin' && onOpenAdminChoySetup && (
+              <button
+                type="button"
+                onClick={() => onOpenAdminChoySetup('choy_wallet')}
+                className="px-4 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-900 text-amber-300 text-xs font-black inline-flex items-center gap-1.5 shadow transition"
+              >
+                <Settings2 className="w-4 h-4" />
+                <span>Admin Set Up Choy Coins</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {/* Convert Cash Wallet -> CHOY */}
+        {/* Realistic ChoyBank Virtual Card */}
+        <div className="bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 text-white rounded-3xl p-6 shadow-2xl border-2 border-amber-500/40 relative overflow-hidden space-y-6">
+          <div className="absolute top-0 right-0 w-48 h-48 bg-amber-500/10 rounded-full blur-2xl pointer-events-none" />
+          <div className="flex justify-between items-center">
+            <div>
+              <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">ChoyBank Secure Virtual Card</div>
+              <div className="text-lg font-extrabold tracking-tight mt-0.5">ChoyBank • VIP Member Card</div>
+            </div>
+            <div className="w-12 h-9 rounded bg-gradient-to-tr from-amber-400 to-amber-200 shadow flex items-center justify-center font-black text-slate-950 text-[10px]">
+              CHIP
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between font-mono tracking-widest text-lg sm:text-xl font-bold">
+            <span>4092 8392 1092 8392</span>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-4 text-xs">
+            <div>
+              <div className="text-[9px] uppercase opacity-60">Cardholder</div>
+              <div className="font-bold">{currentUser.name}</div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase opacity-60">Withdrawal PIN</div>
+              <div className="font-mono font-bold">1234 (Default)</div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase opacity-60">CVV / Security</div>
+              <div className="font-mono font-bold">982</div>
+            </div>
+            <div>
+              <div className="text-[9px] uppercase opacity-60">Available Balance</div>
+              <div className="font-bold text-amber-400 font-mono">{dashboard.choyWalletBalance.toLocaleString()} CHOY</div>
+            </div>
+          </div>
+        </div>
+
+        {/* Choy Wallet Redemption Table List */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-xl space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-black text-slate-950 dark:text-white flex items-center gap-2">
+              <Award className="w-4 h-4 text-amber-500" />
+              <span>
+                Choy Coins Redemption Catalog (₱1.00 = {walletCfg.conversionRate} CHOY · {walletCfg.conversionRate} CHOY = ₱1.00)
+              </span>
+            </h3>
+            <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300 font-mono">
+              Choy Wallet Value ≈ ₱{(dashboard.choyWalletBalance / (walletCfg.conversionRate || 10)).toFixed(2)}
+            </span>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-700">
+                  <th className="p-3">Reward Item</th>
+                  <th className="p-3">Cost in CHOY</th>
+                  <th className="p-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {[
+                  { id: 'voucher_50', title: '₱50 GCash / Choy Wallet Reload Voucher', cost: Math.round(50 * (walletCfg.conversionRate || 10)) },
+                  { id: 'voucher_100', title: '₱100 Shopping Store Voucher', cost: Math.round(100 * (walletCfg.conversionRate || 10)) },
+                  { id: 'pass_starter', title: 'Starter Plan Pass (30 Days)', cost: programsCfg.choyPro.starterChoy ?? 990 },
+                  { id: 'pass_pro', title: 'Pro Plan Pass (30 Days)', cost: programsCfg.choyPro.monthlyChoy },
+                  { id: 'pass_enterprise', title: 'Enterprise VIP Pass (30 Days)', cost: programsCfg.choyPro.vipChoy },
+                  { id: 'voucher_500', title: '₱500 Choy Wallet Bonus Voucher', cost: Math.round(500 * (walletCfg.conversionRate || 10)) },
+                ].map((item) => (
+                  <tr key={item.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="p-3 font-bold text-slate-950 dark:text-white">{item.title}</td>
+                    <td className="p-3 font-extrabold text-amber-600 dark:text-amber-400 font-mono">
+                      {item.cost.toLocaleString()} CHOY
+                    </td>
+                    <td className="p-3 text-right">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void onDashboardAction({
+                            action: 'choy_wallet_redeem',
+                            mode: 'catalog',
+                            itemId: item.id,
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[10px] shadow transition disabled:opacity-50"
+                      >
+                        Redeem Now
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Convert Choy Wallet -> Choy Coins */}
           <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/60 rounded-2xl p-4 space-y-3 shadow-xs">
             <h3 className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-white">
-              Convert Wallet → CHOY (₱1 = {walletCfg.conversionRate} CHOY)
+              Convert Choy Wallet → Choy Coins (₱1 = {walletCfg.conversionRate} CHOY)
             </h3>
             <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-              Available Wallet: ₱{dashboard.walletBalance.toFixed(2)} · Limits: ₱{walletCfg.minConvertPhp}–₱{walletCfg.maxConvertPhp.toLocaleString()}
+              Available Choy Wallet: ₱{dashboard.walletBalance.toFixed(2)} · Limits: ₱{walletCfg.minConvertPhp}–₱{walletCfg.maxConvertPhp.toLocaleString()}
             </p>
             <input
               type="number"
@@ -1530,21 +2241,60 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono text-emerald-950 dark:text-white focus:outline-none focus:border-emerald-500"
             />
             <div className="text-xs font-bold text-amber-700 dark:text-amber-300">
-              You receive: {Math.round(Math.max(0, Number(convertAmount) || 0) * walletCfg.conversionRate * 100) / 100} CHOY
+              You receive: {(Math.round(Math.max(0, Number(convertAmount) || 0) * walletCfg.conversionRate * 100) / 100).toLocaleString()} CHOY
             </div>
             <button
               type="button"
               disabled={isBusy || (!walletCfg.allowConvert && currentUser.role !== 'admin')}
-              onClick={() =>
-                void onDashboardAction({
+              onClick={async () => {
+                const ok = await onDashboardAction({
                   action: 'choy_wallet_convert',
                   amount: Number(convertAmount),
-                })
-              }
+                });
+                if (ok) setConvertAmount('');
+              }}
               className="w-full py-2.5 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>{walletCfg.allowConvert ? 'Convert to CHOY Coins' : 'Conversion Paused by Admin'}</span>
+              <span>{walletCfg.allowConvert ? 'Convert to Choy Coins' : 'Conversion Paused by Admin'}</span>
+            </button>
+          </div>
+
+          {/* Redeem Choy Coins -> Choy Wallet */}
+          <div className="bg-white dark:bg-emerald-900/60 border border-amber-300 dark:border-amber-700/70 rounded-2xl p-4 space-y-3 shadow-xs">
+            <h3 className="text-xs font-black uppercase tracking-wider text-emerald-900 dark:text-white">
+              Redeem Choy Coins → Choy Wallet ({walletCfg.conversionRate} CHOY = ₱1)
+            </h3>
+            <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+              Available Choy Coins: {dashboard.choyWalletBalance.toLocaleString()} CHOY · Min {walletCfg.conversionRate} CHOY (₱1)
+            </p>
+            <input
+              type="number"
+              min={walletCfg.conversionRate || 10}
+              step="10"
+              value={redeemChoyAmount}
+              onChange={(e) => setRedeemChoyAmount(e.target.value)}
+              placeholder="CHOY coins to redeem"
+              className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-amber-300 dark:border-amber-700 text-xs font-mono text-emerald-950 dark:text-white focus:outline-none focus:border-amber-500"
+            />
+            <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+              You receive: ₱{(Math.round((Math.max(0, Number(redeemChoyAmount) || 0) / (walletCfg.conversionRate || 10)) * 100) / 100).toFixed(2)} Choy Wallet
+            </div>
+            <button
+              type="button"
+              disabled={isBusy || (!walletCfg.allowConvert && currentUser.role !== 'admin') || Number(redeemChoyAmount) <= 0}
+              onClick={async () => {
+                const ok = await onDashboardAction({
+                  action: 'choy_wallet_redeem',
+                  mode: 'to_wallet',
+                  choyAmount: Number(redeemChoyAmount),
+                });
+                if (ok) setRedeemChoyAmount('');
+              }}
+              className="w-full py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            >
+              <ArrowDownLeft className="w-3.5 h-3.5" />
+              <span>{walletCfg.allowConvert ? 'Redeem Choy Coins' : 'Redemption Paused by Admin'}</span>
             </button>
           </div>
 
@@ -1574,19 +2324,60 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               placeholder="CHOY amount"
               className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono text-emerald-950 dark:text-white focus:outline-none focus:border-emerald-500"
             />
+            {(() => {
+              const amt = Math.max(0, Number(choyTransferAmount) || 0);
+              const vipActive = isSubscriptionActive(dashboard);
+              const fee = vipActive || amt < 20 ? 0 : Math.min(20, Math.round(amt * 0.02 * 100) / 100);
+              return (
+                <div className="px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800 text-[11px] space-y-0.5">
+                  <div className="flex items-center justify-between font-bold text-emerald-800 dark:text-emerald-200">
+                    <span>Transfer Fee:</span>
+                    <span className={vipActive ? 'text-amber-600 dark:text-amber-300 font-black' : ''}>
+                      {vipActive ? '0 CHOY (VIP Crown Zero-Fee Perk ✓)' : `${fee} CHOY`}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-emerald-700 dark:text-emerald-300">
+                    <span>Total Debit:</span>
+                    <span className="font-mono font-black">{amt + fee} CHOY</span>
+                  </div>
+                </div>
+              );
+            })()}
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={6}
+              value={choyTransferPin}
+              onChange={(e) => setChoyTransferPin(e.target.value.replace(/[^0-9]/g, ''))}
+              placeholder={
+                walletLockEnabled
+                  ? 'Transaction PIN (4-6 digit Wallet or Login PIN)'
+                  : 'Optional PIN'
+              }
+              className="w-full min-h-[38px] px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono text-emerald-950 dark:text-white focus:outline-none focus:border-emerald-500"
+            />
             <button
               type="button"
-              disabled={isBusy || !choyTransferRecipientId || (!walletCfg.allowTransfers && currentUser.role !== 'admin')}
-              onClick={() =>
-                void onDashboardAction({
+              disabled={
+                isBusy ||
+                !choyTransferRecipientId ||
+                (!walletCfg.allowTransfers && currentUser.role !== 'admin') ||
+                (walletLockEnabled && choyTransferPin.trim().length < 4)
+              }
+              onClick={async () => {
+                const ok = await onDashboardAction({
                   action: 'wallet_transfer',
                   walletType: 'choy_wallet',
                   recipientId: choyTransferRecipientId,
                   amount: Number(choyTransferAmount),
                   note: 'Choy Coins Gift',
-                })
-              }
-              className="w-full py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                  transactionPin: choyTransferPin.trim(),
+                });
+                if (ok) {
+                  setChoyTransferPin('');
+                }
+              }}
+              className="w-full min-h-[44px] py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             >
               <Send className="w-3.5 h-3.5" />
               <span>{walletCfg.allowTransfers ? 'Send CHOY Coins' : 'Transfers Paused by Admin'}</span>
@@ -1594,10 +2385,10 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
           </div>
         </div>
 
-        {/* Choy Wallet Ledger */}
+        {/* Choy Coins Ledger */}
         <div className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/60 rounded-2xl p-4 space-y-2.5 shadow-xs">
           <div className="text-xs font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-200">
-            Choy Wallet History ({choyTxs.length})
+            Choy Coins History ({choyTxs.length})
           </div>
           <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
             {choyTxs.map((tx) => (
@@ -1611,17 +2402,40 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                     {new Date(tx.createdAt).toLocaleString()}
                   </div>
                 </div>
-                <div
-                  className={`font-mono font-black shrink-0 ${
-                    tx.amount >= 0 ? 'text-amber-600 dark:text-amber-300' : 'text-rose-600 dark:text-rose-300'
-                  }`}
-                >
-                  {tx.amount >= 0 ? `+${tx.amount} CHOY` : `${tx.amount} CHOY`}
+                <div className="flex items-center gap-2 shrink-0">
+                  <div
+                    className={`font-mono font-black tabular-nums ${
+                      tx.amount >= 0 ? 'text-amber-600 dark:text-amber-300' : 'text-rose-600 dark:text-rose-300'
+                    }`}
+                  >
+                    {tx.amount >= 0 ? `+${tx.amount} CHOY` : `${tx.amount} CHOY`}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedHistoryReceipt({
+                        id: tx.id,
+                        createdAt: tx.createdAt,
+                        walletType: 'choy_coins',
+                        kind: tx.kind.replace(/_/g, ' ').toUpperCase(),
+                        amount: Math.abs(tx.amount),
+                        senderName: currentUser.name,
+                        counterparty: tx.counterparty,
+                        note: tx.note,
+                      })
+                    }
+                    className="px-2 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 text-[10px] font-bold text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900 inline-flex items-center gap-1"
+                    title="Open E-Receipt"
+                  >
+                    <ReceiptText className="w-3 h-3" />
+                    <span>Receipt</span>
+                  </button>
                 </div>
               </div>
             ))}
           </div>
         </div>
+        <TransactionReceiptModal receipt={selectedHistoryReceipt} onClose={() => setSelectedHistoryReceipt(null)} />
       </div>
     );
   }
@@ -1672,7 +2486,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                 <p className="text-xs text-emerald-700 dark:text-emerald-300">
                   {dashboard.choyProActive && dashboard.choyProActivatedAt
                     ? `Activated on ${new Date(dashboard.choyProActivatedAt).toLocaleDateString()}`
-                    : 'One-tap upgrade using your Wallet or Choy Wallet'}
+                    : 'One-tap upgrade using your Choy Wallet or Choy Coins'}
                 </p>
               </div>
             </div>
@@ -1685,6 +2499,24 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             >
               {dashboard.choyProActive ? 'ACTIVE ✓' : `₱${proCfg.monthlyPhp} or ${proCfg.monthlyChoy} CHOY`}
             </span>
+          </div>
+
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700/60 space-y-1.5">
+            <div className="text-[11px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+              <Crown className="w-3.5 h-3.5" />
+              <span>VIP Crown Coin &amp; Fee Multiplier</span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-bold text-emerald-950 dark:text-amber-100">
+              <div className="px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-800">
+                ⚡ 2× Daily Check-in Coins
+              </div>
+              <div className="px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-800">
+                ✨ 2× Story Reaction (+4 CHOY)
+              </div>
+              <div className="px-2.5 py-1.5 rounded-lg bg-white/80 dark:bg-slate-900/70 border border-amber-200 dark:border-amber-800">
+                💸 ₱0 / 0 CHOY Transfer Fee
+              </div>
+            </div>
           </div>
 
           <ul className="space-y-2">
@@ -1731,38 +2563,74 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                   className="w-full p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono uppercase text-emerald-950 dark:text-white"
                 />
               </div>
+              <SemaphoreOtpBox
+                purpose="subscription"
+                authToken={authToken}
+                defaultPhone={currentUser.phone || ''}
+                label="Verification (SMS OTP, Email OTP, or Wallet PIN / Face ID)"
+                resetTrigger={subOtpReset}
+                onStatusChange={handleSubOtpStatus}
+              />
+              {stripeSubError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700 text-xs font-bold text-rose-700 dark:text-rose-200">
+                  {stripeSubError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin')}
-                  onClick={() =>
-                    void onDashboardAction({
+                  disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin') || (subOtpRequired && !subOtpToken)}
+                  onClick={async () => {
+                    const ok = await onDashboardAction({
                       action: 'activate_choy_pro',
                       paymentMethod: 'wallet',
                       promoCode: promoCodeInput.trim() || undefined,
-                    })
-                  }
+                      otpToken: subOtpToken || undefined,
+                    });
+                    if (ok) {
+                      setSubOtpToken(null);
+                      setSubOtpReset((n) => n + 1);
+                    }
+                  }}
                   className="py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow transition disabled:opacity-50"
                 >
                   <Wallet className="w-4 h-4" />
-                  <span>Activate via Wallet (₱{proCfg.monthlyPhp})</span>
+                  <span>Activate via Choy Wallet (₱{proCfg.monthlyPhp})</span>
                 </button>
                 <button
                   type="button"
-                  disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin')}
-                  onClick={() =>
-                    void onDashboardAction({
+                  disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin') || (subOtpRequired && !subOtpToken)}
+                  onClick={async () => {
+                    const ok = await onDashboardAction({
                       action: 'activate_choy_pro',
                       paymentMethod: 'choy_wallet',
                       promoCode: promoCodeInput.trim() || undefined,
-                    })
-                  }
+                      otpToken: subOtpToken || undefined,
+                    });
+                    if (ok) {
+                      setSubOtpToken(null);
+                      setSubOtpReset((n) => n + 1);
+                    }
+                  }}
                   className="py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow transition disabled:opacity-50"
                 >
                   <Coins className="w-4 h-4" />
-                  <span>Activate via Choy Wallet ({proCfg.monthlyChoy} CHOY)</span>
+                  <span>Activate via Choy Coins ({proCfg.monthlyChoy} CHOY)</span>
                 </button>
               </div>
+              <button
+                type="button"
+                disabled={isBusy || stripeSubPlanBusy !== null || (!proCfg.enabled && currentUser.role !== 'admin')}
+                onClick={() => void handleStartStripeSubscriptionCheckout('choy_pro_monthly', promoCodeInput)}
+                className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black inline-flex items-center justify-center gap-2 shadow transition disabled:opacity-50"
+              >
+                {stripeSubPlanBusy === 'choy_pro_monthly' ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CreditCard className="w-4 h-4" />
+                )}
+                <span>Pay Direct with Stripe Card (₱{proCfg.monthlyPhp} • No SMS OTP Needed)</span>
+              </button>
             </div>
           ) : (
             <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/70 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2">
@@ -1784,8 +2652,10 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
   // 7. SUBSCRIPTION
   if (section === 'subscription') {
     const proCfg = programsCfg.choyPro;
+    const starterPhp = proCfg.starterPhp ?? 99;
+    const starterChoy = proCfg.starterChoy ?? Math.round(starterPhp * (programsCfg.choyWallet.conversionRate || 10));
     const plans: Array<{
-      id: UserDashboardData['subscriptionPlan'];
+      id: string;
       title: string;
       priceLabel: string;
       choyLabel: string;
@@ -1799,25 +2669,25 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         desc: 'Standard Newsfeed, Direct Messages, Groupchat & Marketplace access.',
       },
       {
-        id: 'choy_pro_monthly',
-        title: 'Choy Pro Monthly',
-        priceLabel: `₱${proCfg.monthlyPhp.toLocaleString()} / mo`,
-        choyLabel: `${proCfg.monthlyChoy.toLocaleString()} CHOY`,
-        desc: 'Pro Crown badge, Priority AI, HD Video Calls & Choy Promo eligibility.',
+        id: 'starter',
+        title: 'Starter Plan',
+        priceLabel: `₱${starterPhp.toLocaleString()} / mo`,
+        choyLabel: `${starterChoy.toLocaleString()} CHOY`,
+        desc: 'Games & Entertainment access + Starter Crown badge beside your name.',
       },
       {
-        id: 'choy_pro_annual',
-        title: 'Choy Pro Annual',
-        priceLabel: `₱${proCfg.annualPhp.toLocaleString()} / yr`,
-        choyLabel: `${proCfg.annualChoy.toLocaleString()} CHOY`,
-        desc: 'Best value 12-month Choy Pro pass with annual member perks.',
+        id: 'choy_pro_monthly',
+        title: 'Pro Plan',
+        priceLabel: `₱${proCfg.monthlyPhp.toLocaleString()} / mo`,
+        choyLabel: `${proCfg.monthlyChoy.toLocaleString()} CHOY`,
+        desc: 'Games, User Diary, Invest + Pro Crown badge & priority features.',
       },
       {
         id: 'vip_supporter',
-        title: 'VIP Supporter',
+        title: 'Enterprise Plan',
         priceLabel: `₱${proCfg.vipPhp.toLocaleString()} / mo`,
         choyLabel: `${proCfg.vipChoy.toLocaleString()} CHOY`,
-        desc: 'VIP priority support, all Pro perks & featured community badge.',
+        desc: 'All features unlocked (All games, diary, invest, enterprise crown & priority support).',
       },
     ];
 
@@ -1878,26 +2748,26 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => void onDashboardAction({ action: 'update_subscription', subAction: 'toggle_renew' })}
-              className="px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950 text-xs font-bold text-emerald-900 dark:text-emerald-100"
-            >
-              Auto-Deduct: {dashboard.subscriptionAutoRenew ? 'ON' : 'OFF'}
-            </button>
+            <span className="px-3 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-800 dark:text-emerald-200 text-xs font-black">
+              Auto-Deduct: Always ON
+            </span>
             {dashboard.subscriptionPlan !== 'free' &&
               (dashboard.subscriptionStatus === 'active' || dashboard.subscriptionStatus === 'trialing') && (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void onDashboardAction({ action: 'update_subscription', subAction: 'cancel' })}
-                  className="px-3 py-1.5 rounded-xl bg-rose-100 dark:bg-rose-950 border border-rose-300 dark:border-rose-700 text-xs font-bold text-rose-700 dark:text-rose-200"
-                >
-                  Cancel Anytime (₱0)
-                </button>
+                <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 italic">
+                  Cancel or manage in Google Account settings
+                </span>
               )}
           </div>
+        </div>
+
+        <div className="rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 font-black text-amber-900 dark:text-amber-200">
+            <Crown className="w-4 h-4 text-amber-500 shrink-0" />
+            <span>Active Crown Perks: 2× Daily Check-in · 2× Story Reactions · ₱0 Transfer Fees</span>
+          </div>
+          <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+            {isSubscriptionActive(dashboard) ? 'VIP PERKS ACTIVE ✓' : 'UNLOCK WITH ANY PAID PLAN'}
+          </span>
         </div>
 
         {/* 30-Day Free Trial with Stripe Card or GCash Auto-Deduct */}
@@ -1905,7 +2775,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <div className="text-xs font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
-                30-Day Free Trial · Auto-Deduct After Trial
+                14-Day Free Trial · Auto-Deduct After Trial
               </div>
               <h4 className="text-sm font-black text-emerald-950 dark:text-white">
                 Due Today: ₱0.00 — Fill Stripe Card or GCash to Activate Free Tier
@@ -1921,12 +2791,17 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               <label className="block text-[11px] font-bold text-emerald-800 dark:text-emerald-200 mb-1">Select Plan</label>
               <select
                 value={trialPlan}
-                onChange={(e) => setTrialPlan(e.target.value as 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter')}
+                onChange={(e) =>
+                  setTrialPlan(
+                    e.target.value as 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter'
+                  )
+                }
                 className="w-full p-2.5 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-950 dark:text-white"
               >
-                <option value="choy_pro_monthly">Choy Pro Monthly (₱{proCfg.monthlyPhp}/mo)</option>
-                <option value="choy_pro_annual">Choy Pro Annual (₱{proCfg.annualPhp}/yr)</option>
-                <option value="vip_supporter">VIP Supporter (₱{proCfg.vipPhp}/mo)</option>
+                <option value="starter">Starter Plan (₱{starterPhp}/mo)</option>
+                <option value="choy_pro_monthly">Pro Plan (₱{proCfg.monthlyPhp}/mo)</option>
+                <option value="vip_supporter">Enterprise Plan (₱{proCfg.vipPhp}/mo)</option>
+                <option value="choy_pro_annual">Pro Annual (₱{proCfg.annualPhp}/yr)</option>
               </select>
             </div>
             <div>
@@ -1976,13 +2851,22 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             </div>
           </div>
 
+          <SemaphoreOtpBox
+            purpose="subscription"
+            authToken={authToken}
+            defaultPhone={trialGcashNum || currentUser.phone || ''}
+            label="Verification (SMS OTP, Email OTP, or Wallet PIN / Face ID)"
+            resetTrigger={subOtpReset}
+            onStatusChange={handleSubOtpStatus}
+          />
+
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
             <p className="text-[11px] text-emerald-800 dark:text-emerald-200">
-              Due today is <strong>₱0.00</strong>. After 30 days, your chosen plan auto-deducts unless you cancel before trial ends.
+              Due today is <strong>₱0.00</strong>. After 14 days, your chosen plan auto-deducts unless you cancel in your Google Account settings before trial ends.
             </p>
             <button
               type="button"
-              disabled={isBusy}
+              disabled={isBusy || (subOtpRequired && !subOtpToken)}
               onClick={async () => {
                 const paymentLabel =
                   trialPayMethod === 'stripe_card'
@@ -1994,7 +2878,12 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                   plan: trialPlan,
                   paymentMethod: trialPayMethod,
                   paymentLabel,
+                  otpToken: subOtpToken || undefined,
                 });
+                if (ok) {
+                  setSubOtpToken(null);
+                  setSubOtpReset((n) => n + 1);
+                }
                 if (ok && trialPayMethod === 'gcash' && typeof window !== 'undefined') {
                   const ua = navigator.userAgent || '';
                   if (/Android/i.test(ua)) {
@@ -2007,7 +2896,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               }}
               className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black shrink-0 shadow transition disabled:opacity-50"
             >
-              Start 30-Day Free Trial (₱0 Today)
+              Start 14-Day Free Trial (₱0 Today)
             </button>
           </div>
         </div>
@@ -2084,38 +2973,63 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                     {isCurrent ? 'Active Free Plan' : 'Switch to Free'}
                   </button>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin') || (subOtpRequired && !subOtpToken)}
+                        onClick={async () => {
+                          const ok = await onDashboardAction({
+                            action: 'update_subscription',
+                            plan: p.id,
+                            paymentMethod: 'wallet',
+                            subAction: 'subscribe',
+                            promoCode: promoCodeInput.trim() || undefined,
+                            otpToken: subOtpToken || undefined,
+                          });
+                          if (ok) {
+                            setSubOtpToken(null);
+                            setSubOtpReset((n) => n + 1);
+                          }
+                        }}
+                        className="py-2 px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
+                      >
+                        Pay Wallet ({p.priceLabel.split(' ')[0]})
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin') || (subOtpRequired && !subOtpToken)}
+                        onClick={async () => {
+                          const ok = await onDashboardAction({
+                            action: 'update_subscription',
+                            plan: p.id,
+                            paymentMethod: 'choy_wallet',
+                            subAction: 'subscribe',
+                            promoCode: promoCodeInput.trim() || undefined,
+                            otpToken: subOtpToken || undefined,
+                          });
+                          if (ok) {
+                            setSubOtpToken(null);
+                            setSubOtpReset((n) => n + 1);
+                          }
+                        }}
+                        className="py-2 px-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
+                      >
+                        Pay {p.choyLabel}
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin')}
-                      onClick={() =>
-                        void onDashboardAction({
-                          action: 'update_subscription',
-                          plan: p.id,
-                          paymentMethod: 'wallet',
-                          subAction: 'subscribe',
-                          promoCode: promoCodeInput.trim() || undefined,
-                        })
-                      }
-                      className="py-2 px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
+                      disabled={isBusy || stripeSubPlanBusy !== null || (!proCfg.enabled && currentUser.role !== 'admin')}
+                      onClick={() => void handleStartStripeSubscriptionCheckout(p.id, promoCodeInput)}
+                      className="w-full py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-black inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50"
                     >
-                      Pay Wallet ({p.priceLabel.split(' ')[0]})
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isBusy || (!proCfg.enabled && currentUser.role !== 'admin')}
-                      onClick={() =>
-                        void onDashboardAction({
-                          action: 'update_subscription',
-                          plan: p.id,
-                          paymentMethod: 'choy_wallet',
-                          subAction: 'subscribe',
-                          promoCode: promoCodeInput.trim() || undefined,
-                        })
-                      }
-                      className="py-2 px-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
-                    >
-                      Pay {p.choyLabel}
+                      {stripeSubPlanBusy === p.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CreditCard className="w-3.5 h-3.5" />
+                      )}
+                      <span>Pay Direct with Stripe Card (No SMS OTP)</span>
                     </button>
                   </div>
                 )}
@@ -2123,11 +3037,29 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             );
           })}
         </div>
+        {stripeSubError && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700 text-xs font-bold text-rose-700 dark:text-rose-200">
+            {stripeSubError}
+          </div>
+        )}
       </div>
     );
   }
 
 
+
+  if (section === 'business_invoices') {
+    return (
+      <div className="max-w-4xl mx-auto space-y-4">
+        {renderSectionBackBar(
+          'Online Business Invoicing',
+          'Create professional billing invoices and payment links for your online business',
+          <Receipt className="w-5 h-5" />
+        )}
+        <BusinessInvoicingPanel currentUser={currentUser} authToken={authToken || undefined} />
+      </div>
+    );
+  }
 
   if (section === 'marketplace') {
     return (
@@ -2212,20 +3144,39 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               ))}
             </div>
 
-            {currentUser.role === 'admin' && (
+            {(canPlaceOrders || currentUser.role === 'admin') && (
               <div className="pt-3 border-t border-emerald-200 dark:border-emerald-800 space-y-2">
+                {currentUser.role === 'admin' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingItem({ category: 'food', stock: 100, price: 100, sellerName: 'Choy Store', isMemberListing: false });
+                      setIsEditItemModalOpen(true);
+                    }}
+                    className="w-full min-h-[42px] py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Admin Set Up Item</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
-                    setEditingItem({ category: 'food', stock: 100, price: 100, sellerName: 'Choy Store' });
+                    setEditingItem({
+                      category: 'food',
+                      stock: 10,
+                      price: 100,
+                      sellerName: currentUser.name,
+                      isMemberListing: true,
+                    });
                     setIsEditItemModalOpen(true);
                   }}
-                  className="w-full py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow transition"
+                  className="w-full min-h-[42px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black inline-flex items-center justify-center gap-1.5 shadow transition"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Admin Set Up Item</span>
+                  <span>Sell Item (P2P Escrow)</span>
                 </button>
-                {onOpenAdminChoySetup && (
+                {currentUser.role === 'admin' && onOpenAdminChoySetup && (
                   <button
                     type="button"
                     onClick={() => onOpenAdminChoySetup('choy_promo')}
@@ -2263,6 +3214,33 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               </button>
             </div>
 
+            <FlashDealsAndVouchersBar
+              unitMode="php"
+              flashItems={marketItems.map((it) => ({
+                id: it.id,
+                title: it.title,
+                basePrice: it.price,
+                flashDealPercent: it.flashDealPercent,
+                flashDealEndsAt: it.flashDealEndsAt,
+                stock: it.stock,
+                sellerOrCategory: it.sellerName,
+              }))}
+              vouchers={marketplacePromos}
+              activeVoucherCode={promoCodeInput}
+              onSelectFlashItem={(id) => {
+                const found = marketItems.find((x) => x.id === id);
+                if (found) {
+                  setCheckoutError(null);
+                  setBuyQuantity(1);
+                  setBuyingItem(found);
+                }
+              }}
+              onApplyVoucher={(code) => {
+                setPromoCodeInput(code);
+                setMarketNotice(`Voucher ${code} applied! It will deduct automatically at checkout.`);
+              }}
+            />
+
             {marketLoading && marketItems.length === 0 ? (
               <div className="p-12 text-center text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-2">
                 <Loader2 className="w-5 h-5 animate-spin" />
@@ -2274,7 +3252,9 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {filteredMarketItems.map((item) => (
+                {filteredMarketItems.map((item) => {
+                  const flash = getFlashDiscountedAmount(item.price, item.flashDealPercent, item.flashDealEndsAt, false);
+                  return (
                   <div
                     key={item.id}
                     className="bg-white dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-700/60 rounded-2xl overflow-hidden shadow-xs flex flex-col justify-between transition hover:shadow-md"
@@ -2292,68 +3272,108 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                         <div className="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-black">
                           Stock: {item.stock}
                         </div>
+                        {flash.isFlashActive && (
+                          <div className="absolute bottom-2.5 left-2.5 px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-black inline-flex items-center gap-1 shadow">
+                            <Zap className="w-3 h-3" />
+                            <span>-{flash.discountPercent}% FLASH</span>
+                          </div>
+                        )}
                       </div>
 
                       <div className="p-4 space-y-2">
                         <h3 className="text-sm font-black text-emerald-950 dark:text-white line-clamp-1">{item.title}</h3>
                         <p className="text-xs text-emerald-700 dark:text-emerald-300 line-clamp-2 leading-relaxed">{item.description}</p>
                         <div className="flex items-center justify-between pt-1">
-                          <span className="text-sm font-black text-orange-600 dark:text-orange-400">₱{item.price.toFixed(2)}</span>
-                          <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">{item.sellerName}</span>
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-sm font-black text-orange-600 dark:text-orange-400 tabular-nums">
+                              ₱{flash.finalAmount.toFixed(2)}
+                            </span>
+                            {flash.isFlashActive && (
+                              <span className="text-[11px] line-through text-slate-400 tabular-nums">₱{item.price.toFixed(2)}</span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-emerald-700 dark:text-emerald-300 font-semibold text-right">
+                            {item.isMemberListing ? `Escrow Protected · ${item.sellerName}` : item.sellerName}
+                          </span>
                         </div>
                       </div>
                     </div>
 
-                    <div className="p-4 pt-0 flex items-center gap-2 border-t border-emerald-100 dark:border-emerald-800/60 mt-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCheckoutError(null);
-                          setBuyQuantity(1);
-                          setBuyingItem(item);
-                        }}
-                        className="flex-1 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow transition"
-                      >
-                        <ShoppingBag className="w-3.5 h-3.5" />
-                        <span>Buy Now</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleAddToCart(item)}
-                        className="px-3 py-2 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-200 text-xs font-bold inline-flex items-center justify-center gap-1 transition"
-                        title="Add to Cart"
-                      >
-                        <Package className="w-3.5 h-3.5" />
-                        <span>Cart</span>
-                      </button>
-
-                      {currentUser.role === 'admin' && (
-                        <>
+                    {(() => {
+                      const isOwnP2PListing = Boolean(item.isMemberListing && item.sellerUserId === currentUser.id);
+                      const canManageItem = currentUser.role === 'admin' || isOwnP2PListing;
+                      return (
+                        <div className="p-4 pt-0 flex items-center gap-2 border-t border-emerald-100 dark:border-emerald-800/60 mt-2">
                           <button
                             type="button"
+                            disabled={isOwnP2PListing}
                             onClick={() => {
-                              setEditingItem(item);
-                              setIsEditItemModalOpen(true);
+                              setCheckoutError(null);
+                              setBuyQuantity(1);
+                              setBuyingItem(item);
                             }}
-                            className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-200 transition"
-                            title="Edit Item"
+                            className="flex-1 min-h-[40px] py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 text-xs font-black inline-flex items-center justify-center gap-1.5 shadow transition disabled:opacity-50"
                           >
-                            <Edit2 className="w-3.5 h-3.5" />
+                            <ShoppingBag className="w-3.5 h-3.5" />
+                            <span>{isOwnP2PListing ? 'Your Listing' : 'Buy Now'}</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteMarketplaceItem(item.id)}
-                            className="p-2 rounded-xl bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-200 hover:bg-rose-200 transition"
-                            title="Delete Item"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
-                    </div>
+
+                          {!isOwnP2PListing && (
+                            <button
+                              type="button"
+                              onClick={() => handleAddToCart(item)}
+                              className="min-h-[40px] px-3 py-2 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-900 dark:text-emerald-100 hover:bg-emerald-200 text-xs font-bold inline-flex items-center justify-center gap-1 transition"
+                              title="Add to Cart"
+                            >
+                              <Package className="w-3.5 h-3.5" />
+                              <span>Cart</span>
+                            </button>
+                          )}
+
+                          {currentUser.role === 'admin' && (
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleMarketFlashDeal(item)}
+                              className={`p-2 rounded-xl transition ${
+                                flash.isFlashActive
+                                  ? 'bg-rose-600 text-white hover:bg-rose-500'
+                                  : 'bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 hover:bg-amber-200'
+                              }`}
+                              title={flash.isFlashActive ? 'End Flash Deal' : 'Start 20% Flash Deal (12h)'}
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {canManageItem && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingItem(item);
+                                  setIsEditItemModalOpen(true);
+                                }}
+                                className="p-2 rounded-xl bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-200 transition"
+                                title="Edit Listing"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteMarketplaceItem(item.id, item.isMemberListing)}
+                                className="p-2 rounded-xl bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-200 hover:bg-rose-200 transition"
+                                title="Delete Listing"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2364,7 +3384,13 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
             <div className="bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 shadow-xl space-y-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-base font-black text-emerald-950 dark:text-white">
-                  {editingItem.id ? 'Admin Set Up: Edit Item' : 'Admin Set Up: Add New Item'}
+                  {editingItem.isMemberListing
+                    ? editingItem.id
+                      ? 'Edit P2P Escrow Listing'
+                      : 'Sell Item (P2P Escrow Protected)'
+                    : editingItem.id
+                    ? 'Admin Set Up: Edit Item'
+                    : 'Admin Set Up: Add New Item'}
                 </h3>
                 <button
                   type="button"
@@ -2438,6 +3464,21 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                       className="w-full p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-xs text-emerald-950 dark:text-white"
                     />
                   </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold text-emerald-900 dark:text-emerald-200">Flash Deal Discount (12h)</label>
+                  <select
+                    value={Number(editingItem.flashDealPercent || 0)}
+                    onChange={(e) => setEditingItem({ ...editingItem, flashDealPercent: Number(e.target.value) })}
+                    className="w-full p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-950 dark:text-white"
+                  >
+                    <option value={0}>No Flash Deal (Regular Price)</option>
+                    <option value={10}>10% OFF Flash Deal</option>
+                    <option value={20}>20% OFF Flash Deal</option>
+                    <option value={30}>30% OFF Flash Deal</option>
+                    <option value={50}>50% OFF Flash Deal</option>
+                  </select>
                 </div>
 
                 <div className="space-y-2">
@@ -2537,16 +3578,26 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                 </div>
               )}
 
-              <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 space-y-2">
-                <div className="flex justify-between text-xs font-bold text-emerald-950 dark:text-white">
-                  <span>Price per unit:</span>
-                  <span className="text-orange-600 dark:text-orange-400">₱{buyingItem.price.toFixed(2)}</span>
-                </div>
-                <div className="flex justify-between text-xs font-bold text-emerald-950 dark:text-white">
-                  <span>Available stock:</span>
-                  <span>{buyingItem.stock} units</span>
-                </div>
-              </div>
+              {(() => {
+                const unitFlash = getFlashDiscountedAmount(buyingItem.price, buyingItem.flashDealPercent, buyingItem.flashDealEndsAt, false);
+                return (
+                  <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-900/60 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                    <div className="flex justify-between text-xs font-bold text-emerald-950 dark:text-white">
+                      <span>Price per unit:</span>
+                      <span className="text-orange-600 dark:text-orange-400">
+                        ₱{unitFlash.finalAmount.toFixed(2)}
+                        {unitFlash.isFlashActive && (
+                          <span className="ml-1.5 text-[11px] line-through text-slate-400">₱{buyingItem.price.toFixed(2)}</span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-xs font-bold text-emerald-950 dark:text-white">
+                      <span>Available stock:</span>
+                      <span>{buyingItem.stock} units</span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <form onSubmit={handleBuyMarketplaceItem} className="space-y-3">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2634,8 +3685,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                     onChange={(e) => setBuyPaymentMethod(e.target.value as any)}
                     className="w-full p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-950 dark:text-white"
                   >
-                    <option value="wallet">Cash Wallet (Balance: ₱{dashboard.walletBalance.toFixed(2)})</option>
-                    <option value="choy_wallet">Choy Wallet (Balance: {dashboard.choyWalletBalance} CHOY)</option>
+                    <option value="wallet">Choy Wallet (Balance: ₱{dashboard.walletBalance.toFixed(2)})</option>
+                    <option value="choy_wallet">Choy Coins (Balance: {dashboard.choyWalletBalance} CHOY)</option>
                   </select>
                 </div>
 
@@ -2664,20 +3715,31 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                   )}
                 </div>
 
-                <div className="p-3 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-800 space-y-1.5 text-xs">
-                  <div className="flex justify-between font-bold text-emerald-900 dark:text-emerald-200">
-                    <span>Item Subtotal ({buyQuantity}x):</span>
-                    <span>₱{(buyingItem.price * buyQuantity).toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between font-bold text-emerald-900 dark:text-emerald-200">
-                    <span>Delivery Fee:</span>
-                    <span>₱{deliveryFee.toFixed(2)}</span>
-                  </div>
-                  <div className="pt-1.5 border-t border-orange-200 dark:border-orange-800 flex items-center justify-between font-black text-orange-950 dark:text-orange-200">
-                    <span>Total Amount Due:</span>
-                    <span className="text-sm">₱{(buyingItem.price * buyQuantity + deliveryFee).toFixed(2)}</span>
-                  </div>
-                </div>
+                {(() => {
+                  const unitFlash = getFlashDiscountedAmount(buyingItem.price, buyingItem.flashDealPercent, buyingItem.flashDealEndsAt, false);
+                  const subtotal = Math.round(unitFlash.finalAmount * buyQuantity * 100) / 100;
+                  const totalPhp = Math.round((subtotal + deliveryFee) * 100) / 100;
+                  return (
+                    <div className="p-3 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-800 space-y-1.5 text-xs">
+                      <div className="flex justify-between font-bold text-emerald-900 dark:text-emerald-200">
+                        <span>Item Subtotal ({buyQuantity}x):</span>
+                        <span>₱{subtotal.toFixed(2)}</span>
+                      </div>
+                      <div className="flex justify-between font-bold text-emerald-900 dark:text-emerald-200">
+                        <span>Delivery Fee:</span>
+                        <span>₱{deliveryFee.toFixed(2)}</span>
+                      </div>
+                      <div className="pt-1.5 border-t border-orange-200 dark:border-orange-800 flex items-center justify-between font-black text-orange-950 dark:text-orange-200">
+                        <span>Total Amount Due:</span>
+                        <span className="text-sm">
+                          {buyPaymentMethod === 'choy_wallet'
+                            ? `${Math.round(totalPhp * (programsCfg.choyWallet.conversionRate || 10) * 100) / 100} CHOY (₱${totalPhp.toFixed(2)})`
+                            : `₱${totalPhp.toFixed(2)}`}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {!canPlaceOrders && (
                   <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-xs text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2">
@@ -2805,57 +3867,125 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                     : 'bg-orange-500 text-slate-950';
 
                 return (
-                  <div key={ord.id} className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-3 text-xs">
-                    <div className="space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-black text-emerald-950 dark:text-white">Order #{ord.id.slice(-6)}</span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-orange-100 dark:bg-orange-950 text-orange-800 dark:text-orange-200 font-bold text-[10px]">
-                          <Phone className="w-3 h-3" />
-                          <span>{ord.customerName || ord.userName} ({ord.customerPhone || 'No contact'})</span>
+                  <div key={ord.id} className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/80 border border-emerald-200 dark:border-emerald-800 space-y-3 text-xs">
+                    <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-black text-emerald-950 dark:text-white">Order #{ord.id.slice(-6)}</span>
+                          <span className={`px-2 py-0.5 rounded-lg font-black uppercase text-[10px] ${statusStyle}`}>
+                            {statusVal.replace(/_/g, ' ')}
+                          </span>
+                          <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                            {ord.trackingCode ? `${ord.trackingCode} · ` : ''}
+                            Delivery ₱{feeVal.toFixed(2)}
+                            {ord.escrowStatus === 'held'
+                              ? ' · Escrow Held'
+                              : ord.escrowStatus === 'released'
+                              ? ' · Escrow Released ✓'
+                              : ord.escrowStatus === 'refunded'
+                              ? ' · Escrow Refunded'
+                              : ''}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-semibold text-emerald-800 dark:text-emerald-200">
+                          Buyer: {ord.customerName || ord.userName} ({ord.customerPhone || 'No contact'})
+                          {ord.sellerName ? ` · Seller: ${ord.sellerName}` : ''}
+                        </p>
+                        <p className="text-xs font-bold text-emerald-900 dark:text-emerald-100 flex items-start gap-1">
+                          <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0 text-orange-500" />
+                          <span>
+                            {ord.deliveryAddress || 'No delivery address provided'}
+                            {ord.deliveryNotes ? ` (Note: ${ord.deliveryNotes})` : ''}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                          Items: {ord.items.map((it: any) => `${it.quantity}x ${it.title}`).join(', ')}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                        <span className="font-black text-sm text-orange-600 dark:text-orange-400 tabular-nums">₱{Number(ord.totalAmount).toFixed(2)}</span>
+                        <span className="px-2 py-0.5 rounded-lg bg-emerald-500 text-slate-950 font-bold uppercase text-[10px]">
+                          {ord.paymentMethod}
                         </span>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-200/80 dark:bg-emerald-900 text-emerald-900 dark:text-emerald-100 font-bold text-[10px]">
-                          <Truck className="w-3 h-3" />
-                          <span>Delivery Fee: ₱{feeVal.toFixed(2)}</span>
-                        </span>
-                        <span className={`px-2 py-0.5 rounded-lg font-black uppercase text-[10px] ${statusStyle}`}>
-                          {statusVal.replace(/_/g, ' ')}
+                        {(ord.userId === currentUser.id || currentUser.role === 'admin') &&
+                          statusVal !== 'completed' &&
+                          statusVal !== 'cancelled' && (
+                            <button
+                              type="button"
+                              disabled={updatingOrderId === ord.id}
+                              onClick={() => void handleConfirmOrderReceipt(ord.id)}
+                              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black transition disabled:opacity-50"
+                            >
+                              {ord.escrowStatus === 'held'
+                                ? 'Confirm Order Received (Release Escrow)'
+                                : 'Confirm Order Received'}
+                            </button>
+                          )}
+                        {(currentUser.role === 'admin' || ord.sellerUserId === currentUser.id) &&
+                          statusVal !== 'completed' &&
+                          statusVal !== 'cancelled' && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={adminOrderRiders[ord.id]?.riderName ?? ord.riderName ?? ''}
+                              onChange={(e) =>
+                                setAdminOrderRiders((prev) => ({
+                                  ...prev,
+                                  [ord.id]: { ...prev[ord.id], riderName: e.target.value },
+                                }))
+                              }
+                              placeholder="Rider name"
+                              className="w-28 px-2 py-1 rounded-lg bg-white dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-[11px] text-emerald-950 dark:text-white"
+                            />
+                            <input
+                              type="number"
+                              min="1"
+                              max="240"
+                              value={adminOrderRiders[ord.id]?.etaMinutes ?? (ord.etaMinutes !== undefined ? String(ord.etaMinutes) : '')}
+                              onChange={(e) =>
+                                setAdminOrderRiders((prev) => ({
+                                  ...prev,
+                                  [ord.id]: { ...prev[ord.id], etaMinutes: e.target.value },
+                                }))
+                              }
+                              placeholder="ETA"
+                              className="w-16 px-2 py-1 rounded-lg bg-white dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-[11px] text-emerald-950 dark:text-white"
+                            />
+                            <select
+                              aria-label={`Update status for order ${ord.id.slice(-6)}`}
+                              value={statusVal}
+                              disabled={updatingOrderId === ord.id}
+                              onChange={(e) => void handleUpdateOrderStatus(ord.id, e.target.value)}
+                              className="px-2 py-1 rounded-lg bg-white dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-[11px] font-bold text-emerald-950 dark:text-white"
+                            >
+                              <option value="pending">Pending</option>
+                              <option value="preparing">Preparing</option>
+                              <option value="out_for_delivery">Out for Delivery</option>
+                              {(currentUser.role === 'admin' || ord.escrowStatus !== 'held') && (
+                                <option value="completed">Completed</option>
+                              )}
+                              <option value="cancelled">Cancelled (Refund)</option>
+                            </select>
+                          </div>
+                        )}
+                        <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                          {new Date(ord.createdAt).toLocaleDateString()}
                         </span>
                       </div>
-                      <p className="text-xs font-bold text-emerald-900 dark:text-emerald-100 flex items-start gap-1">
-                        <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0 text-orange-500" />
-                        <span>
-                          {ord.deliveryAddress || 'No delivery address provided'}
-                          {ord.deliveryNotes ? ` (Note: ${ord.deliveryNotes})` : ''}
-                        </span>
-                      </p>
-                      <p className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                        Items: {ord.items.map((it: any) => `${it.quantity}x ${it.title}`).join(', ')}
-                      </p>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                      <span className="font-black text-sm text-orange-600 dark:text-orange-400">₱{Number(ord.totalAmount).toFixed(2)}</span>
-                      <span className="px-2 py-0.5 rounded-lg bg-emerald-500 text-slate-950 font-bold uppercase text-[10px]">
-                        {ord.paymentMethod}
-                      </span>
-                      {currentUser.role === 'admin' && (
-                        <select
-                          aria-label={`Update status for order ${ord.id.slice(-6)}`}
-                          value={statusVal}
-                          disabled={updatingOrderId === ord.id}
-                          onChange={(e) => void handleUpdateOrderStatus(ord.id, e.target.value)}
-                          className="px-2 py-1 rounded-lg bg-white dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-[11px] font-bold text-emerald-950 dark:text-white"
-                        >
-                          <option value="pending">Pending</option>
-                          <option value="preparing">Preparing</option>
-                          <option value="out_for_delivery">Out for Delivery</option>
-                          <option value="completed">Completed</option>
-                          <option value="cancelled">Cancelled</option>
-                        </select>
-                      )}
-                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
-                        {new Date(ord.createdAt).toLocaleDateString()}
-                      </span>
-                    </div>
+                    <LiveOrderTrackerCard
+                      orderId={ord.id}
+                      orderLabel={ord.items.map((it: any) => `${it.quantity}x ${it.title}`).join(', ')}
+                      mode="marketplace"
+                      status={statusVal}
+                      destinationText={ord.deliveryAddress}
+                      riderName={ord.riderName}
+                      riderPhone={ord.riderPhone}
+                      riderNote={ord.riderNote}
+                      etaMinutes={ord.etaMinutes}
+                      statusUpdatedAt={ord.statusUpdatedAt}
+                      onChatRiderSupport={onOpenSupportChat}
+                    />
                   </div>
                 );
               })}
@@ -2992,8 +4122,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                       onChange={(e) => setCartPaymentMethod(e.target.value as any)}
                       className="w-full p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-900 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-950 dark:text-white"
                     >
-                      <option value="wallet">Cash Wallet (Balance: ₱{dashboard.walletBalance.toFixed(2)})</option>
-                      <option value="choy_wallet">Choy Wallet (Balance: {dashboard.choyWalletBalance} CHOY)</option>
+                      <option value="wallet">Choy Wallet (Balance: ₱{dashboard.walletBalance.toFixed(2)})</option>
+                      <option value="choy_wallet">Choy Coins (Balance: {dashboard.choyWalletBalance} CHOY)</option>
                     </select>
                   </div>
 
@@ -3047,7 +4177,11 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
                     </div>
                     <div className="pt-1.5 border-t border-emerald-200 dark:border-emerald-800 flex justify-between font-black text-emerald-950 dark:text-white text-sm">
                       <span>Total Amount Due:</span>
-                      <span className="text-orange-600 dark:text-orange-400">₱{totalCartAmount.toFixed(2)}</span>
+                      <span className="text-orange-600 dark:text-orange-400">
+                        {cartPaymentMethod === 'choy_wallet'
+                          ? `${Math.round(totalCartAmount * (programsCfg.choyWallet.conversionRate || 10) * 100) / 100} CHOY (₱${totalCartAmount.toFixed(2)})`
+                          : `₱${totalCartAmount.toFixed(2)}`}
+                      </span>
                     </div>
                   </div>
 
@@ -3112,8 +4246,8 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
         body: 'Keep direct messages, VIP Group, and custom group chats respectful. Harassment, hate speech, or spam is strictly prohibited.',
       },
       {
-        title: '3. Safe Wallet & Choy Wallet Transfers',
-        body: 'Double-check recipient names before sending Wallet funds or CHOY Coins. All completed transfers are logged for safety.',
+        title: '3. Safe Choy Wallet & Choy Coins Transfers',
+        body: 'Double-check recipient names before sending Choy Wallet funds or Choy Coins. All completed transfers are logged for safety.',
       },
       {
         title: '4. Clean Media & Newsfeed Posts',
@@ -3187,7 +4321,7 @@ export const UserDashboardPanels: React.FC<UserDashboardSectionProps> = ({
               <span>1. Data, Profile &amp; Admin Copy Privacy</span>
             </div>
             <p className="text-emerald-800 dark:text-emerald-200">
-              Your Created Name, phone contact, Newsfeed posts, messages, Wallet &amp; Choy Wallet ledgers are synced securely for account continuity and community verification.
+              Your Created Name, phone contact, Newsfeed posts, messages, Choy Wallet &amp; Choy Coins ledgers are synced securely for account continuity and community verification.
             </p>
           </div>
 

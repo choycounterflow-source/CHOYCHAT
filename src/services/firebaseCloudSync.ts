@@ -24,6 +24,7 @@ import {
   signOut,
   type User,
 } from '../firebase';
+import { hydrateGoogleDriveFromAuthResult } from './googleDriveVideoService';
 
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
 const MAX_ID_LEN = 128;
@@ -226,6 +227,8 @@ export async function resolveFirebaseRedirectSignIn(): Promise<{
   try {
     const result = await getRedirectResult(auth);
     if (result?.user) {
+      // Also capture Google Drive OAuth access token in memory if this redirect granted Drive access
+      await hydrateGoogleDriveFromAuthResult(result).catch(() => null);
       if (!result.user.emailVerified) {
         return { user: result.user, error: 'Google account email must be verified.' };
       }
@@ -332,7 +335,7 @@ export async function runFirebaseDiagnostic(): Promise<FirebaseDiagnosticResult>
     summary = 'Firestore server is reachable, but no Google Admin account is signed in yet.';
     nextStep = isExternalDeployHost
       ? `Make sure "${hostname}" is added in Firebase Console → Authentication → Settings → Authorized domains, then tap "Mobile Redirect Sign-In" (on phones) or "Connect Google Cloud Sync".`
-      : 'Tap "Connect Google Cloud Sync" and sign in with choycounterflow@gmail.com.';
+      : 'Tap "Connect Google Cloud Sync" and sign in with choyjiez07@gmail.com or choycounterflow@gmail.com.';
   } else if (!isAllowedAdminEmail) {
     category = 'wrong_email';
     summary = `Signed in as ${signedInEmail || 'unknown'}, which is not an allowed Admin email.`;

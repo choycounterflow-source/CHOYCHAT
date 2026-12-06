@@ -37,7 +37,10 @@ const EMOJI_PALETTE = [
 ];
 
 export function generateEmojiFromUrl(rawUrl: string): string {
-  const clean = (rawUrl || '').trim() || 'https://chat-9-si9x.onrender.com';
+  const clean =
+    (rawUrl || '').trim() ||
+    (typeof window !== 'undefined' && window.location?.origin) ||
+    'https://choychat.onrender.com';
   let h1 = 2166136261;
   let h2 = 3735928559;
   for (let i = 0; i < clean.length; i++) {
@@ -76,7 +79,7 @@ export function getSafeShareOrigin(fallbackOrigin?: string): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return window.location.origin;
   }
-  return fallbackOrigin || 'https://chat-9-si9x.onrender.com';
+  return fallbackOrigin || 'https://choychat.onrender.com';
 }
 
 export function buildEmojiShareUrl(emojiCode: string, baseOrigin?: string): string {

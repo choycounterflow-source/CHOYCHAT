@@ -59,6 +59,55 @@ export function normalizeAnnouncementTone(raw: unknown): AnnouncementTone {
   return 'emerald';
 }
 
+export interface StoredScheduledDrop {
+  id: string;
+  creatorId: string;
+  creatorName: string;
+  roomId: string;
+  currency: 'wallet' | 'choy_wallet';
+  totalAmount: number;
+  count: number;
+  note: string;
+  scheduledAtMs: number;
+  status: 'pending' | 'executed' | 'cancelled';
+  createdAt: string;
+}
+
+export interface BusinessInvoiceItem {
+  description: string;
+  qty: number;
+  price: number;
+}
+
+export interface StoredBusinessInvoice {
+  id: string;
+  merchantId: string;
+  merchantName: string;
+  clientName: string;
+  title: string;
+  items: BusinessInvoiceItem[];
+  totalAmount: number;
+  currency: 'wallet' | 'choy_wallet';
+  status: 'pending' | 'paid' | 'cancelled';
+  dueDate: string;
+  createdAt: string;
+  paidAt?: string;
+  paidByUserId?: string;
+}
+
+export interface StoredStakingPosition {
+  id: string;
+  userId: string;
+  userName: string;
+  asset: 'wallet' | 'choy_wallet';
+  stakedAmount: number;
+  apy: number;
+  earnedReward: number;
+  stakedAt: string;
+  lastClaimedAt: string;
+  status: 'active' | 'unstaked';
+}
+
 export interface StoredUser {
   id: string;
   name: string;
@@ -74,6 +123,7 @@ export interface StoredUser {
   privateRealAvatarAssetId?: string;
   privacyConsentAccepted?: boolean;
   privacyConsentAt?: string;
+  readReceiptsEnabled?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -98,6 +148,13 @@ export interface StoredPostComment {
   createdAt: string;
 }
 
+export interface StoryReactionItem {
+  userId: string;
+  userName: string;
+  emoji: string;
+  createdAt: string;
+}
+
 export interface StoredPost {
   id: string;
   authorId: string;
@@ -107,13 +164,97 @@ export interface StoredPost {
   content: string;
   mediaUrl?: string;
   mediaType: 'text' | 'image' | 'video';
-  category: 'feed' | 'myday' | 'video';
+  musicUrl?: string;
+  musicTitle?: string;
+  category: 'feed' | 'myday' | 'video' | 'reel';
   newsfeed: NewsfeedChannel;
   likes: string[];
   comments: StoredPostComment[];
+  storyReactions?: StoryReactionItem[];
   shares: number;
   views: number;
   viewedBy: string[];
+  createdAt: string;
+}
+
+export interface StoredChatAngpaoClaim {
+  userId: string;
+  userName: string;
+  amount: number;
+  claimedAt: string;
+}
+
+export interface StoredChatAngpao {
+  id: string;
+  roomId: string;
+  creatorId: string;
+  creatorName: string;
+  currency: 'wallet' | 'choy_wallet';
+  totalAmount: number;
+  remainingAmount: number;
+  maxClaims: number;
+  splitMode: 'lucky' | 'equal';
+  note: string;
+  claims: StoredChatAngpaoClaim[];
+  status: 'active' | 'claimed_out';
+  createdAt: string;
+}
+
+export interface StoredChatSplitBillPayment {
+  userId: string;
+  userName: string;
+  amount: number;
+  paidAt: string;
+}
+
+export interface StoredChatSplitBill {
+  id: string;
+  roomId: string;
+  creatorId: string;
+  creatorName: string;
+  title: string;
+  note?: string;
+  currency: 'wallet' | 'choy_wallet';
+  totalAmount: number;
+  perPersonAmount: number;
+  participantCount: number;
+  payments: StoredChatSplitBillPayment[];
+  status: 'open' | 'settled';
+  createdAt: string;
+}
+
+export interface MessageReadReceipt {
+  userId: string;
+  userName: string;
+  seenAt: string;
+}
+
+export interface MessageReplyRef {
+  id: string;
+  senderName: string;
+  text: string;
+  mediaType?: 'text' | 'image' | 'video' | 'audio' | 'file';
+}
+
+export interface StoredPinnedRoomMessage {
+  roomId: string;
+  messageId: string;
+  senderName: string;
+  text: string;
+  pinnedBy: string;
+  pinnedAt: string;
+}
+
+export interface StoredUserNotification {
+  id: string;
+  userId: string;
+  title: string;
+  message: string;
+  category: 'message' | 'announcement' | 'loan' | 'order' | 'wallet' | 'system';
+  linkTab?: string;
+  linkRoomId?: string;
+  linkOrderId?: string;
+  isRead: boolean;
   createdAt: string;
 }
 
@@ -126,7 +267,9 @@ export interface StoredMessage {
   mediaUrl?: string;
   mediaType: 'text' | 'image' | 'video' | 'audio' | 'file';
   transcript?: string;
+  replyTo?: MessageReplyRef;
   reactions: string[];
+  seenBy?: MessageReadReceipt[];
   createdAt: string;
 }
 
@@ -249,6 +392,7 @@ export interface ChoyPromoItem {
 
 export interface ChoyFeatureToggles {
   marketplace: boolean;
+  choyStore: boolean;
   wallet: boolean;
   choyWallet: boolean;
   choyPro: boolean;
@@ -260,14 +404,314 @@ export interface ChoyFeatureToggles {
   acknowledgment: boolean;
   rules: boolean;
   invest: boolean;
+  loan: boolean;
   games: boolean;
   swertresLive: boolean;
   nbaHub: boolean;
 }
 
+export type ChoyStoreCategory = 'vouchers' | 'merch' | 'food' | 'perks';
+export type ChoyStoreFulfillmentKind = 'manual' | 'wallet_credit' | 'pro_pass';
+export type ChoyStoreImageKey =
+  | 'gcash_voucher'
+  | 'mobile_load'
+  | 'tumbler'
+  | 'hoodie'
+  | 'coffee_box'
+  | 'vip_pass';
+
+export interface StoredChoyStoreItem {
+  id: string;
+  title: string;
+  description: string;
+  category: ChoyStoreCategory;
+  coinCost: number;
+  stock: number;
+  fulfillmentKind: ChoyStoreFulfillmentKind;
+  walletCreditPhp?: number;
+  imageKey?: ChoyStoreImageKey;
+  imageUrl?: string;
+  featured?: boolean;
+  active: boolean;
+  flashDealPercent?: number;
+  flashDealEndsAt?: string;
+  redeemedCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredChoyStoreOrder {
+  id: string;
+  redemptionCode: string;
+  userId: string;
+  userName: string;
+  userPhone?: string;
+  itemId: string;
+  itemTitle: string;
+  category: ChoyStoreCategory;
+  fulfillmentKind: ChoyStoreFulfillmentKind;
+  quantity: number;
+  unitCoinCost: number;
+  totalCoins: number;
+  walletCreditPhp?: number;
+  recipientNote?: string;
+  status: 'pending' | 'processing' | 'fulfilled' | 'cancelled';
+  adminNote?: string;
+  riderName?: string;
+  riderPhone?: string;
+  riderNote?: string;
+  etaMinutes?: number;
+  statusUpdatedAt?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ReferralRewardKind = 'coins' | 'crown_coupon';
+export type CrownCouponPlan = 'starter' | 'vip_supporter';
+
+export interface ReferralMilestoneDefinition {
+  tier: number;
+  requiredInvites: number;
+  title: string;
+  description: string;
+  rewardKind: ReferralRewardKind;
+  coinsAmount?: number;
+  crownPlan?: CrownCouponPlan;
+  crownLabel?: string;
+  crownDurationDays?: number;
+  rewardLabel: string;
+}
+
+export const REFERRAL_MILESTONES: ReferralMilestoneDefinition[] = [
+  {
+    tier: 1,
+    requiredInvites: 1,
+    title: '1st Invite Milestone',
+    description: 'Invite your 1st verified friend from a unique device and IP address.',
+    rewardKind: 'coins',
+    coinsAmount: 20,
+    rewardLabel: '20 Choy Coins',
+  },
+  {
+    tier: 2,
+    requiredInvites: 2,
+    title: '2nd Invite Milestone',
+    description: 'Reach 2 verified invites who registered and logged in.',
+    rewardKind: 'coins',
+    coinsAmount: 40,
+    rewardLabel: '40 Choy Coins',
+  },
+  {
+    tier: 3,
+    requiredInvites: 3,
+    title: '3rd Invite Milestone',
+    description: 'Reach 3 verified invites who registered and logged in.',
+    rewardKind: 'coins',
+    coinsAmount: 60,
+    rewardLabel: '60 Choy Coins',
+  },
+  {
+    tier: 4,
+    requiredInvites: 4,
+    title: '4th Invite Milestone',
+    description: 'Unlock a 1-Month Free Starter Crown coupon card in your Card Stock.',
+    rewardKind: 'crown_coupon',
+    crownPlan: 'starter',
+    crownLabel: 'Starter Crown',
+    crownDurationDays: 30,
+    rewardLabel: '1 Month Free Starter Crown',
+  },
+  {
+    tier: 5,
+    requiredInvites: 5,
+    title: '5th Invite Milestone',
+    description: 'Unlock a 1-Month Free Enterprise Crown coupon card in your Card Stock.',
+    rewardKind: 'crown_coupon',
+    crownPlan: 'vip_supporter',
+    crownLabel: 'Enterprise Crown',
+    crownDurationDays: 30,
+    rewardLabel: '1 Month Free Enterprise Crown',
+  },
+];
+
+export interface StoredDeviceIpRegistryEntry {
+  firstUserId: string;
+  firstUserName: string;
+  registeredAt: string;
+  accountUserIds: string[];
+}
+
+export interface StoredReferralRecord {
+  id: string;
+  inviterUserId: string;
+  inviterName: string;
+  inviteeUserId: string;
+  inviteeName: string;
+  referralCodeUsed: string;
+  inviteeIp: string;
+  inviteeDeviceId: string;
+  status: 'pending_login' | 'qualified' | 'blocked_duplicate';
+  blockReason?: string;
+  registeredAt: string;
+  qualifiedAt?: string;
+}
+
+export interface StoredAchievementRecord {
+  id: string;
+  userId: string;
+  tier: number;
+  title: string;
+  description: string;
+  rewardKind: ReferralRewardKind;
+  coinsAmount?: number;
+  crownPlan?: CrownCouponPlan;
+  crownLabel?: string;
+  crownDurationDays?: number;
+  rewardLabel: string;
+  sourceReferralId?: string;
+  sourceInviteeName?: string;
+  status: 'unclaimed' | 'claimed';
+  earnedAt: string;
+  claimedAt?: string;
+  issuedCouponId?: string;
+}
+
+export interface StoredCrownCoupon {
+  id: string;
+  code: string;
+  userId: string;
+  achievementId: string;
+  tier: number;
+  crownPlan: CrownCouponPlan;
+  title: string;
+  crownLabel: string;
+  durationDays: number;
+  status: 'available' | 'used';
+  claimedAt: string;
+  usedAt?: string;
+  expiresAt?: string;
+}
+
+export interface StoredReferralAchievementState {
+  userCodes: Record<string, string>;
+  registeredIps: Record<string, StoredDeviceIpRegistryEntry>;
+  registeredDevices: Record<string, StoredDeviceIpRegistryEntry>;
+  userLastKnownIp: Record<string, string>;
+  userLastKnownDevice: Record<string, string>;
+  referrals: StoredReferralRecord[];
+  achievements: StoredAchievementRecord[];
+  coupons: StoredCrownCoupon[];
+  updatedAt: string;
+}
+
+const DEFAULT_REFERRAL_ACHIEVEMENT_STATE: StoredReferralAchievementState = {
+  userCodes: {},
+  registeredIps: {},
+  registeredDevices: {},
+  userLastKnownIp: {},
+  userLastKnownDevice: {},
+  referrals: [],
+  achievements: [],
+  coupons: [],
+  updatedAt: new Date().toISOString(),
+};
+
+export interface StoredSwertresOfficialResult {
+  drawTime: string;
+  digits: [number, number, number];
+  drawDate: string;
+  publishedAt: string;
+  publishedIso: string;
+  publishedBy?: string;
+}
+
+export interface LoanEmergencyContact {
+  completeName: string;
+  relation: string;
+  mobileNumber?: string;
+}
+
+export interface StoredLoanConfig {
+  enabled: boolean;
+  comingSoonMessage: string;
+  minAmount: number;
+  maxAmount: number;
+  presetAmounts: number[];
+  interestRatePer5DaysPercent: number; // default 2% (days 1-30)
+  extendedRatePer5DaysPercent?: number; // default 3% (past 30 days up to 60 days)
+  termDays: number; // default 30 days (30-60 days allowed)
+  minTermDays?: number; // default 30 days
+  maxTermDays?: number; // default 60 days
+  bankOptions: string[];
+  accountTypes: string[];
+  updatedAt: string;
+}
+
+export interface StoredLoanApplication {
+  id: string;
+  userId: string;
+  userName: string;
+  userPhone?: string;
+  completeName: string;
+  addressBefore: string;
+  currentAddress: string;
+  mobileNumber1: string;
+  mobileNumber2: string;
+  age: number;
+  sex: string;
+  civilStatus: string;
+  validIdCategory: string;
+  validIdFrontUrl: string;
+  validIdBackUrl: string;
+  selfieUrl: string;
+  selfieWithIdUrl: string;
+  receivingBankAccount: string;
+  receivingBankName: string;
+  accountType: string;
+  loanAmount: number;
+  interestRatePer5DaysPercent: number;
+  extendedRatePer5DaysPercent?: number;
+  termDays: number;
+  fiveDayPeriods: number;
+  interestPer5DaysPhp: number;
+  totalInterestPhp: number;
+  totalPayablePhp: number;
+  emergencyContacts: [LoanEmergencyContact, LoanEmergencyContact, LoanEmergencyContact];
+  status: 'pending' | 'approved' | 'rejected' | 'disbursed' | 'paid';
+  adminNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredLoanPayment {
+  id: string;
+  loanId: string;
+  userId: string;
+  userName: string;
+  amountPhp: number;
+  principalPaidPhp: number;
+  interestPaidPhp: number;
+  paymentMethod: string;
+  referenceNumber: string;
+  receiptImageUrl?: string;
+  note?: string;
+  status: 'pending' | 'verified' | 'rejected';
+  paidAt: string;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  rejectionReason?: string;
+  createdAt: string;
+}
+
 export interface StoredChoyProgramsConfig {
   choyPro: {
     enabled: boolean;
+    starterPhp: number;
+    starterChoy: number;
     monthlyPhp: number;
     monthlyChoy: number;
     annualPhp: number;
@@ -287,6 +731,11 @@ export interface StoredChoyProgramsConfig {
   };
   promos: ChoyPromoItem[];
   featureToggles: ChoyFeatureToggles;
+  otpSettings?: {
+    semaphoreRequired: boolean;
+    allowEmailOtpFallback: boolean;
+    allowPinBiometricFallback: boolean;
+  };
   updatedAt: string;
 }
 
@@ -323,6 +772,13 @@ export interface UserWithdrawalRequestItem {
   walletBalanceBefore: number;
   amount: number;
   status: 'pending' | 'completed' | 'rejected';
+  note?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  editedBy?: string;
+  editedAt?: string;
+  adminContactedAt?: string;
+  adminContactedBy?: string;
   createdAt: string;
 }
 
@@ -349,6 +805,15 @@ export interface UserDtrEmployeeRecord {
   updatedAt: string;
 }
 
+export interface StoredLoanReminderPrefs {
+  enabled: boolean;
+  pushEnabled: boolean;
+  leadDays: number;
+  repeatIntervalHours: 6 | 12 | 24;
+  lastPushSentByLoan: Record<string, number>;
+  updatedAt?: string;
+}
+
 export interface StoredUserDashboard {
   userId: string;
   publicShowName: boolean;
@@ -356,7 +821,7 @@ export interface StoredUserDashboard {
   choyWalletBalance: number;
   choyProActive: boolean;
   choyProActivatedAt?: string;
-  subscriptionPlan: 'free' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
+  subscriptionPlan: 'free' | 'starter' | 'choy_pro_monthly' | 'choy_pro_annual' | 'vip_supporter';
   subscriptionStatus: 'active' | 'inactive' | 'cancelled' | 'trialing';
   subscriptionAutoRenew: boolean;
   subscriptionRenewAt?: string;
@@ -367,10 +832,20 @@ export interface StoredUserDashboard {
   mediaFolders?: UserMediaFolderItem[];
   withdrawalPinHash?: string;
   hasWithdrawalPin?: boolean;
+  walletPinHash?: string;
+  hasWalletPin?: boolean;
+  walletPinLockEnabled?: boolean;
+  hasWalletBiometric?: boolean;
+  walletBiometricEnabled?: boolean;
+  walletBiometricCredentialId?: string;
+  walletBiometricPublicKeySpki?: string;
+  walletBiometricAlgorithm?: number;
+  walletBiometricDeviceLabel?: string;
+  walletBiometricEnrolledAt?: string;
+  bookmarkedPostIds?: string[];
   withdrawalRequests?: UserWithdrawalRequestItem[];
   dtrSubscription?: UserDtrSubscription;
   dtrEmployees?: UserDtrEmployeeRecord[];
-  lastDailyClaimAt?: string;
   rulesAcceptedAt?: string;
   acknowledgmentSignedName?: string;
   acknowledgmentSignedAt?: string;
@@ -386,7 +861,200 @@ export interface StoredUserDashboard {
   kycReviewedBy?: string;
   kycReviewedAt?: string;
   kycRejectionReason?: string;
+  loanReminderPrefs?: StoredLoanReminderPrefs;
+  dailyCheckinDay?: number;
+  lastCheckinDate?: string;
+  profileRewardClaimed?: boolean;
+  claimedLevelPasses?: number[];
+  claimedSymbols?: string[];
+  mysteryBonusClaimed?: boolean;
+  firstFoodOrderClaimed?: boolean;
+  firstInvestClaimed?: boolean;
+  firstLoanClaimed?: boolean;
+  firstAddMusicClaimed?: boolean;
+  storyReactionDate?: string;
+  storyReactionCount?: number;
+  storyRewardedPostIds?: string[];
+  age18ConfirmedAt?: string;
   transactions: WalletTxItem[];
+  updatedAt: string;
+}
+
+export interface StoredAdminCsvDiaryEntry {
+  id: string;
+  title: string;
+  fileName: string;
+  source: string;
+  csvContent: string;
+  rowCount: number;
+  sizeBytes: number;
+  exportedBy: string;
+  createdAt: string;
+  syncedAt?: string;
+  syncStatus?: 'pending' | 'synced';
+  r2Key?: string;
+}
+
+export interface StoredAdminCsvDiaryState {
+  entries: StoredAdminCsvDiaryEntry[];
+  lastSyncedAt?: string;
+  lastSyncProvider?: 'r2' | 'database' | 'local';
+  lastSyncFileKey?: string;
+  lastSyncFileName?: string;
+  updatedAt: string;
+}
+
+export interface StoredAgentPermissions {
+  canAcceptProfileKyc: boolean;
+  canAcceptCashIn: boolean;
+  canAcceptCashOut: boolean;
+  canEditTransactions: boolean;
+}
+
+export interface StoredAgentProfile {
+  id: string;
+  userId: string;
+  userName: string;
+  userPhone: string;
+  active: boolean;
+  onDuty: boolean;
+  dutyStartTime: string;
+  dutyEndTime: string;
+  dutyDays: string;
+  dutyHoursNote: string;
+  commissionRatePercent: number;
+  permissions: StoredAgentPermissions;
+  totalAcceptedCashInPhp: number;
+  totalCommissionPhp: number;
+  acceptedCashInCount: number;
+  acceptedCashOutCount: number;
+  acceptedKycCount: number;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredAgentCommissionRecord {
+  id: string;
+  agentId: string;
+  agentUserId: string;
+  agentName: string;
+  txType: 'cash_in' | 'cash_out' | 'profile_kyc';
+  txId: string;
+  memberUserId: string;
+  memberName: string;
+  amountPhp: number;
+  commissionRatePercent: number;
+  commissionPhp: number;
+  status: 'recorded' | 'paid';
+  dutyWindow: string;
+  note: string;
+  paidAt?: string;
+  paidBy?: string;
+  createdAt: string;
+}
+
+export interface StoredAgentCashOutAlert {
+  id: string;
+  agentId: string;
+  agentUserId: string;
+  agentName: string;
+  memberUserId: string;
+  memberName: string;
+  withdrawalId: string;
+  amountPhp: number;
+  walletType: string;
+  accountNumber: string;
+  receiverName: string;
+  message: string;
+  status: 'open' | 'acknowledged';
+  createdAt: string;
+  acknowledgedBy?: string;
+  acknowledgedAt?: string;
+}
+
+export interface StoredAgentSystemState {
+  agents: StoredAgentProfile[];
+  commissions: StoredAgentCommissionRecord[];
+  cashOutAlerts: StoredAgentCashOutAlert[];
+  updatedAt: string;
+}
+
+export interface StoredAppStarRating {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: 'admin' | 'member';
+  rating: 1 | 2 | 3 | 4 | 5;
+  comment: string;
+  sessionMinutes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StoredProfileNote {
+  userId: string;
+  userName: string;
+  text: string;
+  emoji?: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface StoredDiaryNoteItem {
+  id: string;
+  title: string;
+  content: string;
+  isSecret: boolean;
+  createdAt: string;
+}
+
+export interface StoredDiaryKeyValueItem {
+  id: string;
+  keyName: string;
+  keyValue: string;
+  category: string;
+  createdAt?: string;
+}
+
+export interface StoredDiaryOfficeDocs {
+  wordTitle: string;
+  wordText: string;
+  sheetTitle: string;
+  sheetData: string[][];
+  excelTitle: string;
+  excelData: string[][];
+  pptTitle: string;
+  pptSlide: {
+    title: string;
+    bullet1: string;
+    bullet2: string;
+    bullet3: string;
+  };
+}
+
+export interface StoredDiaryFileItem {
+  id: string;
+  userId: string;
+  fileName: string;
+  category: 'word' | 'sheet' | 'excel' | 'ppt' | 'note' | 'upload';
+  mimeType: string;
+  sizeBytes: number;
+  storageProvider: 'r2' | 'local';
+  storageKey: string;
+  r2Bucket?: string;
+  createdAt: string;
+}
+
+export interface StoredUserDiary {
+  userId: string;
+  pinHash?: string;
+  notes: StoredDiaryNoteItem[];
+  keyValuePairs: StoredDiaryKeyValueItem[];
+  officeDocs: StoredDiaryOfficeDocs;
+  files: StoredDiaryFileItem[];
+  lastR2SyncedAt?: string;
+  r2Bucket?: string;
   updatedAt: string;
 }
 
@@ -474,13 +1142,21 @@ export interface StoredSystemErrorLog {
   createdAt: string;
 }
 
+export type BlogCategory =
+  | 'CHOY CHAT'
+  | 'CHOYFOOD'
+  | 'CHOY INVEST'
+  | 'CHOY DTR COMPUTE'
+  | 'CHOY LOAN'
+  | 'CHOY GAMES';
+
 export interface StoredBlogPost {
   id: string;
   slug: string;
   title: string;
   excerpt: string;
   content: string[];
-  category: 'Delivery Tips' | 'Restaurant Spotlight' | 'Rider Stories' | 'Safety & Privacy';
+  category: BlogCategory;
   author: string;
   readTimeMin: number;
   coverImage: string;
@@ -509,6 +1185,41 @@ export interface StoredAbandonedCart {
   itemCount: number;
   createdAt: string;
 }
+
+export interface StoredChoyBankLedgerEntry {
+  id: string;
+  asset: 'coins' | 'wallet';
+  direction: 'user_in' | 'user_out' | 'admin_deposit' | 'admin_withdraw';
+  amount: number;
+  userId?: string;
+  userName?: string;
+  source: string;
+  note: string;
+  balanceAfter: number;
+  createdAt: string;
+}
+
+export interface StoredChoyBank {
+  coinsAvailable: number;
+  walletAvailable: number;
+  totalCoinsIn: number;
+  totalCoinsOut: number;
+  totalWalletIn: number;
+  totalWalletOut: number;
+  ledger: StoredChoyBankLedgerEntry[];
+  updatedAt: string;
+}
+
+export const DEFAULT_CHOY_BANK: StoredChoyBank = {
+  coinsAvailable: 0,
+  walletAvailable: 0,
+  totalCoinsIn: 0,
+  totalCoinsOut: 0,
+  totalWalletIn: 0,
+  totalWalletOut: 0,
+  ledger: [],
+  updatedAt: new Date(0).toISOString(),
+};
 
 const EPHEMERAL_KYC_FALLBACK = crypto.randomBytes(32).toString('hex');
 
@@ -549,99 +1260,112 @@ export function decryptSensitiveField(ciphertext: string | undefined | null): st
 
 export const DEFAULT_BLOG_POSTS: StoredBlogPost[] = [
   {
-    id: 'blog_1',
-    slug: 'choy-chat-message-loved-ones-and-order-food-directly',
-    title: 'Welcome to Choy Chat: Message Your Loved Ones, Video Call, and Order Food When You Are Hungry',
-    excerpt: 'Stay close to family and friends with instant messaging and video calls, then order fresh local comfort food directly from the Food Store whenever hunger strikes.',
+    id: 'blog_choy_chat',
+    slug: 'choy-chat-real-time-messaging-hd-video-calls-and-community-feed',
+    title: 'CHOY CHAT: Private Neighborhood Messaging, HD Video Calls, and Live Community Feeds',
+    excerpt:
+      'Stay close to family, coworkers, and your local community with instant messaging, crystal-clear video calls, voice notes, and a privacy-first display name system.',
     content: [
-      'Choy Chat was created to bring everything you love together in one seamless experience. Whether you want to send a quick message to your loved ones, catch up face-to-face with an HD video call, or share daily photos and moments on the community newsfeed, Choy Chat keeps you connected 24/7.',
-      'And whenever hunger kicks in while you are chatting or browsing, you do not need to switch apps. You can open the Choy Chat Food Store directly and order freshly prepared meals—from charcoal-grilled chicken inasal to steaming noodle bowls—delivered straight to your door.',
-      'Chat, video call, share stories, and order delicious food all in one place with Choy Chat!'
+      'CHOY CHAT was built around a simple promise: staying in touch with the people who matter most should feel fast, personal, and genuinely safe. Whether you are sending a quick morning check-in to family, sharing snapshots on the community newsfeed, or jumping into a face-to-face HD video call, every thread stays synchronized in real time across devices.',
+      'Unlike noisy social networks that expose your personal details, CHOY CHAT separates your public Display Name from your encrypted verification profile. Friends and local sellers see only the name and profile photo you choose, while your sensitive verification records stay locked inside our admin-only security vault.',
+      'From one-on-one conversations and group chats to instant media sharing and conversation cleanup controls, CHOY CHAT serves as the living heart of the entire Choy ecosystem—connecting everyday talk directly to food, savings, work tools, loans, and friendly games.'
     ],
-    category: 'Restaurant Spotlight',
-    author: 'Choy Chat Editorial Team',
+    category: 'CHOY CHAT',
+    author: 'Choy Editorial Desk',
     readTimeMin: 4,
-    coverImage: '/assets/images/hero_local_food_delivery_1795763680017.jpg',
-    publishedAt: '2026-11-26T08:00:00.000Z',
-    updatedAt: '2026-11-26T08:00:00.000Z',
+    coverImage: '/assets/images/blog_choy_chat_1795933733557.jpg',
+    publishedAt: '2026-11-28T08:00:00.000Z',
+    updatedAt: '2026-11-28T08:00:00.000Z',
   },
   {
-    id: 'blog_2',
-    slug: 'top-comfort-food-dishes-to-order-when-hungry-on-choy-chat',
-    title: 'Feeling Hungry? Order Local Comfort Food Directly Inside Choy Chat',
-    excerpt: 'Explore must-try neighborhood dishes—from sizzling pork sisig to rich beef batchoy—ready to order instantly while chatting with friends.',
+    id: 'blog_choyfood',
+    slug: 'choyfood-fresh-local-kitchens-and-direct-neighborhood-delivery',
+    title: 'CHOYFOOD: Freshly Cooked Neighborhood Favorites Delivered Piping Hot to Your Door',
+    excerpt:
+      'Discover charcoal-grilled chicken inasal, sizzling pork sisig, savory batchoy, and barkada bilaos cooked by trusted local kitchens and delivered fast while you chat.',
     content: [
-      'There is nothing quite like craving a hot, satisfying meal right in the middle of an afternoon chat with family or coworkers. Instead of leaving your conversation to search for food elsewhere, the Choy Chat Food Store lets you order directly.',
-      'Choose from local partner kitchens serving crispy lechon kawali, savory pancit bihon platters, and refreshing halo-halo. Every order features transparent delivery fees and live status updates from kitchen prep to doorstep arrival.',
-      'Stay connected with the people you care about and satisfy your hunger without missing a beat.'
+      'Hunger rarely waits until you finish your conversation. With CHOYFOOD built directly into the Choy platform, you can browse freshly cooked dishes from verified neighborhood kitchens without juggling extra apps or hidden platform markups.',
+      'Every partner kitchen prepares meals to order—packing crispy favorites in vented containers and keeping rich broths separate from noodles so every bite arrives just as the chef intended. Live order tracking and direct chat with community riders make gate landmarks and special requests effortless.',
+      'Pair your meal with Choy Wallet cashless checkout or QR pay for instant confirmation, whether you are ordering a solo lunch at work or coordinating a weekend barkada bilao for the whole family.'
     ],
-    category: 'Restaurant Spotlight',
-    author: 'Choy Chat Food Desk',
+    category: 'CHOYFOOD',
+    author: 'ChoyFood Culinary Desk',
     readTimeMin: 4,
-    coverImage: '/assets/images/blog_restaurant_kitchen_1795763680437.jpg',
-    publishedAt: '2026-11-25T09:30:00.000Z',
-    updatedAt: '2026-11-25T09:30:00.000Z',
+    coverImage: '/assets/images/blog_choyfood_1795933734372.jpg',
+    publishedAt: '2026-11-27T09:30:00.000Z',
+    updatedAt: '2026-11-27T09:30:00.000Z',
   },
   {
-    id: 'blog_3',
-    slug: 'staying-connected-video-calls-and-group-chats-on-choy-chat',
-    title: 'Catch Up Anytime: HD Video Calls & Neighborhood Group Chats on Choy Chat',
-    excerpt: 'Connect instantly with family across town through crystal-clear video calls and coordinate weekend get-togethers in group chats.',
+    id: 'blog_choy_invest',
+    slug: 'choy-invest-transparent-community-plans-and-steady-growth',
+    title: 'CHOY INVEST: Building Steady Everyday Wealth with Transparent Portfolio Tracking',
+    excerpt:
+      'Put your idle savings to work through clear, easy-to-follow investment plans, transparent yield schedules, and real-time portfolio growth visibility inside your Choy account.',
     content: [
-      'Distance is never a barrier when you have instant messaging and crystal-clear video calls right at your fingertips. Share laughs, celebrate milestones, and check in on family members instantly.',
-      'Organizing weekend gatherings or office lunches is just as easy using Choy Chat group chats. Discuss what food everyone is craving, pick your favorite dishes from the Food Store, and place your order together smoothly.'
+      'Growing your hard-earned money should never require confusing jargon or opaque spreadsheets. CHOY INVEST brings disciplined saving and structured investment plans right into the dashboard you already use every day.',
+      'Members can compare available plans side by side, review lock-in durations and projected returns up front, and monitor active holdings with clear payout timelines. Every deposit, maturity date, and earned return is recorded in an auditable ledger so you always know where your funds stand.',
+      'Whether you are setting aside a portion of your monthly paycheck or reinvesting side-business earnings, CHOY INVEST helps turn consistent small contributions into meaningful long-term financial momentum.'
     ],
-    category: 'Delivery Tips',
-    author: 'Choy Chat Editorial Team',
-    readTimeMin: 3,
-    coverImage: '/assets/images/blog_packaging_tips_1795763682155.jpg',
-    publishedAt: '2026-11-24T11:00:00.000Z',
-    updatedAt: '2026-11-24T11:00:00.000Z',
+    category: 'CHOY INVEST',
+    author: 'Choy Wealth & Markets Desk',
+    readTimeMin: 5,
+    coverImage: '/assets/images/blog_choy_invest_1795933736095.jpg',
+    publishedAt: '2026-11-26T10:15:00.000Z',
+    updatedAt: '2026-11-26T10:15:00.000Z',
   },
   {
-    id: 'blog_4',
-    slug: 'meet-the-choy-chat-riders-delivering-hot-meals',
-    title: 'Meet Our Trusted Riders Delivering Hot Meals Straight to Your Door',
-    excerpt: 'How community riders ensure your favorite meals arrive hot, secure, and right on time.',
+    id: 'blog_choy_dtr_compute',
+    slug: 'choy-dtr-compute-accurate-daily-time-records-and-instant-payroll',
+    title: 'CHOY DTR COMPUTE: Effortless Daily Time Records, Overtime Math, and Clean Payroll Summaries',
+    excerpt:
+      'Eliminate manual timesheet errors with automatic daily hours tracking, late and overtime calculation, shift logs, and export-ready pay period breakdowns.',
     content: [
-      'When you order food directly on Choy Chat, our dedicated local riders make sure your meals travel safely in insulated thermal bags. From narrow neighborhood streets to apartment gates, riders navigate local routes efficiently so your food arrives fresh and piping hot.'
+      'Tracking daily time-in, time-out, breaks, and overtime on paper notebooks or fragile spreadsheets costs teams hours every payday. CHOY DTR COMPUTE streamlines attendance logging and wage computation into a single reliable workspace.',
+      'Record morning and afternoon shifts, automatically calculate regular hours, overtime differentials, rest-day rates, and deductions, and review clean cutoff summaries before payroll day arrives. Both individual workers verifying their own pay and small business owners managing staff rosters gain total clarity.',
+      'With synchronized cloud storage and clear daily breakdowns, CHOY DTR COMPUTE ensures every minute worked is accurately counted and transparently paid.'
     ],
-    category: 'Rider Stories',
-    author: 'Choy Chat Rider Community',
-    readTimeMin: 3,
-    coverImage: '/assets/images/blog_delivery_rider_1795763682277.jpg',
-    publishedAt: '2026-11-22T10:15:00.000Z',
-    updatedAt: '2026-11-22T10:15:00.000Z',
+    category: 'CHOY DTR COMPUTE',
+    author: 'Choy Productivity Desk',
+    readTimeMin: 4,
+    coverImage: '/assets/images/blog_choy_dtr_compute_1795933737355.jpg',
+    publishedAt: '2026-11-25T11:00:00.000Z',
+    updatedAt: '2026-11-25T11:00:00.000Z',
   },
   {
-    id: 'blog_5',
-    slug: 'keep-your-food-deliveries-hot-and-crispy',
-    title: 'Tips for Hotter, Crispier Food Deliveries on Choy Chat',
-    excerpt: 'Simple ordering notes and landmark tips that guarantee restaurant-quality meals at your dining table.',
+    id: 'blog_choy_loan',
+    slug: 'choy-loan-fair-community-credit-amortization-and-smart-reminders',
+    title: 'CHOY LOAN: Transparent Community Lending with Clear Calculators, Amortization, and PDF Receipts',
+    excerpt:
+      'Access flexible 30 to 60-day community loans with 2% interest every 5 days (3% per 5 days beyond 30 days), balance paydown charts, 3-day due reminders, and downloadable PDF receipts.',
     content: [
-      'Maximize your food delivery experience by adding helpful gate notes and requesting vented packaging for crispy fried items. Choy Chat makes local food ordering simple, transparent, and delicious.'
+      'Unexpected bills, small-business restocking, and family milestones sometimes call for quick, trustworthy financial support. CHOY LOAN replaces guesswork with complete transparency from the very first calculation to the final paid installment.',
+      'Before applying, borrowers can test loan amounts and terms using the built-in Monthly Loan Payment Calculator. Once active, the Loan Payment History dashboard provides an interactive balance paydown chart, a full projected amortization schedule, recurring 3-day due-date alerts, and one-click official PDF receipts for every payment made.',
+      'Backed by verified Philippine ID onboarding, direct bank or GCash QR settlement, and clear admin review, CHOY LOAN makes responsible borrowing straightforward and stress-free.'
     ],
-    category: 'Delivery Tips',
-    author: 'Choy Chat Food Desk',
-    readTimeMin: 3,
-    coverImage: '/assets/images/blog_packaging_tips_1795763682155.jpg',
-    publishedAt: '2026-11-20T08:00:00.000Z',
-    updatedAt: '2026-11-20T08:00:00.000Z',
+    category: 'CHOY LOAN',
+    author: 'Choy Finance & Credit Desk',
+    readTimeMin: 5,
+    coverImage: '/assets/images/blog_choy_loan_1795933737827.jpg',
+    publishedAt: '2026-11-24T08:45:00.000Z',
+    updatedAt: '2026-11-24T08:45:00.000Z',
   },
   {
-    id: 'blog_6',
-    slug: 'privacy-first-messaging-and-ordering-on-choy-chat',
-    title: 'Chat & Order Safely: How Choy Chat Protects Your Privacy',
-    excerpt: 'Enjoy secure messaging and private KYC verification that keeps your identity safe while you chat and order food.',
+    id: 'blog_choy_games',
+    slug: 'choy-games-tong-its-swipe-sorting-and-live-swertres-billiard-draws',
+    title: 'CHOY GAMES: Classic Tong-Its Card Action and Live Swertres Billiard-Ball Draws',
+    excerpt:
+      'Unwind with friends through smooth swipe-to-swap Tong-Its card play, smart group sorting, and authentic billiard-ball Swertres draw results updated with exact timestamps.',
     content: [
-      'Choy Chat values your privacy. Chat with peace of mind using your public Display Name while your verification documents remain securely encrypted in our Admin-only private vault.'
+      'Every great community needs a place to relax, share friendly competition, and celebrate lucky wins together. CHOY GAMES brings beloved Filipino pastimes directly into your Choy dashboard with crisp visuals and responsive controls.',
+      'Challenge friends or practice your strategy in Tong-Its featuring intuitive swipe card swapping and one-tap group sorting so your hand is always organized for melds and sapaw plays. Meanwhile, follow live Swertres draws presented in vibrant billiard-ball style with exact draw dates and timestamps published cleanly on the community feed.',
+      'Whether you have five minutes on a coffee break or a lively evening with the barkada, CHOY GAMES keeps the fun fair, social, and always one tap away.'
     ],
-    category: 'Safety & Privacy',
-    author: 'Choy Chat Trust & Safety',
-    readTimeMin: 3,
-    coverImage: '/assets/images/hero_local_food_delivery_1795763680017.jpg',
-    publishedAt: '2026-11-18T14:00:00.000Z',
-    updatedAt: '2026-11-18T14:00:00.000Z',
+    category: 'CHOY GAMES',
+    author: 'Choy Games & Community Desk',
+    readTimeMin: 4,
+    coverImage: '/assets/images/blog_choy_games_1795933738609.jpg',
+    publishedAt: '2026-11-23T14:00:00.000Z',
+    updatedAt: '2026-11-23T14:00:00.000Z',
   },
 ];
 
@@ -654,6 +1378,10 @@ export interface StoredMarketplaceItem {
   imageUrl?: string;
   stock: number;
   sellerName: string;
+  sellerUserId?: string;
+  isMemberListing?: boolean;
+  flashDealPercent?: number;
+  flashDealEndsAt?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -682,8 +1410,21 @@ export interface StoredMarketplaceOrder {
   totalAmount: number;
   paymentMethod: 'wallet' | 'choy_wallet';
   status: 'pending' | 'preparing' | 'out_for_delivery' | 'completed' | 'cancelled';
+  sellerUserId?: string;
+  sellerName?: string;
+  escrowStatus?: 'none' | 'held' | 'released' | 'refunded';
+  escrowAmount?: number;
+  buyerConfirmedAt?: string;
+  trackingCode?: string;
+  riderName?: string;
+  riderPhone?: string;
+  riderNote?: string;
+  etaMinutes?: number;
+  statusUpdatedAt?: string;
   createdAt: string;
 }
+
+const DEFAULT_FLASH_END_ISO = new Date(Date.now() + 18 * 60 * 60 * 1000).toISOString();
 
 export const DEFAULT_MARKETPLACE_ITEMS: StoredMarketplaceItem[] = [
   {
@@ -695,6 +1436,8 @@ export const DEFAULT_MARKETPLACE_ITEMS: StoredMarketplaceItem[] = [
     imageUrl: 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=600&auto=format&fit=crop&q=80',
     stock: 50,
     sellerName: 'Choy Kitchen',
+    flashDealPercent: 20,
+    flashDealEndsAt: DEFAULT_FLASH_END_ISO,
     createdBy: 'Admin',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -708,6 +1451,8 @@ export const DEFAULT_MARKETPLACE_ITEMS: StoredMarketplaceItem[] = [
     imageUrl: 'https://images.unsplash.com/photo-1544025162-d76694265947?w=600&auto=format&fit=crop&q=80',
     stock: 30,
     sellerName: 'Choy Kitchen',
+    flashDealPercent: 15,
+    flashDealEndsAt: DEFAULT_FLASH_END_ISO,
     createdBy: 'Admin',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
@@ -808,12 +1553,14 @@ const DEFAULT_NEWSFEED_CONFIG: StoredNewsfeedConfig = {
 export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
   choyPro: {
     enabled: true,
+    starterPhp: 99,
+    starterChoy: 990,
     monthlyPhp: 199,
-    monthlyChoy: 250,
+    monthlyChoy: 1990,
     annualPhp: 1499,
-    annualChoy: 1800,
-    vipPhp: 499,
-    vipChoy: 600,
+    annualChoy: 14990,
+    vipPhp: 299,
+    vipChoy: 2990,
     tagline: 'Unlock Pro member badge, priority features & exclusive Choy perks',
     perks: [
       'Verified Choy Pro Crown Badge beside your Created Name (Public Show)',
@@ -824,16 +1571,40 @@ export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
     ],
   },
   choyWallet: {
-    conversionRate: 2,
+    conversionRate: 10,
     minConvertPhp: 10,
     maxConvertPhp: 50000,
     allowConvert: true,
     allowTransfers: true,
     topUpInstructions: 'Top up your Cash Wallet or message Admin for verified CHOY Coin top-ups.',
   },
-  promos: [],
+  promos: [
+    {
+      id: 'promo_barkada20',
+      code: 'BARKADA20',
+      title: 'Barkada 20% Off Food & Store',
+      description: '20% discount on Marketplace orders (min spend ₱100).',
+      discountType: 'percent',
+      discountValue: 20,
+      appliesTo: 'marketplace',
+      minSpend: 100,
+      active: true,
+    },
+    {
+      id: 'promo_choyvip50',
+      code: 'CHOYVIP50',
+      title: '₱50 Off Choy Voucher',
+      description: 'Instant ₱50 off on Marketplace or VIP Subscription (min ₱180).',
+      discountType: 'fixed',
+      discountValue: 50,
+      appliesTo: 'all',
+      minSpend: 180,
+      active: true,
+    },
+  ],
   featureToggles: {
     marketplace: true,
+    choyStore: true,
     wallet: true,
     choyWallet: true,
     choyPro: true,
@@ -845,10 +1616,32 @@ export const DEFAULT_CHOY_PROGRAMS_CONFIG: StoredChoyProgramsConfig = {
     acknowledgment: true,
     rules: true,
     invest: true,
+    loan: true,
     games: true,
     swertresLive: true,
     nbaHub: true,
   },
+  otpSettings: {
+    semaphoreRequired: true,
+    allowEmailOtpFallback: true,
+    allowPinBiometricFallback: true,
+  },
+  updatedAt: new Date(0).toISOString(),
+};
+
+export const DEFAULT_LOAN_CONFIG: StoredLoanConfig = {
+  enabled: true,
+  comingSoonMessage: 'Choy Loan is Coming Soon! Please check back later once it is enabled by Admin.',
+  minAmount: 1000,
+  maxAmount: 50000,
+  presetAmounts: [1000, 3000, 5000, 10000, 20000, 50000],
+  interestRatePer5DaysPercent: 2,
+  extendedRatePer5DaysPercent: 3,
+  termDays: 30,
+  minTermDays: 30,
+  maxTermDays: 60,
+  bankOptions: ['GCash', 'Maya', 'BDO', 'BPI', 'Metrobank', 'LandBank', 'UnionBank', 'PNB', 'RCBC', 'Chinabank', 'Security Bank', 'GoTyme', 'SeaBank'],
+  accountTypes: ['Savings Account', 'Checking Account', 'E-Wallet (GCash / Maya)', 'Payroll Account'],
   updatedAt: new Date(0).toISOString(),
 };
 
@@ -903,11 +1696,110 @@ export const DEFAULT_INVEST_PRODUCTS: StoredInvestProduct[] = [
   },
 ];
 
+export const DEFAULT_CHOY_STORE_ITEMS: StoredChoyStoreItem[] = [
+  {
+    id: 'store_gcash_voucher_100',
+    title: '₱100 Choy Wallet Cash Voucher',
+    description: 'Instantly credits ₱100.00 directly into your Choy Wallet balance with an official redemption code.',
+    category: 'vouchers',
+    coinCost: 1000,
+    stock: 200,
+    fulfillmentKind: 'wallet_credit',
+    walletCreditPhp: 100,
+    imageKey: 'gcash_voucher',
+    featured: true,
+    active: true,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_mobile_load_100',
+    title: '₱100 Prepaid Mobile Load',
+    description: 'Regular ₱100 load or promo credit for Globe, TM, Smart, TNT, or DITO. Enter your mobile number at checkout.',
+    category: 'vouchers',
+    coinCost: 950,
+    stock: 150,
+    fulfillmentKind: 'manual',
+    imageKey: 'mobile_load',
+    featured: true,
+    active: true,
+    flashDealPercent: 15,
+    flashDealEndsAt: DEFAULT_FLASH_END_ISO,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_insulated_tumbler',
+    title: 'Choy Signature Insulated Tumbler',
+    description: 'Double-walled 16oz matte forest-green stainless tumbler with brushed brass lid. Keeps drinks cold for 18 hours.',
+    category: 'merch',
+    coinCost: 2500,
+    stock: 40,
+    fulfillmentKind: 'manual',
+    imageKey: 'tumbler',
+    featured: true,
+    active: true,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_heavyweight_hoodie',
+    title: 'Choy Heavyweight Cotton Hoodie',
+    description: '420gsm washed charcoal cotton fleece pullover hoodie with relaxed structured fit. Specify size (S–XXL) in note.',
+    category: 'merch',
+    coinCost: 4200,
+    stock: 25,
+    fulfillmentKind: 'manual',
+    imageKey: 'hoodie',
+    featured: false,
+    active: true,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_coffee_pastry_box',
+    title: 'Artisanal Iced Coffee & Pastry Box',
+    description: 'One signature iced latte paired with two freshly baked butter croissants — redeemable for pickup or local delivery.',
+    category: 'food',
+    coinCost: 1200,
+    stock: 60,
+    fulfillmentKind: 'manual',
+    imageKey: 'coffee_box',
+    featured: false,
+    active: true,
+    flashDealPercent: 20,
+    flashDealEndsAt: DEFAULT_FLASH_END_ISO,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'store_pro_vip_pass',
+    title: '30-Day Choy Pro VIP Pass',
+    description: 'Instant activation of Choy Pro VIP perks, golden crown badge, priority tools, and zero platform fees for 30 days.',
+    category: 'perks',
+    coinCost: 1500,
+    stock: 500,
+    fulfillmentKind: 'pro_pass',
+    imageKey: 'vip_pass',
+    featured: true,
+    active: true,
+    redeemedCount: 0,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
 function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<StoredChoyProgramsConfig>;
   const rawPro = (input.choyPro && typeof input.choyPro === 'object' ? input.choyPro : {}) as Partial<StoredChoyProgramsConfig['choyPro']>;
   const rawWallet = (input.choyWallet && typeof input.choyWallet === 'object' ? input.choyWallet : {}) as Partial<StoredChoyProgramsConfig['choyWallet']>;
   const rawToggles = (input.featureToggles && typeof input.featureToggles === 'object' ? input.featureToggles : {}) as Partial<ChoyFeatureToggles>;
+  const rawOtp = (input.otpSettings && typeof input.otpSettings === 'object' ? input.otpSettings : {}) as Partial<NonNullable<StoredChoyProgramsConfig['otpSettings']>>;
 
   const perksList = Array.isArray(rawPro.perks)
     ? rawPro.perks
@@ -954,15 +1846,56 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
     clampNum(rawWallet.maxConvertPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyWallet.maxConvertPhp, 1, 1000000)
   );
 
+  const isLegacyUntouchedPro =
+    rawPro.starterPhp === undefined &&
+    Number(rawPro.monthlyPhp) === 199 &&
+    Number(rawPro.monthlyChoy) === 250 &&
+    Number(rawPro.vipPhp) === 499 &&
+    Number(rawPro.vipChoy) === 600;
+
+  const conversionRate = clampNum(
+    isLegacyUntouchedPro && Number(rawWallet.conversionRate) === 2
+      ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyWallet.conversionRate
+      : rawWallet.conversionRate ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyWallet.conversionRate,
+    0.1,
+    1000
+  );
+
   return {
     choyPro: {
       enabled: rawPro.enabled !== false,
+      starterPhp: clampNum(rawPro.starterPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.starterPhp, 1, 100000),
+      starterChoy: clampNum(rawPro.starterChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.starterChoy, 1, 1000000),
       monthlyPhp: clampNum(rawPro.monthlyPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.monthlyPhp, 1, 100000),
-      monthlyChoy: clampNum(rawPro.monthlyChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.monthlyChoy, 1, 1000000),
+      monthlyChoy: clampNum(
+        isLegacyUntouchedPro
+          ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.monthlyChoy
+          : rawPro.monthlyChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.monthlyChoy,
+        1,
+        1000000
+      ),
       annualPhp: clampNum(rawPro.annualPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.annualPhp, 1, 500000),
-      annualChoy: clampNum(rawPro.annualChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.annualChoy, 1, 5000000),
-      vipPhp: clampNum(rawPro.vipPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipPhp, 1, 500000),
-      vipChoy: clampNum(rawPro.vipChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipChoy, 1, 5000000),
+      annualChoy: clampNum(
+        isLegacyUntouchedPro
+          ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.annualChoy
+          : rawPro.annualChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.annualChoy,
+        1,
+        5000000
+      ),
+      vipPhp: clampNum(
+        isLegacyUntouchedPro
+          ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipPhp
+          : rawPro.vipPhp ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipPhp,
+        1,
+        500000
+      ),
+      vipChoy: clampNum(
+        isLegacyUntouchedPro
+          ? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipChoy
+          : rawPro.vipChoy ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.vipChoy,
+        1,
+        5000000
+      ),
       tagline:
         typeof rawPro.tagline === 'string' && rawPro.tagline.trim()
           ? rawPro.tagline.trim().slice(0, 160)
@@ -970,7 +1903,7 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
       perks: perksList.length > 0 ? perksList : DEFAULT_CHOY_PROGRAMS_CONFIG.choyPro.perks,
     },
     choyWallet: {
-      conversionRate: clampNum(rawWallet.conversionRate ?? DEFAULT_CHOY_PROGRAMS_CONFIG.choyWallet.conversionRate, 0.1, 1000),
+      conversionRate,
       minConvertPhp,
       maxConvertPhp,
       allowConvert: rawWallet.allowConvert !== false,
@@ -983,6 +1916,7 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
     promos,
     featureToggles: {
       marketplace: rawToggles.marketplace !== false,
+      choyStore: rawToggles.choyStore !== false,
       wallet: rawToggles.wallet !== false,
       choyWallet: rawToggles.choyWallet !== false,
       choyPro: rawToggles.choyPro !== false,
@@ -994,9 +1928,15 @@ function sanitizeChoyProgramsConfig(raw: unknown): StoredChoyProgramsConfig {
       acknowledgment: rawToggles.acknowledgment !== false,
       rules: rawToggles.rules !== false,
       invest: rawToggles.invest !== false,
+      loan: rawToggles.loan !== false,
       games: rawToggles.games !== false,
       swertresLive: rawToggles.swertresLive !== false,
       nbaHub: rawToggles.nbaHub !== false,
+    },
+    otpSettings: {
+      semaphoreRequired: rawOtp.semaphoreRequired !== false,
+      allowEmailOtpFallback: rawOtp.allowEmailOtpFallback !== false,
+      allowPinBiometricFallback: rawOtp.allowPinBiometricFallback !== false,
     },
     updatedAt: typeof input.updatedAt === 'string' ? input.updatedAt : new Date().toISOString(),
   };
@@ -1283,7 +2223,7 @@ export function sanitizeMediaUrl(url: unknown): string | undefined {
   }
   if (
     trimmed.length <= 4000000 &&
-    /^data:image\/(png|jpeg|jpg|webp|gif|avif|heic);base64,[A-Za-z0-9+/=]+$/.test(trimmed)
+    /^data:image\/(png|jpeg|jpg|webp|gif|avif|heic|heif|bmp)(;charset=[a-zA-Z0-9._-]+)?;base64,[A-Za-z0-9+/=]+$/i.test(trimmed)
   ) {
     return trimmed;
   }
@@ -1366,6 +2306,23 @@ export class ChoyStore {
   private memVideoLibrary: StoredLongVideo[] = [];
   private memInvestProducts: StoredInvestProduct[] = [...DEFAULT_INVEST_PRODUCTS];
   private memUserInvestments: StoredUserInvestment[] = [];
+  private memSwertresOfficial: StoredSwertresOfficialResult | null = null;
+  private memLoanConfig: StoredLoanConfig = { ...DEFAULT_LOAN_CONFIG };
+  private memLoanApplications: StoredLoanApplication[] = [];
+  private memLoanPayments: StoredLoanPayment[] = [];
+  private memChoyStoreItems: StoredChoyStoreItem[] = [...DEFAULT_CHOY_STORE_ITEMS];
+  private memChoyStoreOrders: StoredChoyStoreOrder[] = [];
+  private memReferralState: StoredReferralAchievementState = {
+    ...DEFAULT_REFERRAL_ACHIEVEMENT_STATE,
+    userCodes: {},
+    registeredIps: {},
+    registeredDevices: {},
+    userLastKnownIp: {},
+    userLastKnownDevice: {},
+    referrals: [],
+    achievements: [],
+    coupons: [],
+  };
   private memPrivateKycAssets: StoredPrivateKycAsset[] = [];
   private memActivityLogs: StoredSystemActivityLog[] = [
     {
@@ -1404,7 +2361,9 @@ export class ChoyStore {
     {
       id: 'el_default',
       emojiCode: '🔐🟢💬✨🚀',
-      targetUrl: 'https://chat-9-si9x.onrender.com',
+      targetUrl:
+        (process.env.APP_URL || '').trim() ||
+        'https://choychat.onrender.com',
       title: 'Choy Chat Live App',
       iconUrl: DEFAULT_AVATAR,
       pinnedToAppIcon: true,
@@ -1417,6 +2376,26 @@ export class ChoyStore {
   private memAnnouncements: StoredAnnouncement[] = [];
   private memChatGroups: StoredChatGroup[] = [];
   private memUserDashboards: StoredUserDashboard[] = [];
+  private memUserDiaries: Record<string, StoredUserDiary> = {};
+  private memAppRatings: StoredAppStarRating[] = [];
+  private memProfileNotes: Record<string, StoredProfileNote> = {};
+  private memChoyBank: StoredChoyBank = { ...DEFAULT_CHOY_BANK, ledger: [] };
+  private memAdminCsvDiary: StoredAdminCsvDiaryState = {
+    entries: [],
+    updatedAt: new Date().toISOString(),
+  };
+  private memAgentSystemState: StoredAgentSystemState = {
+    agents: [],
+    commissions: [],
+    cashOutAlerts: [],
+    updatedAt: new Date().toISOString(),
+  };
+  private memChatAngpaos: StoredChatAngpao[] = [];
+  private memChatSplitBills: StoredChatSplitBill[] = [];
+  private memPinnedMessages: Record<string, StoredPinnedRoomMessage> = {};
+  private memUserNotifications: Record<string, StoredUserNotification[]> = {};
+  private memScheduledDrops: StoredScheduledDrop[] = [];
+  private memBusinessInvoices: StoredBusinessInvoice[] = [];
   private memMarketplaceItems: StoredMarketplaceItem[] = [
     {
       id: 'item_food_1',
@@ -1427,6 +2406,8 @@ export class ChoyStore {
       imageUrl: 'https://images.unsplash.com/photo-1555939594-58d7cb561ad1?w=600&auto=format&fit=crop&q=80',
       stock: 50,
       sellerName: 'Choy Kitchen',
+      flashDealPercent: 20,
+      flashDealEndsAt: DEFAULT_FLASH_END_ISO,
       createdBy: 'Admin',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -1440,6 +2421,8 @@ export class ChoyStore {
       imageUrl: 'https://images.unsplash.com/photo-1544025162-d76694265947?w=600&auto=format&fit=crop&q=80',
       stock: 30,
       sellerName: 'Choy Kitchen',
+      flashDealPercent: 15,
+      flashDealEndsAt: DEFAULT_FLASH_END_ISO,
       createdBy: 'Admin',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -1526,6 +2509,7 @@ export class ChoyStore {
 
   private memMarketplaceOrders: StoredMarketplaceOrder[] = [];
   private zeroStarterBalancesV1 = false;
+  private zeroAllUserCoinsV2 = false;
   private memSeeded = false;
   private persistInFlight: Promise<void> | null = null;
   private persistQueued = false;
@@ -1613,6 +2597,15 @@ export class ChoyStore {
       if (Array.isArray(data.announcements)) this.memAnnouncements = data.announcements as StoredAnnouncement[];
       if (Array.isArray(data.chatGroups)) this.memChatGroups = data.chatGroups as StoredChatGroup[];
       if (Array.isArray(data.userDashboards)) this.memUserDashboards = data.userDashboards as StoredUserDashboard[];
+      if (data.userDiaries && typeof data.userDiaries === 'object' && !Array.isArray(data.userDiaries)) {
+        this.memUserDiaries = data.userDiaries as Record<string, StoredUserDiary>;
+      }
+      if (Array.isArray(data.appRatings)) {
+        this.memAppRatings = data.appRatings as StoredAppStarRating[];
+      }
+      if (data.profileNotes && typeof data.profileNotes === 'object' && !Array.isArray(data.profileNotes)) {
+        this.memProfileNotes = data.profileNotes as Record<string, StoredProfileNote>;
+      }
       if (Array.isArray(data.marketplaceItems)) this.memMarketplaceItems = data.marketplaceItems as StoredMarketplaceItem[];
       if (Array.isArray(data.marketplaceOrders)) this.memMarketplaceOrders = data.marketplaceOrders as StoredMarketplaceOrder[];
       if (Array.isArray(data.musicLibrary)) this.memMusicLibrary = data.musicLibrary as StoredMusicTrack[];
@@ -1622,6 +2615,32 @@ export class ChoyStore {
       }
       if (Array.isArray(data.userInvestments)) {
         this.memUserInvestments = data.userInvestments as StoredUserInvestment[];
+      }
+      if (data.swertresOfficial && typeof data.swertresOfficial === 'object') {
+        this.memSwertresOfficial = data.swertresOfficial as StoredSwertresOfficialResult;
+      }
+      if (data.loanConfig && typeof data.loanConfig === 'object') {
+        this.memLoanConfig = {
+          ...DEFAULT_LOAN_CONFIG,
+          ...(data.loanConfig as Partial<StoredLoanConfig>),
+        };
+      }
+      if (Array.isArray(data.loanApplications)) {
+        this.memLoanApplications = data.loanApplications as StoredLoanApplication[];
+      }
+      if (Array.isArray(data.loanPayments)) {
+        this.memLoanPayments = data.loanPayments as StoredLoanPayment[];
+      }
+      if (Array.isArray(data.choyStoreItems) && data.choyStoreItems.length > 0) {
+        this.memChoyStoreItems = data.choyStoreItems as StoredChoyStoreItem[];
+      }
+      if (Array.isArray(data.choyStoreOrders)) {
+        this.memChoyStoreOrders = data.choyStoreOrders as StoredChoyStoreOrder[];
+      }
+      if (data.referralState && typeof data.referralState === 'object') {
+        this.memReferralState = this.normalizeReferralAchievementState(
+          data.referralState as Partial<StoredReferralAchievementState>
+        );
       }
       if (Array.isArray(data.privateKycAssets)) {
         this.memPrivateKycAssets = data.privateKycAssets as StoredPrivateKycAsset[];
@@ -1644,7 +2663,29 @@ export class ChoyStore {
       if (Array.isArray(data.abandonedCarts)) {
         this.memAbandonedCarts = data.abandonedCarts as StoredAbandonedCart[];
       }
+      if (data.choyBank && typeof data.choyBank === 'object') {
+        this.memChoyBank = this.normalizeChoyBank(data.choyBank as Partial<StoredChoyBank>);
+      }
+      if (data.adminCsvDiary && typeof data.adminCsvDiary === 'object') {
+        this.memAdminCsvDiary = this.normalizeAdminCsvDiaryState(data.adminCsvDiary as Partial<StoredAdminCsvDiaryState>);
+      }
+      if (data.agentSystemState && typeof data.agentSystemState === 'object') {
+        this.memAgentSystemState = this.normalizeAgentSystemState(data.agentSystemState as Partial<StoredAgentSystemState>);
+      }
+      if (Array.isArray(data.chatAngpaos)) {
+        this.memChatAngpaos = data.chatAngpaos as StoredChatAngpao[];
+      }
+      if (Array.isArray(data.chatSplitBills)) {
+        this.memChatSplitBills = data.chatSplitBills as StoredChatSplitBill[];
+      }
+      if (data.pinnedMessages && typeof data.pinnedMessages === 'object' && !Array.isArray(data.pinnedMessages)) {
+        this.memPinnedMessages = data.pinnedMessages as Record<string, StoredPinnedRoomMessage>;
+      }
+      if (data.userNotifications && typeof data.userNotifications === 'object' && !Array.isArray(data.userNotifications)) {
+        this.memUserNotifications = data.userNotifications as Record<string, StoredUserNotification[]>;
+      }
       if (data.zeroStarterBalancesV1 === true) this.zeroStarterBalancesV1 = true;
+      if (data.zeroAllUserCoinsV2 === true) this.zeroAllUserCoinsV2 = true;
       this.memSeeded = true;
       console.log(
         `[ChoyStore] Loaded persistent local store (${this.memUsers.length} users, ${this.memPosts.length} posts, ${this.memMessages.length} messages).`
@@ -1696,12 +2737,22 @@ export class ChoyStore {
           announcements: this.memAnnouncements,
           chatGroups: this.memChatGroups,
           userDashboards: this.memUserDashboards,
+          userDiaries: this.memUserDiaries,
+          appRatings: this.memAppRatings,
+          profileNotes: this.memProfileNotes,
           marketplaceItems: this.memMarketplaceItems,
           marketplaceOrders: this.memMarketplaceOrders,
           musicLibrary: this.memMusicLibrary,
           videoLibrary: this.memVideoLibrary,
           investProducts: this.memInvestProducts,
           userInvestments: this.memUserInvestments,
+          swertresOfficial: this.memSwertresOfficial,
+          loanConfig: this.memLoanConfig,
+          loanApplications: this.memLoanApplications,
+          loanPayments: this.memLoanPayments,
+          choyStoreItems: this.memChoyStoreItems,
+          choyStoreOrders: this.memChoyStoreOrders,
+          referralState: this.memReferralState,
           privateKycAssets: this.memPrivateKycAssets,
           activityLogs: this.memActivityLogs,
           errorLogs: this.memErrorLogs,
@@ -1709,7 +2760,16 @@ export class ChoyStore {
           visitorStats: this.memVisitorStats,
           contactMessages: this.memContactMessages,
           abandonedCarts: this.memAbandonedCarts,
+          choyBank: this.memChoyBank,
+          adminCsvDiary: this.memAdminCsvDiary,
+          agentSystemState: this.memAgentSystemState,
+          chatAngpaos: this.memChatAngpaos,
+          chatSplitBills: this.memChatSplitBills,
+          pinnedMessages: this.memPinnedMessages,
+          userNotifications: this.memUserNotifications,
+          scheduledDrops: this.memScheduledDrops,
           zeroStarterBalancesV1: this.zeroStarterBalancesV1,
+          zeroAllUserCoinsV2: this.zeroAllUserCoinsV2,
         };
         const tmpPath = `${LOCAL_DATA_FILE}.tmp.${process.pid}`;
         await fs.promises.writeFile(tmpPath, JSON.stringify(payload, null, 2), 'utf8');
@@ -1844,6 +2904,7 @@ export class ChoyStore {
               await this.ensurePostgresSessionKey(pool);
               await this.seedIfEmptyPostgres();
               await this.ensureZeroStarterBalancesPostgres(pool);
+              await this.ensureZeroAllUserCoinsPostgres(pool);
               this.usePostgres = true;
               this._storageStatus = 'postgres_connected';
               console.log(
@@ -1881,17 +2942,24 @@ export class ChoyStore {
     if (!loaded) {
       this.seedMemory();
       this.zeroStarterBalancesV1 = true;
+      this.zeroAllUserCoinsV2 = true;
       await this.persistMemory();
-    } else if (!this.zeroStarterBalancesV1) {
+    } else if (!this.zeroStarterBalancesV1 || !this.zeroAllUserCoinsV2) {
       this.memUserDashboards = this.memUserDashboards.map((dash) => this.stripPreseededBalances(dash));
+      for (const u of this.memUsers) {
+        if (!this.memUserDashboards.some((d) => d.userId === u.id)) {
+          this.memUserDashboards.push(this.normalizeUserDashboard(u.id, null));
+        }
+      }
       this.zeroStarterBalancesV1 = true;
+      this.zeroAllUserCoinsV2 = true;
       await this.persistMemory();
-      console.log('[ChoyStore] Reset pre-seeded user wallet & coin balances to 0 in local store.');
+      console.log('[ChoyStore] Reset all user coin & starter balances to 0 in local store (v2).');
     }
     console.log('[ChoyStore] Running with persistent local disk fallback (.choychat-data.json).');
   }
 
-  private stripPreseededBalances(dash: StoredUserDashboard): StoredUserDashboard {
+  private stripPreseededBalances(dash: StoredUserDashboard, includeCashWallet = true): StoredUserDashboard {
     const cleanedTxs = Array.isArray(dash.transactions)
       ? dash.transactions.filter((tx) => {
           const id = String(tx?.id || '').toLowerCase();
@@ -1899,15 +2967,21 @@ export class ChoyStore {
           return (
             !id.startsWith('tx_wallet_init_') &&
             !id.startsWith('tx_choy_init_') &&
+            !id.startsWith('tx_daily_') &&
             !note.includes('starter cash wallet') &&
             !note.includes('free choy') &&
-            !note.includes('daily reward')
+            !note.includes('free coin') &&
+            !note.includes('daily reward') &&
+            !note.includes('daily claim') &&
+            !note.includes('daily bonus') &&
+            !note.includes('daily free')
           );
         })
       : [];
+    const { ...rest } = dash;
     return {
-      ...dash,
-      walletBalance: 0,
+      ...rest,
+      walletBalance: includeCashWallet ? 0 : Math.max(0, Number(dash.walletBalance || 0)),
       choyWalletBalance: 0,
       transactions: cleanedTxs,
       updatedAt: new Date().toISOString(),
@@ -1925,7 +2999,7 @@ export class ChoyStore {
       for (const row of rows.rows) {
         const userId = String(row.user_id);
         const normalized = this.normalizeUserDashboard(userId, row.data as Partial<StoredUserDashboard>);
-        const zeroed = this.stripPreseededBalances(normalized);
+        const zeroed = this.stripPreseededBalances(normalized, true);
         await pool.query(
           'UPDATE app_user_dashboards SET data = $2::jsonb, updated_at = NOW() WHERE user_id = $1',
           [userId, JSON.stringify(zeroed)]
@@ -1945,6 +3019,37 @@ export class ChoyStore {
     }
   }
 
+  private async ensureZeroAllUserCoinsPostgres(pool: Pool): Promise<void> {
+    try {
+      const check = await pool.query('SELECT id FROM app_settings WHERE id = $1 LIMIT 1', [
+        'migration_zero_all_user_coins_v2',
+      ]);
+      if (check.rowCount && check.rowCount > 0) return;
+
+      const rows = await pool.query('SELECT user_id, data FROM app_user_dashboards');
+      for (const row of rows.rows) {
+        const userId = String(row.user_id);
+        const normalized = this.normalizeUserDashboard(userId, row.data as Partial<StoredUserDashboard>);
+        const zeroed = this.stripPreseededBalances(normalized, true);
+        await pool.query(
+          'UPDATE app_user_dashboards SET data = $2::jsonb, updated_at = NOW() WHERE user_id = $1',
+          [userId, JSON.stringify(zeroed)]
+        );
+      }
+
+      await pool.query(
+        'INSERT INTO app_settings (id, data) VALUES ($1, $2::jsonb) ON CONFLICT (id) DO NOTHING',
+        ['migration_zero_all_user_coins_v2', JSON.stringify({ done: true, appliedAt: new Date().toISOString() })]
+      );
+      console.log(`[ChoyStore] Zeroed all user coins & starter balances (v2) across ${rows.rows.length} PostgreSQL dashboard(s).`);
+    } catch (err) {
+      console.error(
+        '[ChoyStore] Zero all user coins (v2) migration warning:',
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
   private async createTables(): Promise<void> {
     if (!this.pool) return;
     await this.pool.query(`
@@ -1958,6 +3063,7 @@ export class ChoyStore {
         blocked_users JSONB NOT NULL DEFAULT '[]'::jsonb,
         avatar_url TEXT,
         newsfeed TEXT NOT NULL DEFAULT 'feed_a',
+        read_receipts_enabled BOOLEAN NOT NULL DEFAULT TRUE,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
@@ -1965,6 +3071,7 @@ export class ChoyStore {
       ALTER TABLE app_users ADD COLUMN IF NOT EXISTS newsfeed TEXT NOT NULL DEFAULT 'feed_a';
       ALTER TABLE app_users ADD COLUMN IF NOT EXISTS encrypted_real_name TEXT;
       ALTER TABLE app_users ADD COLUMN IF NOT EXISTS private_kyc_meta JSONB NOT NULL DEFAULT '{}'::jsonb;
+      ALTER TABLE app_users ADD COLUMN IF NOT EXISTS read_receipts_enabled BOOLEAN NOT NULL DEFAULT TRUE;
       CREATE TABLE IF NOT EXISTS app_posts (
         id TEXT PRIMARY KEY,
         author_id TEXT NOT NULL,
@@ -1984,6 +3091,9 @@ export class ChoyStore {
       ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS shares INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS views INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS viewed_by JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS story_reactions JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS music_url TEXT;
+      ALTER TABLE app_posts ADD COLUMN IF NOT EXISTS music_title TEXT;
       CREATE TABLE IF NOT EXISTS app_messages (
         id TEXT PRIMARY KEY,
         sender_id TEXT NOT NULL,
@@ -1994,9 +3104,12 @@ export class ChoyStore {
         media_type TEXT NOT NULL DEFAULT 'text',
         transcript TEXT,
         reactions JSONB NOT NULL DEFAULT '[]'::jsonb,
+        seen_by JSONB NOT NULL DEFAULT '[]'::jsonb,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
       ALTER TABLE app_messages ADD COLUMN IF NOT EXISTS transcript TEXT;
+      ALTER TABLE app_messages ADD COLUMN IF NOT EXISTS seen_by JSONB NOT NULL DEFAULT '[]'::jsonb;
+      ALTER TABLE app_messages ADD COLUMN IF NOT EXISTS reply_to JSONB;
       CREATE TABLE IF NOT EXISTS app_ledger (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -2024,10 +3137,16 @@ export class ChoyStore {
         image_url TEXT,
         stock INT NOT NULL DEFAULT 100,
         seller_name TEXT,
+        flash_deal_percent NUMERIC(5,2),
+        flash_deal_ends_at TIMESTAMPTZ,
         created_by TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE app_marketplace_items ADD COLUMN IF NOT EXISTS flash_deal_percent NUMERIC(5,2);
+      ALTER TABLE app_marketplace_items ADD COLUMN IF NOT EXISTS flash_deal_ends_at TIMESTAMPTZ;
+      ALTER TABLE app_marketplace_items ADD COLUMN IF NOT EXISTS seller_user_id TEXT;
+      ALTER TABLE app_marketplace_items ADD COLUMN IF NOT EXISTS is_member_listing BOOLEAN NOT NULL DEFAULT false;
       CREATE TABLE IF NOT EXISTS app_marketplace_orders (
         id TEXT PRIMARY KEY,
         user_id TEXT NOT NULL,
@@ -2050,6 +3169,17 @@ export class ChoyStore {
       ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS delivery_notes TEXT;
       ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS delivery_distance_km INT NOT NULL DEFAULT 2;
       ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS delivery_fee NUMERIC(12,2) NOT NULL DEFAULT 25;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS seller_user_id TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS seller_name TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS escrow_status TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS escrow_amount NUMERIC(12,2);
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS buyer_confirmed_at TIMESTAMPTZ;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS tracking_code TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS rider_name TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS rider_phone TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS rider_note TEXT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS eta_minutes INT;
+      ALTER TABLE app_marketplace_orders ADD COLUMN IF NOT EXISTS status_updated_at TIMESTAMPTZ;
 
       CREATE TABLE IF NOT EXISTS app_settings (
         id TEXT PRIMARY KEY,
@@ -2737,15 +3867,41 @@ export class ChoyStore {
     return clean;
   }
 
+  public async updateReadReceiptsEnabled(userId: string, enabled: boolean): Promise<boolean> {
+    await this.ready();
+    const cleanEnabled = Boolean(enabled);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        'UPDATE app_users SET read_receipts_enabled = $1, updated_at = NOW() WHERE id = $2',
+        [cleanEnabled, userId]
+      );
+    } else {
+      const found = this.memUsers.find((u) => u.id === userId);
+      if (found) {
+        found.readReceiptsEnabled = cleanEnabled;
+        found.updatedAt = new Date().toISOString();
+        await this.persistMemory();
+      }
+    }
+    return cleanEnabled;
+  }
+
   // ---- POSTS ----
   private normalizePostRow(r: Record<string, unknown>): StoredPost {
     const rawLikes = Array.isArray(r.likes) ? r.likes : [];
     const rawComments = Array.isArray(r.comments) ? r.comments : [];
+    const rawStoryReactions = Array.isArray(r.story_reactions)
+      ? r.story_reactions
+      : Array.isArray(r.storyReactions)
+      ? r.storyReactions
+      : [];
     const rawViewedBy = Array.isArray(r.viewed_by)
       ? r.viewed_by
       : Array.isArray(r.viewedBy)
       ? r.viewedBy
       : [];
+    const rawMusicUrl = r.music_url ?? r.musicUrl;
+    const rawMusicTitle = r.music_title ?? r.musicTitle;
     return {
       id: String(r.id),
       authorId: String(r.author_id ?? r.authorId ?? ''),
@@ -2757,7 +3913,11 @@ export class ChoyStore {
       mediaType: ((r.media_type ?? r.mediaType) === 'image' || (r.media_type ?? r.mediaType) === 'video'
         ? (r.media_type ?? r.mediaType)
         : 'text') as 'text' | 'image' | 'video',
-      category: ((r.category === 'myday' || r.category === 'video') ? r.category : 'feed') as 'feed' | 'myday' | 'video',
+      musicUrl: typeof rawMusicUrl === 'string' && rawMusicUrl.trim() ? rawMusicUrl.trim() : undefined,
+      musicTitle: typeof rawMusicTitle === 'string' && rawMusicTitle.trim() ? rawMusicTitle.trim() : undefined,
+      category: (
+        r.category === 'myday' || r.category === 'video' || r.category === 'reel' ? r.category : 'feed'
+      ) as 'feed' | 'myday' | 'video' | 'reel',
       newsfeed: normalizePostNewsfeed(r.newsfeed),
       likes: rawLikes.map((x) => String(x)).filter(Boolean),
       comments: rawComments
@@ -2771,6 +3931,15 @@ export class ChoyStore {
           createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
         }))
         .filter((c) => c.id && c.text),
+      storyReactions: rawStoryReactions
+        .filter((sr): sr is Record<string, unknown> => Boolean(sr && typeof sr === 'object'))
+        .map((sr) => ({
+          userId: String(sr.userId || '').trim(),
+          userName: String(sr.userName || 'Member').trim(),
+          emoji: String(sr.emoji || '❤️').trim().slice(0, 12),
+          createdAt: typeof sr.createdAt === 'string' ? sr.createdAt : new Date().toISOString(),
+        }))
+        .filter((sr) => sr.userId && sr.emoji),
       shares: Math.max(0, Number(r.shares) || 0),
       views: Math.max(0, Number(r.views) || 0),
       viewedBy: rawViewedBy.map((x) => String(x)).filter(Boolean),
@@ -2790,7 +3959,7 @@ export class ChoyStore {
   }
 
   public async createPost(
-    post: Omit<StoredPost, 'id' | 'createdAt' | 'likes' | 'comments' | 'shares' | 'views' | 'viewedBy'>
+    post: Omit<StoredPost, 'id' | 'createdAt' | 'likes' | 'comments' | 'storyReactions' | 'shares' | 'views' | 'viewedBy'>
   ): Promise<StoredPost> {
     await this.ready();
     const nf = normalizePostNewsfeed(post.newsfeed);
@@ -2799,6 +3968,7 @@ export class ChoyStore {
       newsfeed: nf,
       likes: [],
       comments: [],
+      storyReactions: [],
       shares: 0,
       views: 0,
       viewedBy: [],
@@ -2807,8 +3977,8 @@ export class ChoyStore {
     };
     if (this.usePostgres && this.pool) {
       await this.pool.query(
-        `INSERT INTO app_posts (id, author_id, author_name, author_handle, author_avatar, content, media_url, media_type, category, newsfeed, likes, comments, shares, views, viewed_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '[]'::jsonb, '[]'::jsonb, 0, 0, '[]'::jsonb)`,
+        `INSERT INTO app_posts (id, author_id, author_name, author_handle, author_avatar, content, media_url, media_type, music_url, music_title, category, newsfeed, likes, comments, story_reactions, shares, views, viewed_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb, 0, 0, '[]'::jsonb)`,
         [
           item.id,
           item.authorId,
@@ -2818,6 +3988,8 @@ export class ChoyStore {
           item.content,
           item.mediaUrl || null,
           item.mediaType,
+          item.musicUrl || null,
+          item.musicTitle || null,
           item.category,
           item.newsfeed,
         ]
@@ -2827,6 +3999,34 @@ export class ChoyStore {
       await this.persistMemory();
     }
     return item;
+  }
+
+  public async savePostStoryReaction(
+    postId: string,
+    reaction: StoryReactionItem
+  ): Promise<StoredPost | null> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT * FROM app_posts WHERE id = $1 LIMIT 1', [postId]);
+      if (res.rows.length === 0) return null;
+      const post = this.normalizePostRow(res.rows[0] as Record<string, unknown>);
+      const prev = Array.isArray(post.storyReactions) ? post.storyReactions : [];
+      const next = [...prev.filter((r) => r.userId !== reaction.userId), reaction].slice(-120);
+      await this.pool.query('UPDATE app_posts SET story_reactions = $1::jsonb WHERE id = $2', [
+        JSON.stringify(next),
+        postId,
+      ]);
+      return { ...post, storyReactions: next };
+    }
+    const idx = this.memPosts.findIndex((p) => p.id === postId);
+    if (idx === -1) return null;
+    const post = this.normalizePostRow(this.memPosts[idx] as unknown as Record<string, unknown>);
+    const prev = Array.isArray(post.storyReactions) ? post.storyReactions : [];
+    const next = [...prev.filter((r) => r.userId !== reaction.userId), reaction].slice(-120);
+    const updated: StoredPost = { ...post, storyReactions: next };
+    this.memPosts[idx] = updated;
+    await this.persistMemory();
+    return updated;
   }
 
   public async togglePostLike(postId: string, userId: string): Promise<StoredPost | null> {
@@ -3005,6 +4205,27 @@ export class ChoyStore {
   }
 
   // ---- MESSAGES ----
+  private normalizeMessageSeenBy(raw: unknown): MessageReadReceipt[] {
+    if (!Array.isArray(raw)) return [];
+    const seenIds = new Set<string>();
+    const list: MessageReadReceipt[] = [];
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const userId = typeof obj.userId === 'string' ? obj.userId.trim() : '';
+      if (!userId || seenIds.has(userId)) continue;
+      const userName =
+        typeof obj.userName === 'string' && obj.userName.trim() ? obj.userName.trim() : 'Member';
+      const seenAt =
+        typeof obj.seenAt === 'string' && obj.seenAt.trim()
+          ? obj.seenAt.trim()
+          : new Date().toISOString();
+      seenIds.add(userId);
+      list.push({ userId, userName, seenAt });
+    }
+    return list;
+  }
+
   public async listMessages(): Promise<StoredMessage[]> {
     await this.ready();
     if (this.usePostgres && this.pool) {
@@ -3018,25 +4239,35 @@ export class ChoyStore {
         mediaUrl: r.media_url || undefined,
         mediaType: r.media_type,
         transcript: r.transcript || undefined,
+        replyTo: r.reply_to && typeof r.reply_to === 'object' ? (r.reply_to as MessageReplyRef) : undefined,
         reactions: Array.isArray(r.reactions) ? r.reactions : [],
+        seenBy: this.normalizeMessageSeenBy(r.seen_by),
         createdAt: new Date(r.created_at).toISOString(),
       }));
     }
-    return [...this.memMessages].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return [...this.memMessages]
+      .map((m) => ({
+        ...m,
+        seenBy: this.normalizeMessageSeenBy(m.seenBy),
+      }))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
 
-  public async createMessage(msg: Omit<StoredMessage, 'id' | 'createdAt' | 'reactions'>): Promise<StoredMessage> {
+  public async createMessage(
+    msg: Omit<StoredMessage, 'id' | 'createdAt' | 'reactions' | 'seenBy'>
+  ): Promise<StoredMessage> {
     await this.ready();
     const item: StoredMessage = {
       ...msg,
       id: 'm_' + crypto.randomUUID().slice(0, 12),
       reactions: [],
+      seenBy: [],
       createdAt: new Date().toISOString(),
     };
     if (this.usePostgres && this.pool) {
       await this.pool.query(
-        `INSERT INTO app_messages (id, sender_id, sender_name, room_id, text, media_url, media_type, transcript, reactions)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+        `INSERT INTO app_messages (id, sender_id, sender_name, room_id, text, media_url, media_type, transcript, reply_to, reactions, seen_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11::jsonb)`,
         [
           item.id,
           item.senderId,
@@ -3046,7 +4277,9 @@ export class ChoyStore {
           item.mediaUrl || null,
           item.mediaType,
           item.transcript || null,
+          item.replyTo ? JSON.stringify(item.replyTo) : null,
           JSON.stringify(item.reactions),
+          JSON.stringify(item.seenBy || []),
         ]
       );
     } else {
@@ -3054,6 +4287,110 @@ export class ChoyStore {
       await this.persistMemory();
     }
     return item;
+  }
+
+  public async markMessagesSeen(params: {
+    roomId: string;
+    roomType: 'dm' | 'group' | 'vip';
+    readerUserId: string;
+    readerUserName: string;
+  }): Promise<{ updatedCount: number; updatedIds: string[]; seenAt: string }> {
+    await this.ready();
+    const cleanRoomId = params.roomId.trim();
+    const readerUserId = params.readerUserId.trim();
+    const readerUserName = params.readerUserName.trim() || 'Member';
+    const seenAt = new Date().toISOString();
+
+    if (!cleanRoomId || !readerUserId) {
+      return { updatedCount: 0, updatedIds: [], seenAt };
+    }
+
+    const receiptEntry: MessageReadReceipt = {
+      userId: readerUserId,
+      userName: readerUserName,
+      seenAt,
+    };
+
+    if (this.usePostgres && this.pool) {
+      const receiptJson = JSON.stringify([receiptEntry]);
+      const matchJson = JSON.stringify([{ userId: readerUserId }]);
+
+      if (params.roomType === 'vip') {
+        const res = await this.pool.query(
+          `UPDATE app_messages
+           SET seen_by = (CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) || $1::jsonb
+           WHERE sender_id <> $2
+             AND sender_id <> 'system'
+             AND LOWER(TRIM(room_id)) = 'vip group'
+             AND NOT ((CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) @> $3::jsonb)
+           RETURNING id`,
+          [receiptJson, readerUserId, matchJson]
+        );
+        const updatedIds = res.rows.map((r) => String(r.id));
+        return { updatedCount: updatedIds.length, updatedIds, seenAt };
+      }
+
+      if (params.roomType === 'group') {
+        const res = await this.pool.query(
+          `UPDATE app_messages
+           SET seen_by = (CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) || $1::jsonb
+           WHERE sender_id <> $2
+             AND sender_id <> 'system'
+             AND TRIM(room_id) = $4
+             AND NOT ((CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) @> $3::jsonb)
+           RETURNING id`,
+          [receiptJson, readerUserId, matchJson, cleanRoomId]
+        );
+        const updatedIds = res.rows.map((r) => String(r.id));
+        return { updatedCount: updatedIds.length, updatedIds, seenAt };
+      }
+
+      // Direct message: messages sent BY cleanRoomId TO readerUserName
+      const res = await this.pool.query(
+        `UPDATE app_messages
+         SET seen_by = (CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) || $1::jsonb
+         WHERE sender_id <> $2
+           AND sender_id <> 'system'
+           AND LOWER(TRIM(sender_name)) = LOWER($4)
+           AND LOWER(TRIM(room_id)) = LOWER($5)
+           AND NOT ((CASE WHEN jsonb_typeof(seen_by) = 'array' THEN seen_by ELSE '[]'::jsonb END) @> $3::jsonb)
+         RETURNING id`,
+        [receiptJson, readerUserId, matchJson, cleanRoomId, readerUserName]
+      );
+      const updatedIds = res.rows.map((r) => String(r.id));
+      return { updatedCount: updatedIds.length, updatedIds, seenAt };
+    }
+
+    const roomLower = cleanRoomId.toLowerCase();
+    const readerNameLower = readerUserName.toLowerCase();
+    const updatedIds: string[] = [];
+
+    for (const m of this.memMessages) {
+      if (m.senderId === readerUserId || m.senderId === 'system') continue;
+      const mRoomTrim = String(m.roomId || '').trim();
+      const mRoomLower = mRoomTrim.toLowerCase();
+      const mSenderLower = String(m.senderName || '').trim().toLowerCase();
+
+      const matchesRoom =
+        params.roomType === 'vip'
+          ? mRoomLower === 'vip group'
+          : params.roomType === 'group'
+          ? mRoomTrim === cleanRoomId
+          : mSenderLower === roomLower && mRoomLower === readerNameLower;
+
+      if (!matchesRoom) continue;
+
+      const currentSeen = this.normalizeMessageSeenBy(m.seenBy);
+      if (currentSeen.some((entry) => entry.userId === readerUserId)) continue;
+
+      m.seenBy = [...currentSeen, receiptEntry];
+      updatedIds.push(m.id);
+    }
+
+    if (updatedIds.length > 0) {
+      await this.persistMemory();
+    }
+    return { updatedCount: updatedIds.length, updatedIds, seenAt };
   }
 
   public async deleteMessage(messageId: string, userId: string, isAdminUser: boolean): Promise<boolean> {
@@ -3077,6 +4414,63 @@ export class ChoyStore {
     this.memMessages.splice(idx, 1);
     await this.persistMemory();
     return true;
+  }
+
+  public async deleteRoomConversation(
+    room: string,
+    userId: string,
+    userName: string,
+    isAdminUser: boolean
+  ): Promise<{ deletedCount: number; allowed: boolean }> {
+    await this.ready();
+    const cleanRoom = room.trim();
+    if (!cleanRoom) return { deletedCount: 0, allowed: false };
+    const isGroupRoom = cleanRoom.startsWith('group:');
+
+    if (isGroupRoom) {
+      const groupId = cleanRoom.slice('group:'.length);
+      const group = await this.getChatGroupById(groupId);
+      const canClearGroup =
+        isAdminUser ||
+        Boolean(group && (group.createdById === userId || (group.adminId || group.createdById) === userId));
+      if (!canClearGroup) {
+        return { deletedCount: 0, allowed: false };
+      }
+      if (this.usePostgres && this.pool) {
+        const res = await this.pool.query('DELETE FROM app_messages WHERE room_id = $1', [cleanRoom]);
+        return { deletedCount: res.rowCount || 0, allowed: true };
+      }
+      const before = this.memMessages.length;
+      this.memMessages = this.memMessages.filter((m) => m.roomId !== cleanRoom);
+      const deletedCount = before - this.memMessages.length;
+      if (deletedCount > 0) await this.persistMemory();
+      return { deletedCount, allowed: true };
+    }
+
+    // Direct Message conversation between current user (userName) and target (cleanRoom)
+    const meLower = userName.trim().toLowerCase();
+    const targetLower = cleanRoom.toLowerCase();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query(
+        `DELETE FROM app_messages
+         WHERE (LOWER(room_id) = $1 AND (sender_id = $2 OR LOWER(sender_name) = $3))
+            OR (LOWER(room_id) = $3 AND LOWER(sender_name) = $1)`,
+        [targetLower, userId, meLower]
+      );
+      return { deletedCount: res.rowCount || 0, allowed: true };
+    }
+
+    const before = this.memMessages.length;
+    this.memMessages = this.memMessages.filter((m) => {
+      const mRoom = String(m.roomId || '').trim().toLowerCase();
+      const mSender = String(m.senderName || '').trim().toLowerCase();
+      const isAtoB = mRoom === targetLower && (m.senderId === userId || mSender === meLower);
+      const isBtoA = mRoom === meLower && mSender === targetLower;
+      return !(isAtoB || isBtoA);
+    });
+    const deletedCount = before - this.memMessages.length;
+    if (deletedCount > 0) await this.persistMemory();
+    return { deletedCount, allowed: true };
   }
 
   // ---- CHAT GROUPS ----
@@ -3604,6 +4998,10 @@ export class ChoyStore {
       ...next,
       choyPro: { ...current.choyPro, ...(next.choyPro || {}) },
       choyWallet: { ...current.choyWallet, ...(next.choyWallet || {}) },
+      otpSettings: {
+        ...(current.otpSettings || DEFAULT_CHOY_PROGRAMS_CONFIG.otpSettings!),
+        ...(next.otpSettings || {}),
+      },
       promos: Array.isArray(next.promos) ? next.promos : current.promos,
       updatedAt: new Date().toISOString(),
     });
@@ -4423,6 +5821,12 @@ export class ChoyStore {
     knowledge: StoredKnowledgeQA[];
     announcements: StoredAnnouncement[];
     chatGroups: StoredChatGroup[];
+    userDashboards: StoredUserDashboard[];
+    marketplaceItems: StoredMarketplaceItem[];
+    marketplaceOrders: StoredMarketplaceOrder[];
+    chatAngpaos: StoredChatAngpao[];
+    chatSplitBills: StoredChatSplitBill[];
+    pinnedMessages: Record<string, StoredPinnedRoomMessage>;
   }> {
     await this.ready();
     let users: StoredUser[];
@@ -4437,13 +5841,32 @@ export class ChoyStore {
       }));
     }
 
-    const [settings, newsfeedConfig, ledger, knowledge, announcements, chatGroups] = await Promise.all([
+    const [
+      settings,
+      newsfeedConfig,
+      ledger,
+      knowledge,
+      announcements,
+      chatGroups,
+      userDashboards,
+      marketplaceItems,
+      marketplaceOrders,
+      chatAngpaos,
+      chatSplitBills,
+      pinnedMessages,
+    ] = await Promise.all([
       this.getSettings(),
       this.getNewsfeedConfig(),
       this.listLedger(),
       this.listKnowledge(),
       this.listAnnouncements(),
       this.listChatGroups(),
+      this.listAllUserDashboards(),
+      this.listMarketplaceItems(),
+      this.listMarketplaceOrders(),
+      this.listChatAngpaos(),
+      this.listChatSplitBills(),
+      this.listPinnedRoomMessages(),
     ]);
 
     return {
@@ -4455,6 +5878,12 @@ export class ChoyStore {
       knowledge,
       announcements,
       chatGroups,
+      userDashboards,
+      marketplaceItems,
+      marketplaceOrders,
+      chatAngpaos,
+      chatSplitBills,
+      pinnedMessages,
     };
   }
 
@@ -4466,18 +5895,28 @@ export class ChoyStore {
     knowledge?: Array<Partial<StoredKnowledgeQA>>;
     announcements?: Array<Partial<StoredAnnouncement>>;
     chatGroups?: Array<Partial<StoredChatGroup>>;
+    userDashboards?: Array<Partial<StoredUserDashboard>>;
+    marketplaceItems?: Array<Partial<StoredMarketplaceItem>>;
+    marketplaceOrders?: Array<Partial<StoredMarketplaceOrder>>;
+    chatAngpaos?: StoredChatAngpao[];
+    chatSplitBills?: StoredChatSplitBill[];
+    pinnedMessages?: Record<string, StoredPinnedRoomMessage>;
   }): Promise<{
     restoredUsersCount: number;
     totalUsersCount: number;
     restoredLedgerCount: number;
     restoredKnowledgeCount: number;
     restoredAnnouncementsCount: number;
+    restoredDashboardsCount: number;
+    restoredOrdersCount: number;
   }> {
     await this.ready();
     let restoredUsersCount = 0;
     let restoredLedgerCount = 0;
     let restoredKnowledgeCount = 0;
     let restoredAnnouncementsCount = 0;
+    let restoredDashboardsCount = 0;
+    let restoredOrdersCount = 0;
 
     const incomingUsers = Array.isArray(input.users) ? input.users : [];
     for (const raw of incomingUsers) {
@@ -4756,13 +6195,79 @@ export class ChoyStore {
       }
     }
 
+    const incomingDashboards = Array.isArray(input.userDashboards) ? input.userDashboards : [];
+    for (const rawDash of incomingDashboards) {
+      if (!rawDash || typeof rawDash !== 'object' || typeof rawDash.userId !== 'string' || !rawDash.userId.trim()) {
+        continue;
+      }
+      const existingDash = await this.getUserDashboard(rawDash.userId.trim());
+      const isUntouchedDefault =
+        existingDash.walletBalance === 0 &&
+        existingDash.choyWalletBalance === 0 &&
+        (existingDash.transactions?.length || 0) === 0 &&
+        !existingDash.kycStatus;
+      if (isUntouchedDefault) {
+        const normalized = this.normalizeUserDashboard(rawDash.userId.trim(), rawDash);
+        await this.saveUserDashboard(normalized);
+        restoredDashboardsCount += 1;
+      }
+    }
+
+    const incomingMarketItems = Array.isArray(input.marketplaceItems) ? input.marketplaceItems : [];
+    const currentMarketItems = await this.listMarketplaceItems();
+    for (const rawItem of incomingMarketItems) {
+      if (!rawItem || typeof rawItem !== 'object' || !rawItem.id || !rawItem.title) continue;
+      if (!currentMarketItems.some((m) => m.id === rawItem.id)) {
+        await this.saveMarketplaceItem(rawItem as StoredMarketplaceItem);
+      }
+    }
+
+    const incomingMarketOrders = Array.isArray(input.marketplaceOrders) ? input.marketplaceOrders : [];
+    const currentMarketOrders = await this.listMarketplaceOrders();
+    for (const rawOrder of incomingMarketOrders) {
+      if (!rawOrder || typeof rawOrder !== 'object' || !rawOrder.id || !rawOrder.userId) continue;
+      if (!currentMarketOrders.some((o) => o.id === rawOrder.id)) {
+        await this.saveMarketplaceOrder(rawOrder as StoredMarketplaceOrder);
+        restoredOrdersCount += 1;
+      }
+    }
+
+    if (Array.isArray(input.chatAngpaos) && input.chatAngpaos.length > 0) {
+      const existingAng = await this.listChatAngpaos();
+      const ids = new Set(existingAng.map((a) => a.id));
+      const merged = [...existingAng, ...input.chatAngpaos.filter((a) => a && a.id && !ids.has(a.id))];
+      if (merged.length > existingAng.length) {
+        await this.saveChatAngpaos(merged);
+      }
+    }
+
+    if (Array.isArray(input.chatSplitBills) && input.chatSplitBills.length > 0) {
+      const existingSpl = await this.listChatSplitBills();
+      const ids = new Set(existingSpl.map((s) => s.id));
+      const merged = [...existingSpl, ...input.chatSplitBills.filter((s) => s && s.id && !ids.has(s.id))];
+      if (merged.length > existingSpl.length) {
+        await this.saveChatSplitBills(merged);
+      }
+    }
+
+    if (input.pinnedMessages && typeof input.pinnedMessages === 'object') {
+      const existingPins = await this.listPinnedRoomMessages();
+      for (const [roomKey, pinObj] of Object.entries(input.pinnedMessages)) {
+        if (!existingPins[roomKey] && pinObj && pinObj.messageId) {
+          await this.setPinnedRoomMessage(roomKey, pinObj);
+        }
+      }
+    }
+
     if (
       !this.usePostgres &&
       (restoredUsersCount > 0 ||
         restoredLedgerCount > 0 ||
         restoredKnowledgeCount > 0 ||
         restoredAnnouncementsCount > 0 ||
-        restoredGroupsCount > 0)
+        restoredGroupsCount > 0 ||
+        restoredDashboardsCount > 0 ||
+        restoredOrdersCount > 0)
     ) {
       await this.persistMemory();
     }
@@ -4779,6 +6284,8 @@ export class ChoyStore {
       restoredLedgerCount,
       restoredKnowledgeCount,
       restoredAnnouncementsCount,
+      restoredDashboardsCount,
+      restoredOrdersCount,
     };
   }
 
@@ -4802,6 +6309,7 @@ export class ChoyStore {
       privateRealAvatarAssetId: typeof meta.privateRealAvatarAssetId === 'string' ? meta.privateRealAvatarAssetId : undefined,
       privacyConsentAccepted: Boolean(meta.privacyConsentAccepted),
       privacyConsentAt: typeof meta.privacyConsentAt === 'string' ? meta.privacyConsentAt : undefined,
+      readReceiptsEnabled: r.read_receipts_enabled !== false,
       createdAt: new Date(String(r.created_at)).toISOString(),
       updatedAt: new Date(String(r.updated_at)).toISOString(),
     };
@@ -4814,6 +6322,7 @@ export class ChoyStore {
       ? Math.max(0, Number(raw?.choyWalletBalance))
       : 0;
     const plan =
+      raw?.subscriptionPlan === 'starter' ||
       raw?.subscriptionPlan === 'choy_pro_monthly' ||
       raw?.subscriptionPlan === 'choy_pro_annual' ||
       raw?.subscriptionPlan === 'vip_supporter'
@@ -4874,10 +6383,46 @@ export class ChoyStore {
           ? raw.withdrawalPinHash.trim()
           : undefined,
       hasWithdrawalPin: Boolean(raw?.withdrawalPinHash),
+      walletPinHash:
+        typeof raw?.walletPinHash === 'string' && raw.walletPinHash.trim()
+          ? raw.walletPinHash.trim()
+          : undefined,
+      hasWalletPin: Boolean(raw?.walletPinHash),
+      walletPinLockEnabled: raw?.walletPinLockEnabled !== false,
+      walletBiometricCredentialId:
+        typeof raw?.walletBiometricCredentialId === 'string' && raw.walletBiometricCredentialId.trim()
+          ? raw.walletBiometricCredentialId.trim().slice(0, 512)
+          : undefined,
+      walletBiometricPublicKeySpki:
+        typeof raw?.walletBiometricPublicKeySpki === 'string' && raw.walletBiometricPublicKeySpki.trim()
+          ? raw.walletBiometricPublicKeySpki.trim().slice(0, 2048)
+          : undefined,
+      walletBiometricAlgorithm:
+        raw?.walletBiometricAlgorithm === -7 || raw?.walletBiometricAlgorithm === -257
+          ? raw.walletBiometricAlgorithm
+          : undefined,
+      walletBiometricDeviceLabel:
+        typeof raw?.walletBiometricDeviceLabel === 'string' && raw.walletBiometricDeviceLabel.trim()
+          ? raw.walletBiometricDeviceLabel.trim().slice(0, 60)
+          : undefined,
+      walletBiometricEnrolledAt:
+        typeof raw?.walletBiometricEnrolledAt === 'string' ? raw.walletBiometricEnrolledAt : undefined,
+      hasWalletBiometric: Boolean(raw?.walletBiometricCredentialId && raw?.walletBiometricPublicKeySpki),
+      walletBiometricEnabled: Boolean(
+        raw?.walletBiometricEnabled && raw?.walletBiometricCredentialId && raw?.walletBiometricPublicKeySpki
+      ),
+      bookmarkedPostIds: Array.isArray(raw?.bookmarkedPostIds)
+        ? Array.from(
+            new Set(
+              raw.bookmarkedPostIds
+                .map((id) => (typeof id === 'string' ? id.trim().slice(0, 80) : ''))
+                .filter(Boolean)
+            )
+          ).slice(0, 200)
+        : [],
       withdrawalRequests: Array.isArray(raw?.withdrawalRequests) ? raw.withdrawalRequests.slice(0, 40) : [],
       dtrSubscription: raw?.dtrSubscription && typeof raw.dtrSubscription === 'object' ? raw.dtrSubscription : undefined,
       dtrEmployees: Array.isArray(raw?.dtrEmployees) ? raw.dtrEmployees.slice(0, 500) : [],
-      lastDailyClaimAt: typeof raw?.lastDailyClaimAt === 'string' ? raw.lastDailyClaimAt : undefined,
       rulesAcceptedAt: typeof raw?.rulesAcceptedAt === 'string' ? raw.rulesAcceptedAt : undefined,
       acknowledgmentSignedName:
         typeof raw?.acknowledgmentSignedName === 'string' ? raw.acknowledgmentSignedName : undefined,
@@ -4913,7 +6458,57 @@ export class ChoyStore {
         typeof raw?.kycRejectionReason === 'string' && raw.kycRejectionReason.trim()
           ? raw.kycRejectionReason.trim().slice(0, 260)
           : undefined,
+      loanReminderPrefs: (() => {
+        const rawPrefs = raw?.loanReminderPrefs;
+        if (!rawPrefs || typeof rawPrefs !== 'object') {
+          return {
+            enabled: false,
+            pushEnabled: true,
+            leadDays: 3,
+            repeatIntervalHours: 24 as const,
+            lastPushSentByLoan: {},
+          };
+        }
+        const rawLead = Number(rawPrefs.leadDays);
+        const leadDays = Number.isFinite(rawLead) ? Math.min(14, Math.max(1, Math.round(rawLead))) : 3;
+        const rawHours = Number(rawPrefs.repeatIntervalHours);
+        const repeatIntervalHours: 6 | 12 | 24 =
+          rawHours === 6 ? 6 : rawHours === 12 ? 12 : 24;
+        const cleanSentMap: Record<string, number> = {};
+        if (rawPrefs.lastPushSentByLoan && typeof rawPrefs.lastPushSentByLoan === 'object') {
+          for (const [k, v] of Object.entries(rawPrefs.lastPushSentByLoan)) {
+            const ts = Number(v);
+            if (typeof k === 'string' && k.trim() && Number.isFinite(ts) && ts > 0) {
+              cleanSentMap[k.trim().slice(0, 80)] = ts;
+            }
+          }
+        }
+        return {
+          enabled: Boolean(rawPrefs.enabled),
+          pushEnabled: rawPrefs.pushEnabled !== false,
+          leadDays,
+          repeatIntervalHours,
+          lastPushSentByLoan: cleanSentMap,
+          updatedAt: typeof rawPrefs.updatedAt === 'string' ? rawPrefs.updatedAt : undefined,
+        };
+      })(),
       transactions,
+      dailyCheckinDay: Number.isInteger(raw?.dailyCheckinDay) ? Math.max(1, Math.min(7, Number(raw?.dailyCheckinDay))) : 1,
+      lastCheckinDate: typeof raw?.lastCheckinDate === 'string' ? raw.lastCheckinDate : undefined,
+      profileRewardClaimed: Boolean(raw?.profileRewardClaimed),
+      claimedLevelPasses: Array.isArray(raw?.claimedLevelPasses) ? raw.claimedLevelPasses.filter(n => typeof n === 'number') : [],
+      claimedSymbols: Array.isArray(raw?.claimedSymbols) ? raw.claimedSymbols.filter(s => typeof s === 'string') : [],
+      mysteryBonusClaimed: Boolean(raw?.mysteryBonusClaimed),
+      firstFoodOrderClaimed: Boolean(raw?.firstFoodOrderClaimed),
+      firstInvestClaimed: Boolean(raw?.firstInvestClaimed),
+      firstLoanClaimed: Boolean(raw?.firstLoanClaimed),
+      firstAddMusicClaimed: Boolean(raw?.firstAddMusicClaimed),
+      storyReactionDate: typeof raw?.storyReactionDate === 'string' ? raw.storyReactionDate : undefined,
+      storyReactionCount: Number.isFinite(Number(raw?.storyReactionCount)) ? Math.max(0, Math.round(Number(raw?.storyReactionCount))) : 0,
+      storyRewardedPostIds: Array.isArray(raw?.storyRewardedPostIds)
+        ? raw.storyRewardedPostIds.filter((s): s is string => typeof s === 'string' && Boolean(s.trim())).slice(-200)
+        : [],
+      age18ConfirmedAt: typeof raw?.age18ConfirmedAt === 'string' && raw.age18ConfirmedAt.trim() ? raw.age18ConfirmedAt : undefined,
       updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : now,
     };
   }
@@ -4969,10 +6564,10 @@ export class ChoyStore {
   }
 
   public async listUserDashboardMeta(): Promise<
-    Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string }>
+    Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string; subscriptionStatus: string }>
   > {
     await this.ready();
-    const map: Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string }> = {};
+    const map: Record<string, { publicShowName: boolean; choyProActive: boolean; subscriptionPlan: string; subscriptionStatus: string }> = {};
     if (this.usePostgres && this.pool) {
       const res = await this.pool.query('SELECT user_id, data FROM app_user_dashboards');
       for (const row of res.rows) {
@@ -4983,6 +6578,7 @@ export class ChoyStore {
           publicShowName: d.publicShowName !== false,
           choyProActive: Boolean(d.choyProActive),
           subscriptionPlan: typeof d.subscriptionPlan === 'string' ? d.subscriptionPlan : 'free',
+          subscriptionStatus: typeof d.subscriptionStatus === 'string' ? d.subscriptionStatus : 'active',
         };
       }
       return map;
@@ -4992,6 +6588,7 @@ export class ChoyStore {
         publicShowName: d.publicShowName !== false,
         choyProActive: Boolean(d.choyProActive),
         subscriptionPlan: d.subscriptionPlan || 'free',
+        subscriptionStatus: d.subscriptionStatus || 'active',
       };
     }
     return map;
@@ -5012,47 +6609,104 @@ export class ChoyStore {
     return this.memUserDashboards.map((d) => this.normalizeUserDashboard(d.userId, d));
   }
 
+  public async resetAllUserCoinsAndBalances(options?: {
+    includeCashWallet?: boolean;
+  }): Promise<{ affectedUsers: number; totalChoyCleared: number; totalWalletCleared: number }> {
+    await this.ready();
+    const includeCashWallet = options?.includeCashWallet !== false;
+    let affectedUsers = 0;
+    let totalChoyCleared = 0;
+    let totalWalletCleared = 0;
+
+    if (this.usePostgres && this.pool) {
+      const usersRes = await this.pool.query('SELECT id FROM app_users');
+      const dashRes = await this.pool.query('SELECT user_id, data FROM app_user_dashboards');
+      const dashMap = new Map<string, Partial<StoredUserDashboard>>();
+      for (const row of dashRes.rows) {
+        const uid = String(row.user_id || '').trim();
+        if (uid) dashMap.set(uid, (row.data || {}) as Partial<StoredUserDashboard>);
+      }
+      const allIds = new Set<string>([
+        ...usersRes.rows.map((r) => String(r.id || '').trim()).filter(Boolean),
+        ...dashMap.keys(),
+      ]);
+
+      for (const uid of allIds) {
+        const normalized = this.normalizeUserDashboard(uid, dashMap.get(uid) || null);
+        totalChoyCleared = Math.round((totalChoyCleared + normalized.choyWalletBalance) * 100) / 100;
+        if (includeCashWallet) {
+          totalWalletCleared = Math.round((totalWalletCleared + normalized.walletBalance) * 100) / 100;
+        }
+        const zeroed = this.stripPreseededBalances(normalized, includeCashWallet);
+        await this.pool.query(
+          `INSERT INTO app_user_dashboards (user_id, data, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+          [uid, JSON.stringify(zeroed)]
+        );
+        affectedUsers += 1;
+      }
+      return { affectedUsers, totalChoyCleared, totalWalletCleared };
+    }
+
+    const allIds = new Set<string>([
+      ...this.memUsers.map((u) => u.id),
+      ...this.memUserDashboards.map((d) => d.userId),
+    ]);
+    const nextDashboards: StoredUserDashboard[] = [];
+    for (const uid of allIds) {
+      const existing = this.memUserDashboards.find((d) => d.userId === uid) || null;
+      const normalized = this.normalizeUserDashboard(uid, existing);
+      totalChoyCleared = Math.round((totalChoyCleared + normalized.choyWalletBalance) * 100) / 100;
+      if (includeCashWallet) {
+        totalWalletCleared = Math.round((totalWalletCleared + normalized.walletBalance) * 100) / 100;
+      }
+      nextDashboards.push(this.stripPreseededBalances(normalized, includeCashWallet));
+      affectedUsers += 1;
+    }
+    this.memUserDashboards = nextDashboards;
+    await this.persistMemory();
+    return { affectedUsers, totalChoyCleared, totalWalletCleared };
+  }
+
   public async listMarketplaceItems(): Promise<StoredMarketplaceItem[]> {
     await this.ready();
+    const mapRow = (r: Record<string, unknown>): StoredMarketplaceItem => ({
+      id: String(r.id),
+      category: (['food', 'groceries', 'medicines', 'appliances'].includes(String(r.category)) ? r.category : 'food') as any,
+      title: String(r.title),
+      description: String(r.description || ''),
+      price: Number(r.price || 0),
+      imageUrl: typeof r.image_url === 'string' && r.image_url ? r.image_url : undefined,
+      stock: Number(r.stock ?? 100),
+      sellerName: String(r.seller_name || 'Choy Store'),
+      sellerUserId: typeof r.seller_user_id === 'string' && r.seller_user_id ? r.seller_user_id : undefined,
+      isMemberListing: Boolean(r.is_member_listing),
+      flashDealPercent:
+        r.flash_deal_percent !== null && r.flash_deal_percent !== undefined && Number(r.flash_deal_percent) > 0
+          ? Number(r.flash_deal_percent)
+          : undefined,
+      flashDealEndsAt:
+        r.flash_deal_ends_at ? new Date(String(r.flash_deal_ends_at)).toISOString() : undefined,
+      createdBy: String(r.created_by || 'Admin'),
+      createdAt: new Date(String(r.created_at)).toISOString(),
+      updatedAt: new Date(String(r.updated_at)).toISOString(),
+    });
     if (this.usePostgres && this.pool) {
       const res = await this.pool.query('SELECT * FROM app_marketplace_items ORDER BY created_at DESC');
       if (res.rows.length > 0) {
-        return res.rows.map((r) => ({
-          id: String(r.id),
-          category: (['food', 'groceries', 'medicines', 'appliances'].includes(String(r.category)) ? r.category : 'food') as any,
-          title: String(r.title),
-          description: String(r.description || ''),
-          price: Number(r.price || 0),
-          imageUrl: typeof r.image_url === 'string' && r.image_url ? r.image_url : undefined,
-          stock: Number(r.stock ?? 100),
-          sellerName: String(r.seller_name || 'Choy Store'),
-          createdBy: String(r.created_by || 'Admin'),
-          createdAt: new Date(String(r.created_at)).toISOString(),
-          updatedAt: new Date(String(r.updated_at)).toISOString(),
-        }));
+        return res.rows.map((r) => mapRow(r as Record<string, unknown>));
       }
       for (const item of DEFAULT_MARKETPLACE_ITEMS) {
         await this.pool.query(
-          `INSERT INTO app_marketplace_items (id, category, title, description, price, image_url, stock, seller_name, created_by, created_at, updated_at)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, $11::timestamptz)
+          `INSERT INTO app_marketplace_items (id, category, title, description, price, image_url, stock, seller_name, seller_user_id, is_member_listing, flash_deal_percent, flash_deal_ends_at, created_by, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::timestamptz, $13, $14::timestamptz, $15::timestamptz)
            ON CONFLICT (id) DO NOTHING`,
-          [item.id, item.category, item.title, item.description, item.price, item.imageUrl || null, item.stock, item.sellerName, item.createdBy, item.createdAt, item.updatedAt]
+          [item.id, item.category, item.title, item.description, item.price, item.imageUrl || null, item.stock, item.sellerName, item.sellerUserId || null, Boolean(item.isMemberListing), item.flashDealPercent ?? null, item.flashDealEndsAt ?? null, item.createdBy, item.createdAt, item.updatedAt]
         );
       }
       const reread = await this.pool.query('SELECT * FROM app_marketplace_items ORDER BY created_at DESC');
-      return reread.rows.map((r) => ({
-        id: String(r.id),
-        category: (['food', 'groceries', 'medicines', 'appliances'].includes(String(r.category)) ? r.category : 'food') as any,
-        title: String(r.title),
-        description: String(r.description || ''),
-        price: Number(r.price || 0),
-        imageUrl: typeof r.image_url === 'string' && r.image_url ? r.image_url : undefined,
-        stock: Number(r.stock ?? 100),
-        sellerName: String(r.seller_name || 'Choy Store'),
-        createdBy: String(r.created_by || 'Admin'),
-        createdAt: new Date(String(r.created_at)).toISOString(),
-        updatedAt: new Date(String(r.updated_at)).toISOString(),
-      }));
+      return reread.rows.map((r) => mapRow(r as Record<string, unknown>));
     }
     if (this.memMarketplaceItems.length === 0) {
       this.memMarketplaceItems = [...DEFAULT_MARKETPLACE_ITEMS];
@@ -5069,10 +6723,10 @@ export class ChoyStore {
     };
     if (this.usePostgres && this.pool) {
       await this.pool.query(
-        `INSERT INTO app_marketplace_items (id, category, title, description, price, image_url, stock, seller_name, created_by, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::timestamptz, $11::timestamptz)
-         ON CONFLICT (id) DO UPDATE SET category = EXCLUDED.category, title = EXCLUDED.title, description = EXCLUDED.description, price = EXCLUDED.price, image_url = EXCLUDED.image_url, stock = EXCLUDED.stock, seller_name = EXCLUDED.seller_name, updated_at = NOW()`,
-        [normalized.id, normalized.category, normalized.title, normalized.description, normalized.price, normalized.imageUrl || null, normalized.stock, normalized.sellerName, normalized.createdBy, normalized.createdAt, normalized.updatedAt]
+        `INSERT INTO app_marketplace_items (id, category, title, description, price, image_url, stock, seller_name, seller_user_id, is_member_listing, flash_deal_percent, flash_deal_ends_at, created_by, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::timestamptz, $13, $14::timestamptz, $15::timestamptz)
+         ON CONFLICT (id) DO UPDATE SET category = EXCLUDED.category, title = EXCLUDED.title, description = EXCLUDED.description, price = EXCLUDED.price, image_url = EXCLUDED.image_url, stock = EXCLUDED.stock, seller_name = EXCLUDED.seller_name, seller_user_id = EXCLUDED.seller_user_id, is_member_listing = EXCLUDED.is_member_listing, flash_deal_percent = EXCLUDED.flash_deal_percent, flash_deal_ends_at = EXCLUDED.flash_deal_ends_at, updated_at = NOW()`,
+        [normalized.id, normalized.category, normalized.title, normalized.description, normalized.price, normalized.imageUrl || null, normalized.stock, normalized.sellerName, normalized.sellerUserId || null, Boolean(normalized.isMemberListing), normalized.flashDealPercent ?? null, normalized.flashDealEndsAt ?? null, normalized.createdBy, normalized.createdAt, normalized.updatedAt]
       );
       return this.listMarketplaceItems();
     }
@@ -5115,6 +6769,17 @@ export class ChoyStore {
         totalAmount: Number(r.total_amount || 0),
         paymentMethod: (['wallet', 'choy_wallet'].includes(String(r.payment_method)) ? r.payment_method : 'wallet') as any,
         status: (['pending', 'preparing', 'out_for_delivery', 'completed', 'cancelled'].includes(String(r.status)) ? r.status : 'pending') as any,
+        sellerUserId: typeof r.seller_user_id === 'string' && r.seller_user_id ? r.seller_user_id : undefined,
+        sellerName: typeof r.seller_name === 'string' && r.seller_name ? r.seller_name : undefined,
+        escrowStatus: (['none', 'held', 'released', 'refunded'].includes(String(r.escrow_status)) ? r.escrow_status : undefined) as StoredMarketplaceOrder['escrowStatus'],
+        escrowAmount: r.escrow_amount !== null && r.escrow_amount !== undefined ? Number(r.escrow_amount) : undefined,
+        buyerConfirmedAt: r.buyer_confirmed_at ? new Date(String(r.buyer_confirmed_at)).toISOString() : undefined,
+        trackingCode: typeof r.tracking_code === 'string' && r.tracking_code ? r.tracking_code : undefined,
+        riderName: typeof r.rider_name === 'string' && r.rider_name ? r.rider_name : undefined,
+        riderPhone: typeof r.rider_phone === 'string' && r.rider_phone ? r.rider_phone : undefined,
+        riderNote: typeof r.rider_note === 'string' && r.rider_note ? r.rider_note : undefined,
+        etaMinutes: r.eta_minutes !== null && r.eta_minutes !== undefined ? Number(r.eta_minutes) : undefined,
+        statusUpdatedAt: r.status_updated_at ? new Date(String(r.status_updated_at)).toISOString() : undefined,
         createdAt: new Date(String(r.created_at)).toISOString(),
       }));
     }
@@ -5125,10 +6790,10 @@ export class ChoyStore {
     await this.ready();
     if (this.usePostgres && this.pool) {
       await this.pool.query(
-        `INSERT INTO app_marketplace_orders (id, user_id, user_name, customer_name, customer_phone, delivery_address, delivery_notes, delivery_distance_km, delivery_fee, items, total_amount, payment_method, status, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14::timestamptz)
-         ON CONFLICT (id) DO UPDATE SET items = EXCLUDED.items, total_amount = EXCLUDED.total_amount, status = EXCLUDED.status, customer_name = EXCLUDED.customer_name, customer_phone = EXCLUDED.customer_phone, delivery_address = EXCLUDED.delivery_address, delivery_notes = EXCLUDED.delivery_notes`,
-        [order.id, order.userId, order.userName, order.customerName || null, order.customerPhone || null, order.deliveryAddress || null, order.deliveryNotes || null, order.deliveryDistanceKm || 2, order.deliveryFee || 25, JSON.stringify(order.items), order.totalAmount, order.paymentMethod, order.status, order.createdAt]
+        `INSERT INTO app_marketplace_orders (id, user_id, user_name, customer_name, customer_phone, delivery_address, delivery_notes, delivery_distance_km, delivery_fee, items, total_amount, payment_method, status, seller_user_id, seller_name, escrow_status, escrow_amount, buyer_confirmed_at, tracking_code, rider_name, rider_phone, rider_note, eta_minutes, status_updated_at, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16, $17, $18::timestamptz, $19, $20, $21, $22, $23, $24::timestamptz, $25::timestamptz)
+         ON CONFLICT (id) DO UPDATE SET items = EXCLUDED.items, total_amount = EXCLUDED.total_amount, status = EXCLUDED.status, customer_name = EXCLUDED.customer_name, customer_phone = EXCLUDED.customer_phone, delivery_address = EXCLUDED.delivery_address, delivery_notes = EXCLUDED.delivery_notes, seller_user_id = EXCLUDED.seller_user_id, seller_name = EXCLUDED.seller_name, escrow_status = EXCLUDED.escrow_status, escrow_amount = EXCLUDED.escrow_amount, buyer_confirmed_at = EXCLUDED.buyer_confirmed_at, tracking_code = EXCLUDED.tracking_code, rider_name = EXCLUDED.rider_name, rider_phone = EXCLUDED.rider_phone, rider_note = EXCLUDED.rider_note, eta_minutes = EXCLUDED.eta_minutes, status_updated_at = EXCLUDED.status_updated_at`,
+        [order.id, order.userId, order.userName, order.customerName || null, order.customerPhone || null, order.deliveryAddress || null, order.deliveryNotes || null, order.deliveryDistanceKm || 2, order.deliveryFee || 25, JSON.stringify(order.items), order.totalAmount, order.paymentMethod, order.status, order.sellerUserId || null, order.sellerName || null, order.escrowStatus || null, order.escrowAmount ?? null, order.buyerConfirmedAt || null, order.trackingCode || null, order.riderName || null, order.riderPhone || null, order.riderNote || null, order.etaMinutes ?? null, order.statusUpdatedAt || null, order.createdAt]
       );
       return this.listMarketplaceOrders();
     }
@@ -5296,6 +6961,313 @@ export class ChoyStore {
     return cleaned;
   }
 
+  public async getSwertresOfficialResult(): Promise<StoredSwertresOfficialResult | null> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['swertres_official']);
+      const val = res.rows[0]?.data;
+      if (val && typeof val === 'object' && Array.isArray((val as StoredSwertresOfficialResult).digits)) {
+        return val as StoredSwertresOfficialResult;
+      }
+      return null;
+    }
+    return this.memSwertresOfficial ? { ...this.memSwertresOfficial } : null;
+  }
+
+  public async saveSwertresOfficialResult(result: StoredSwertresOfficialResult): Promise<StoredSwertresOfficialResult> {
+    await this.ready();
+    const cleaned: StoredSwertresOfficialResult = {
+      drawTime: String(result.drawTime || '9:00 PM').slice(0, 32),
+      digits: [
+        Math.abs(Math.floor(Number(result.digits?.[0]) || 0)) % 10,
+        Math.abs(Math.floor(Number(result.digits?.[1]) || 0)) % 10,
+        Math.abs(Math.floor(Number(result.digits?.[2]) || 0)) % 10,
+      ],
+      drawDate: String(result.drawDate || new Date().toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric' })).slice(0, 48),
+      publishedAt: String(result.publishedAt || new Date().toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' })).slice(0, 48),
+      publishedIso: String(result.publishedIso || new Date().toISOString()).slice(0, 48),
+      publishedBy: result.publishedBy ? String(result.publishedBy).slice(0, 80) : undefined,
+    };
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['swertres_official', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memSwertresOfficial = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async getLoanConfig(): Promise<StoredLoanConfig> {
+    await this.ready();
+    const normalizeCfg = (raw: Partial<StoredLoanConfig>): StoredLoanConfig => {
+      const merged: StoredLoanConfig = {
+        ...DEFAULT_LOAN_CONFIG,
+        ...raw,
+      };
+      // Upgrade legacy 0.2% default to 2% per 5 days + 3% after 30 days
+      if (Math.abs(Number(merged.interestRatePer5DaysPercent) - 0.2) < 0.001) {
+        merged.interestRatePer5DaysPercent = 2;
+      }
+      if (!Number.isFinite(Number(merged.extendedRatePer5DaysPercent)) || Number(merged.extendedRatePer5DaysPercent) <= 0) {
+        merged.extendedRatePer5DaysPercent = 3;
+      }
+      merged.minTermDays = Number(merged.minTermDays) || 30;
+      merged.maxTermDays = Math.max(merged.minTermDays, Number(merged.maxTermDays) || 60);
+      return merged;
+    };
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['loan_config']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return normalizeCfg(res.rows[0].data as Partial<StoredLoanConfig>);
+      }
+      return { ...DEFAULT_LOAN_CONFIG };
+    }
+    return normalizeCfg(this.memLoanConfig);
+  }
+
+  public async saveLoanConfig(raw: Partial<StoredLoanConfig>): Promise<StoredLoanConfig> {
+    await this.ready();
+    const current = await this.getLoanConfig();
+    const minAmount = clampNum(raw.minAmount ?? current.minAmount, 100, 500000);
+    const maxAmount = Math.max(minAmount, clampNum(raw.maxAmount ?? current.maxAmount, 500, 1000000));
+    const presetAmounts = Array.isArray(raw.presetAmounts)
+      ? raw.presetAmounts
+          .map((n) => Math.round(Number(n)))
+          .filter((n) => Number.isFinite(n) && n >= minAmount && n <= maxAmount)
+          .slice(0, 10)
+      : current.presetAmounts;
+    const bankOptions = Array.isArray(raw.bankOptions)
+      ? raw.bankOptions.map((s) => String(s || '').trim().slice(0, 60)).filter(Boolean).slice(0, 24)
+      : current.bankOptions;
+    const accountTypes = Array.isArray(raw.accountTypes)
+      ? raw.accountTypes.map((s) => String(s || '').trim().slice(0, 60)).filter(Boolean).slice(0, 12)
+      : current.accountTypes;
+    const minTermDays = Math.round(clampNum(raw.minTermDays ?? current.minTermDays ?? 30, 5, 180));
+    const maxTermDays = Math.max(minTermDays, Math.round(clampNum(raw.maxTermDays ?? current.maxTermDays ?? 60, 30, 365)));
+    const cleaned: StoredLoanConfig = {
+      enabled: typeof raw.enabled === 'boolean' ? raw.enabled : current.enabled,
+      comingSoonMessage:
+        typeof raw.comingSoonMessage === 'string' && raw.comingSoonMessage.trim()
+          ? raw.comingSoonMessage.trim().slice(0, 260)
+          : current.comingSoonMessage,
+      minAmount,
+      maxAmount,
+      presetAmounts: presetAmounts.length > 0 ? presetAmounts : DEFAULT_LOAN_CONFIG.presetAmounts,
+      interestRatePer5DaysPercent: clampNum(
+        raw.interestRatePer5DaysPercent ?? current.interestRatePer5DaysPercent,
+        0.01,
+        25
+      ),
+      extendedRatePer5DaysPercent: clampNum(
+        raw.extendedRatePer5DaysPercent ?? current.extendedRatePer5DaysPercent ?? 3,
+        0.01,
+        25
+      ),
+      termDays: Math.round(clampNum(raw.termDays ?? current.termDays, minTermDays, maxTermDays)),
+      minTermDays,
+      maxTermDays,
+      bankOptions: bankOptions.length > 0 ? bankOptions : DEFAULT_LOAN_CONFIG.bankOptions,
+      accountTypes: accountTypes.length > 0 ? accountTypes : DEFAULT_LOAN_CONFIG.accountTypes,
+      updatedAt: new Date().toISOString(),
+    };
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['loan_config', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memLoanConfig = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async listLoanApplications(): Promise<StoredLoanApplication[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['loan_applications']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredLoanApplication[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memLoanApplications].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async saveLoanApplications(list: StoredLoanApplication[]): Promise<StoredLoanApplication[]> {
+    await this.ready();
+    const cleaned = list.slice(0, 1000);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['loan_applications', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memLoanApplications = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async listLoanPayments(): Promise<StoredLoanPayment[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['loan_payments']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredLoanPayment[]) : [];
+      return list.sort((a, b) => String(b.paidAt || b.createdAt || '').localeCompare(String(a.paidAt || a.createdAt || '')));
+    }
+    return [...this.memLoanPayments].sort((a, b) =>
+      String(b.paidAt || b.createdAt || '').localeCompare(String(a.paidAt || a.createdAt || ''))
+    );
+  }
+
+  public async saveLoanPayments(list: StoredLoanPayment[]): Promise<StoredLoanPayment[]> {
+    await this.ready();
+    const cleaned = list.slice(0, 3000);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['loan_payments', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memLoanPayments = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async listChoyStoreItems(): Promise<StoredChoyStoreItem[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['choy_store_items']);
+      if (Array.isArray(res.rows[0]?.data)) {
+        return res.rows[0].data as StoredChoyStoreItem[];
+      }
+      return [...DEFAULT_CHOY_STORE_ITEMS];
+    }
+    return [...this.memChoyStoreItems];
+  }
+
+  public async saveChoyStoreItems(items: StoredChoyStoreItem[]): Promise<StoredChoyStoreItem[]> {
+    await this.ready();
+    const cleaned = items.slice(0, 200);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['choy_store_items', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memChoyStoreItems = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async listChoyStoreOrders(): Promise<StoredChoyStoreOrder[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', ['choy_store_orders']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredChoyStoreOrder[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memChoyStoreOrders].sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+  }
+
+  public async saveChoyStoreOrders(orders: StoredChoyStoreOrder[]): Promise<StoredChoyStoreOrder[]> {
+    await this.ready();
+    const cleaned = orders.slice(0, 2000);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['choy_store_orders', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memChoyStoreOrders = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  private normalizeReferralAchievementState(
+    raw?: Partial<StoredReferralAchievementState> | null
+  ): StoredReferralAchievementState {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+      userCodes: src.userCodes && typeof src.userCodes === 'object' ? { ...src.userCodes } : {},
+      registeredIps:
+        src.registeredIps && typeof src.registeredIps === 'object' ? { ...src.registeredIps } : {},
+      registeredDevices:
+        src.registeredDevices && typeof src.registeredDevices === 'object'
+          ? { ...src.registeredDevices }
+          : {},
+      userLastKnownIp:
+        src.userLastKnownIp && typeof src.userLastKnownIp === 'object'
+          ? { ...src.userLastKnownIp }
+          : {},
+      userLastKnownDevice:
+        src.userLastKnownDevice && typeof src.userLastKnownDevice === 'object'
+          ? { ...src.userLastKnownDevice }
+          : {},
+      referrals: Array.isArray(src.referrals) ? src.referrals.slice(0, 5000) : [],
+      achievements: Array.isArray(src.achievements) ? src.achievements.slice(0, 5000) : [],
+      coupons: Array.isArray(src.coupons) ? src.coupons.slice(0, 5000) : [],
+      updatedAt: typeof src.updatedAt === 'string' && src.updatedAt ? src.updatedAt : new Date().toISOString(),
+    };
+  }
+
+  public async getReferralAchievementState(): Promise<StoredReferralAchievementState> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1', [
+        'referral_achievements_v1',
+      ]);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeReferralAchievementState(
+          res.rows[0].data as Partial<StoredReferralAchievementState>
+        );
+      }
+      return this.normalizeReferralAchievementState(DEFAULT_REFERRAL_ACHIEVEMENT_STATE);
+    }
+    return this.normalizeReferralAchievementState(this.memReferralState);
+  }
+
+  public async saveReferralAchievementState(
+    next: StoredReferralAchievementState
+  ): Promise<StoredReferralAchievementState> {
+    await this.ready();
+    const normalized = this.normalizeReferralAchievementState({
+      ...next,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['referral_achievements_v1', JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memReferralState = normalized;
+    await this.persistMemory();
+    return normalized;
+  }
+
   private mapPaymentTerminalTxRow(r: Record<string, unknown>): StoredPaymentTerminalTx {
     const rawPurpose = String(r.purpose || 'wallet_topup');
     const purpose: PaymentTerminalPurpose =
@@ -5379,6 +7351,11 @@ export class ChoyStore {
            $18, $19, $20::timestamptz, $21::timestamptz, $22, $23::timestamptz
          )
          ON CONFLICT (id) DO UPDATE SET
+           amount_php = EXCLUDED.amount_php,
+           fee_php = EXCLUDED.fee_php,
+           total_php = EXCLUDED.total_php,
+           choy_coins_preview = EXCLUDED.choy_coins_preview,
+           note = EXCLUDED.note,
            payer_reference = EXCLUDED.payer_reference,
            receipt_image_url = EXCLUDED.receipt_image_url,
            checkout_url = EXCLUDED.checkout_url,
@@ -5669,12 +7646,24 @@ export class ChoyStore {
       'why-private-id-verification-protects-customers-and-riders',
       'smart-group-ordering-tips-for-office-lunches',
       'sustainable-packaging-choices-for-daily-takeout',
+      'choy-chat-message-loved-ones-and-order-food-directly',
+      'top-comfort-food-dishes-to-order-when-hungry-on-choy-chat',
+      'staying-connected-video-calls-and-group-chats-on-choy-chat',
+      'meet-the-choy-chat-riders-delivering-hot-meals',
+      'keep-your-food-deliveries-hot-and-crispy',
+      'privacy-first-messaging-and-ordering-on-choy-chat',
+      'welcome-to-choy-chat-message-loved-ones-video-call-and-order-foodplay',
+      'video-calls-and-food-delivery-on-choy-chat',
+      'group-chats-and-foodplay-ordering-for-barkada',
+      'meet-the-riders-bringing-foodplay-meals-fast',
+      'tips-for-smooth-choy-chat-experience-and-foodplay-ordering',
+      'safe-messaging-and-secure-foodplay-ordering-on-choy-chat',
     ]);
     const upgradeLegacyDefaults = (posts: StoredBlogPost[]): { changed: boolean; next: StoredBlogPost[] } => {
       const hasLegacy = posts.some((p) => legacyDefaultSlugs.has(p.slug));
       if (!hasLegacy) return { changed: false, next: posts };
       const customPosts = posts.filter((p) => !legacyDefaultSlugs.has(p.slug));
-      return { changed: true, next: [...customPosts, ...DEFAULT_BLOG_POSTS] };
+      return { changed: true, next: [...DEFAULT_BLOG_POSTS, ...customPosts] };
     };
 
     if (this.usePostgres && this.pool) {
@@ -5805,6 +7794,841 @@ export class ChoyStore {
       purgedExpiredSessions: 0,
       cleanedAt,
     };
+  }
+
+  public normalizeUserDiary(userId: string, raw?: Partial<StoredUserDiary> | null): StoredUserDiary {
+    const now = new Date().toISOString();
+    const defaultSheet = [
+      ['Item', 'Quantity', 'Price', 'Total'],
+      ['Product A', '2', '500', '1000'],
+      ['Product B', '1', '1200', '1200'],
+      ['Total Sum', '3', '1700', '2200'],
+    ];
+    const defaultExcel = [
+      ['Account / Category', 'Debit (PHP)', 'Credit (PHP)', 'Balance'],
+      ['Savings Reserve', '0', '5000', '5000'],
+      ['Operating Expense', '1250', '0', '3750'],
+      ['Net Cashflow', '1250', '5000', '3750'],
+    ];
+    const normalizeGrid = (grid: unknown, fallback: string[][]): string[][] => {
+      if (!Array.isArray(grid) || grid.length === 0) return fallback.map((r) => [...r]);
+      return grid.slice(0, 100).map((row) =>
+        Array.isArray(row) ? row.slice(0, 30).map((cell) => String(cell ?? '').slice(0, 500)) : ['']
+      );
+    };
+
+    const rawOffice = raw?.officeDocs;
+    const rawPpt = rawOffice?.pptSlide;
+    const officeDocs: StoredDiaryOfficeDocs = {
+      wordTitle:
+        typeof rawOffice?.wordTitle === 'string' && rawOffice.wordTitle.trim()
+          ? rawOffice.wordTitle.trim().slice(0, 120)
+          : 'My Document',
+      wordText:
+        typeof rawOffice?.wordText === 'string'
+          ? rawOffice.wordText.slice(0, 100000)
+          : '# My Document Title\n\nType your notes, memos, or outlines here...',
+      sheetTitle:
+        typeof rawOffice?.sheetTitle === 'string' && rawOffice.sheetTitle.trim()
+          ? rawOffice.sheetTitle.trim().slice(0, 120)
+          : 'Budget Sheet',
+      sheetData: normalizeGrid(rawOffice?.sheetData, defaultSheet),
+      excelTitle:
+        typeof rawOffice?.excelTitle === 'string' && rawOffice.excelTitle.trim()
+          ? rawOffice.excelTitle.trim().slice(0, 120)
+          : 'Financial Table',
+      excelData: normalizeGrid(rawOffice?.excelData, defaultExcel),
+      pptTitle:
+        typeof rawOffice?.pptTitle === 'string' && rawOffice.pptTitle.trim()
+          ? rawOffice.pptTitle.trim().slice(0, 120)
+          : 'Presentation Deck',
+      pptSlide: {
+        title:
+          typeof rawPpt?.title === 'string'
+            ? rawPpt.title.slice(0, 200)
+            : 'Slide 1: Executive Summary',
+        bullet1:
+          typeof rawPpt?.bullet1 === 'string'
+            ? rawPpt.bullet1.slice(0, 400)
+            : 'Achieving operational excellence',
+        bullet2:
+          typeof rawPpt?.bullet2 === 'string'
+            ? rawPpt.bullet2.slice(0, 400)
+            : 'Real-time financial tracking',
+        bullet3:
+          typeof rawPpt?.bullet3 === 'string'
+            ? rawPpt.bullet3.slice(0, 400)
+            : 'Seamless community collaboration',
+      },
+    };
+
+    const notes: StoredDiaryNoteItem[] = Array.isArray(raw?.notes)
+      ? raw.notes
+          .filter((n) => n && typeof n === 'object' && typeof n.title === 'string')
+          .slice(0, 500)
+          .map((n) => ({
+            id: typeof n.id === 'string' && n.id.trim() ? n.id.trim().slice(0, 80) : `note_${Date.now()}`,
+            title: String(n.title).trim().slice(0, 200),
+            content: String(n.content ?? '').slice(0, 50000),
+            isSecret: Boolean(n.isSecret),
+            createdAt: typeof n.createdAt === 'string' ? n.createdAt : now,
+          }))
+      : [
+          {
+            id: '1',
+            title: 'My Personal Goals',
+            content: 'Build success in Choy Chat and achieve financial freedom.',
+            isSecret: false,
+            createdAt: now,
+          },
+        ];
+
+    const keyValuePairs: StoredDiaryKeyValueItem[] = Array.isArray(raw?.keyValuePairs)
+      ? raw.keyValuePairs
+          .filter((kv) => kv && typeof kv === 'object' && typeof kv.keyName === 'string')
+          .slice(0, 500)
+          .map((kv) => ({
+            id: typeof kv.id === 'string' && kv.id.trim() ? kv.id.trim().slice(0, 80) : `kv_${Date.now()}`,
+            keyName: String(kv.keyName).trim().slice(0, 160),
+            keyValue: String(kv.keyValue ?? '').slice(0, 2000),
+            category: String(kv.category || 'Accounts').trim().slice(0, 60) || 'Accounts',
+            createdAt: typeof kv.createdAt === 'string' ? kv.createdAt : undefined,
+          }))
+      : [];
+
+    const allowedCats = new Set(['word', 'sheet', 'excel', 'ppt', 'note', 'upload']);
+    const files: StoredDiaryFileItem[] = Array.isArray(raw?.files)
+      ? raw.files
+          .filter((f) => f && typeof f === 'object' && typeof f.id === 'string' && typeof f.storageKey === 'string')
+          .slice(0, 300)
+          .map((f) => ({
+            id: String(f.id).trim().slice(0, 80),
+            userId,
+            fileName: String(f.fileName || 'diary-file').trim().slice(0, 180),
+            category: allowedCats.has(String(f.category)) ? (f.category as StoredDiaryFileItem['category']) : 'upload',
+            mimeType: String(f.mimeType || 'application/octet-stream').slice(0, 140),
+            sizeBytes: Number.isFinite(Number(f.sizeBytes)) ? Math.max(0, Number(f.sizeBytes)) : 0,
+            storageProvider: f.storageProvider === 'r2' ? 'r2' : 'local',
+            storageKey: String(f.storageKey).trim().slice(0, 260),
+            r2Bucket: typeof f.r2Bucket === 'string' ? f.r2Bucket.trim().slice(0, 80) : undefined,
+            createdAt: typeof f.createdAt === 'string' ? f.createdAt : now,
+          }))
+      : [];
+
+    return {
+      userId,
+      pinHash: typeof raw?.pinHash === 'string' && raw.pinHash.trim() ? raw.pinHash.trim() : undefined,
+      notes,
+      keyValuePairs,
+      officeDocs,
+      files,
+      lastR2SyncedAt: typeof raw?.lastR2SyncedAt === 'string' ? raw.lastR2SyncedAt : undefined,
+      r2Bucket: typeof raw?.r2Bucket === 'string' ? raw.r2Bucket.trim().slice(0, 80) : undefined,
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : now,
+    };
+  }
+
+  public async getUserDiary(userId: string): Promise<StoredUserDiary> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', [`user_diary:${userId}`]);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeUserDiary(userId, res.rows[0].data as Partial<StoredUserDiary>);
+      }
+      return this.normalizeUserDiary(userId, null);
+    }
+    const existing = this.memUserDiaries[userId];
+    return this.normalizeUserDiary(userId, existing || null);
+  }
+
+  public async saveUserDiary(diary: StoredUserDiary): Promise<StoredUserDiary> {
+    await this.ready();
+    const normalized = this.normalizeUserDiary(diary.userId, {
+      ...diary,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        [`user_diary:${normalized.userId}`, JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memUserDiaries[normalized.userId] = normalized;
+    await this.persistMemory();
+    return normalized;
+  }
+
+  public async listAppRatings(): Promise<StoredAppStarRating[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['app_star_ratings']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredAppStarRating[]) : [];
+      return [...list].sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
+    }
+    return [...this.memAppRatings].sort((a, b) =>
+      String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''))
+    );
+  }
+
+  public async saveAppRating(entry: StoredAppStarRating): Promise<StoredAppStarRating[]> {
+    await this.ready();
+    const existing = await this.listAppRatings();
+    const filtered = existing.filter((r) => r.userId !== entry.userId);
+    const next = [entry, ...filtered].slice(0, 2000);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['app_star_ratings', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memAppRatings = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  public async listActiveProfileNotes(): Promise<Record<string, StoredProfileNote>> {
+    await this.ready();
+    const nowMs = Date.now();
+    let rawMap: Record<string, StoredProfileNote> = {};
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['user_profile_notes']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object' && !Array.isArray(res.rows[0].data)) {
+        rawMap = res.rows[0].data as Record<string, StoredProfileNote>;
+      }
+    } else {
+      rawMap = this.memProfileNotes;
+    }
+
+    const active: Record<string, StoredProfileNote> = {};
+    let pruned = false;
+    for (const [uid, note] of Object.entries(rawMap)) {
+      if (!note || typeof note !== 'object' || !note.text) continue;
+      const expMs = Date.parse(note.expiresAt || '');
+      if (Number.isFinite(expMs) && expMs > nowMs) {
+        active[uid] = note;
+      } else {
+        pruned = true;
+      }
+    }
+
+    if (pruned) {
+      if (this.usePostgres && this.pool) {
+        await this.pool.query(
+          `INSERT INTO app_settings (id, data, updated_at)
+           VALUES ($1, $2::jsonb, NOW())
+           ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+          ['user_profile_notes', JSON.stringify(active)]
+        );
+      } else {
+        this.memProfileNotes = active;
+        await this.persistMemory();
+      }
+    }
+    return active;
+  }
+
+  public async setUserProfileNote(note: StoredProfileNote): Promise<Record<string, StoredProfileNote>> {
+    const active = await this.listActiveProfileNotes();
+    const next: Record<string, StoredProfileNote> = {
+      ...active,
+      [note.userId]: note,
+    };
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['user_profile_notes', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memProfileNotes = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  public async clearUserProfileNote(userId: string): Promise<Record<string, StoredProfileNote>> {
+    const active = await this.listActiveProfileNotes();
+    if (!active[userId]) return active;
+    const next = { ...active };
+    delete next[userId];
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['user_profile_notes', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memProfileNotes = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  private normalizeChoyBank(raw: Partial<StoredChoyBank> | null | undefined): StoredChoyBank {
+    const safeNum = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+    };
+    const rawLedger = Array.isArray(raw?.ledger) ? raw.ledger : [];
+    const ledger: StoredChoyBankLedgerEntry[] = rawLedger
+      .filter((e) => e && typeof e === 'object')
+      .slice(0, 200)
+      .map((e, idx) => ({
+        id: typeof e.id === 'string' && e.id.trim() ? e.id.trim().slice(0, 80) : `bank_${Date.now()}_${idx}`,
+        asset: e.asset === 'coins' ? 'coins' : 'wallet',
+        direction:
+          e.direction === 'user_in' ||
+          e.direction === 'user_out' ||
+          e.direction === 'admin_deposit' ||
+          e.direction === 'admin_withdraw'
+            ? e.direction
+            : 'user_in',
+        amount: safeNum(e.amount),
+        userId: typeof e.userId === 'string' ? e.userId.slice(0, 80) : undefined,
+        userName: typeof e.userName === 'string' ? e.userName.slice(0, 100) : undefined,
+        source: typeof e.source === 'string' ? e.source.slice(0, 60) : 'system',
+        note: typeof e.note === 'string' ? e.note.slice(0, 220) : '',
+        balanceAfter: safeNum(e.balanceAfter),
+        createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date().toISOString(),
+      }));
+    return {
+      coinsAvailable: safeNum(raw?.coinsAvailable),
+      walletAvailable: safeNum(raw?.walletAvailable),
+      totalCoinsIn: safeNum(raw?.totalCoinsIn),
+      totalCoinsOut: safeNum(raw?.totalCoinsOut),
+      totalWalletIn: safeNum(raw?.totalWalletIn),
+      totalWalletOut: safeNum(raw?.totalWalletOut),
+      ledger,
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    };
+  }
+
+  public async getChoyBank(): Promise<StoredChoyBank> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['choy_bank']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeChoyBank(res.rows[0].data as Partial<StoredChoyBank>);
+      }
+      return this.normalizeChoyBank(DEFAULT_CHOY_BANK);
+    }
+    return this.normalizeChoyBank(this.memChoyBank);
+  }
+
+  public async saveChoyBank(bank: StoredChoyBank): Promise<StoredChoyBank> {
+    await this.ready();
+    const normalized = this.normalizeChoyBank({
+      ...bank,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['choy_bank', JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memChoyBank = normalized;
+    await this.persistMemory();
+    return normalized;
+  }
+
+  public async recordChoyBankFlow(params: {
+    asset: 'coins' | 'wallet';
+    direction: 'user_in' | 'user_out' | 'admin_deposit' | 'admin_withdraw';
+    amount: number;
+    userId?: string;
+    userName?: string;
+    source: string;
+    note: string;
+  }): Promise<StoredChoyBank> {
+    const cleanAmt = Math.round(Math.abs(Number(params.amount) || 0) * 100) / 100;
+    const bank = await this.getChoyBank();
+    if (!Number.isFinite(cleanAmt) || cleanAmt <= 0) return bank;
+
+    if (params.asset === 'coins') {
+      if (params.direction === 'admin_deposit') {
+        bank.coinsAvailable = Math.round((bank.coinsAvailable + cleanAmt) * 100) / 100;
+      } else if (params.direction === 'admin_withdraw') {
+        bank.coinsAvailable = Math.round(Math.max(0, bank.coinsAvailable - cleanAmt) * 100) / 100;
+      } else if (params.direction === 'user_in') {
+        bank.totalCoinsIn = Math.round((bank.totalCoinsIn + cleanAmt) * 100) / 100;
+        bank.coinsAvailable = Math.round(Math.max(0, bank.coinsAvailable - cleanAmt) * 100) / 100;
+      } else if (params.direction === 'user_out') {
+        bank.totalCoinsOut = Math.round((bank.totalCoinsOut + cleanAmt) * 100) / 100;
+        bank.coinsAvailable = Math.round((bank.coinsAvailable + cleanAmt) * 100) / 100;
+      }
+    } else {
+      if (params.direction === 'admin_deposit') {
+        bank.walletAvailable = Math.round((bank.walletAvailable + cleanAmt) * 100) / 100;
+      } else if (params.direction === 'admin_withdraw') {
+        bank.walletAvailable = Math.round(Math.max(0, bank.walletAvailable - cleanAmt) * 100) / 100;
+      } else if (params.direction === 'user_in') {
+        bank.totalWalletIn = Math.round((bank.totalWalletIn + cleanAmt) * 100) / 100;
+        bank.walletAvailable = Math.round(Math.max(0, bank.walletAvailable - cleanAmt) * 100) / 100;
+      } else if (params.direction === 'user_out') {
+        bank.totalWalletOut = Math.round((bank.totalWalletOut + cleanAmt) * 100) / 100;
+        bank.walletAvailable = Math.round((bank.walletAvailable + cleanAmt) * 100) / 100;
+      }
+    }
+
+    const entry: StoredChoyBankLedgerEntry = {
+      id: `cbk_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      asset: params.asset,
+      direction: params.direction,
+      amount: cleanAmt,
+      userId: params.userId,
+      userName: params.userName,
+      source: params.source,
+      note: params.note,
+      balanceAfter: params.asset === 'coins' ? bank.coinsAvailable : bank.walletAvailable,
+      createdAt: new Date().toISOString(),
+    };
+    bank.ledger = [entry, ...bank.ledger].slice(0, 200);
+    return this.saveChoyBank(bank);
+  }
+
+  // ==========================================================================
+  // ADMIN CSV DIARY (AUTO-LOGGED EXPORTS + CLOUD SYNC FILE)
+  // ==========================================================================
+  private normalizeAdminCsvDiaryState(
+    raw: Partial<StoredAdminCsvDiaryState> | null | undefined
+  ): StoredAdminCsvDiaryState {
+    const rawEntries = Array.isArray(raw?.entries) ? raw.entries : [];
+    const entries: StoredAdminCsvDiaryEntry[] = rawEntries
+      .filter((e) => e && typeof e === 'object')
+      .slice(0, 120)
+      .map((e, idx) => {
+        const csvContent = typeof e.csvContent === 'string' ? e.csvContent.slice(0, 250000) : '';
+        return {
+          id: typeof e.id === 'string' && e.id.trim() ? e.id.trim().slice(0, 80) : `csv_${Date.now()}_${idx}`,
+          title: typeof e.title === 'string' && e.title.trim() ? e.title.trim().slice(0, 140) : 'CSV Export',
+          fileName:
+            typeof e.fileName === 'string' && e.fileName.trim()
+              ? e.fileName.trim().slice(0, 140)
+              : `export_${idx + 1}.csv`,
+          source: typeof e.source === 'string' && e.source.trim() ? e.source.trim().slice(0, 80) : 'App Export',
+          csvContent,
+          rowCount: Math.max(0, Math.round(Number(e.rowCount) || 0)),
+          sizeBytes: Math.max(0, Math.round(Number(e.sizeBytes) || Buffer.byteLength(csvContent, 'utf8'))),
+          exportedBy: typeof e.exportedBy === 'string' && e.exportedBy.trim() ? e.exportedBy.trim().slice(0, 100) : 'Admin',
+          createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date().toISOString(),
+          syncedAt: typeof e.syncedAt === 'string' ? e.syncedAt : undefined,
+          syncStatus: e.syncStatus === 'synced' ? 'synced' : 'pending',
+          r2Key: typeof e.r2Key === 'string' ? e.r2Key.slice(0, 240) : undefined,
+        };
+      });
+    return {
+      entries,
+      lastSyncedAt: typeof raw?.lastSyncedAt === 'string' ? raw.lastSyncedAt : undefined,
+      lastSyncProvider:
+        raw?.lastSyncProvider === 'r2' || raw?.lastSyncProvider === 'database' || raw?.lastSyncProvider === 'local'
+          ? raw.lastSyncProvider
+          : undefined,
+      lastSyncFileKey: typeof raw?.lastSyncFileKey === 'string' ? raw.lastSyncFileKey.slice(0, 240) : undefined,
+      lastSyncFileName: typeof raw?.lastSyncFileName === 'string' ? raw.lastSyncFileName.slice(0, 160) : undefined,
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    };
+  }
+
+  public async getAdminCsvDiaryState(): Promise<StoredAdminCsvDiaryState> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['admin_csv_diary_v1']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeAdminCsvDiaryState(res.rows[0].data as Partial<StoredAdminCsvDiaryState>);
+      }
+      return this.normalizeAdminCsvDiaryState(null);
+    }
+    return this.normalizeAdminCsvDiaryState(this.memAdminCsvDiary);
+  }
+
+  public async saveAdminCsvDiaryState(state: StoredAdminCsvDiaryState): Promise<StoredAdminCsvDiaryState> {
+    await this.ready();
+    const normalized = this.normalizeAdminCsvDiaryState({
+      ...state,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['admin_csv_diary_v1', JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memAdminCsvDiary = normalized;
+    await this.persistMemory();
+    return normalized;
+  }
+
+  // ==========================================================================
+  // AGENT ACCESS, DUTY SCHEDULE, CASH-IN/OUT DESK & 25% COMMISSION REGISTRY
+  // ==========================================================================
+  private normalizeAgentSystemState(
+    raw: Partial<StoredAgentSystemState> | null | undefined
+  ): StoredAgentSystemState {
+    const safeMoney = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+    };
+    const safeCount = (v: unknown) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? Math.round(n) : 0;
+    };
+    const rawAgents = Array.isArray(raw?.agents) ? raw.agents : [];
+    const agents: StoredAgentProfile[] = rawAgents
+      .filter((a) => a && typeof a === 'object' && typeof a.userId === 'string' && a.userId.trim())
+      .slice(0, 100)
+      .map((a, idx) => ({
+        id: typeof a.id === 'string' && a.id.trim() ? a.id.trim().slice(0, 80) : `agt_${Date.now()}_${idx}`,
+        userId: a.userId.trim().slice(0, 80),
+        userName: typeof a.userName === 'string' && a.userName.trim() ? a.userName.trim().slice(0, 100) : 'Choy Agent',
+        userPhone: typeof a.userPhone === 'string' ? a.userPhone.trim().slice(0, 40) : '',
+        active: a.active !== false,
+        onDuty: Boolean(a.onDuty),
+        dutyStartTime:
+          typeof a.dutyStartTime === 'string' && /^\d{2}:\d{2}$/.test(a.dutyStartTime.trim())
+            ? a.dutyStartTime.trim()
+            : '08:00',
+        dutyEndTime:
+          typeof a.dutyEndTime === 'string' && /^\d{2}:\d{2}$/.test(a.dutyEndTime.trim())
+            ? a.dutyEndTime.trim()
+            : '17:00',
+        dutyDays: typeof a.dutyDays === 'string' && a.dutyDays.trim() ? a.dutyDays.trim().slice(0, 60) : 'Mon–Sun',
+        dutyHoursNote: typeof a.dutyHoursNote === 'string' ? a.dutyHoursNote.trim().slice(0, 160) : '',
+        commissionRatePercent: 25, // Server-enforced 25% Cash-In duty commission
+        permissions: {
+          canAcceptProfileKyc: a.permissions?.canAcceptProfileKyc !== false,
+          canAcceptCashIn: a.permissions?.canAcceptCashIn !== false,
+          canAcceptCashOut: a.permissions?.canAcceptCashOut !== false,
+          canEditTransactions: Boolean(a.permissions?.canEditTransactions),
+        },
+        totalAcceptedCashInPhp: safeMoney(a.totalAcceptedCashInPhp),
+        totalCommissionPhp: safeMoney(a.totalCommissionPhp),
+        acceptedCashInCount: safeCount(a.acceptedCashInCount),
+        acceptedCashOutCount: safeCount(a.acceptedCashOutCount),
+        acceptedKycCount: safeCount(a.acceptedKycCount),
+        createdBy: typeof a.createdBy === 'string' && a.createdBy.trim() ? a.createdBy.trim().slice(0, 100) : 'Admin',
+        createdAt: typeof a.createdAt === 'string' ? a.createdAt : new Date().toISOString(),
+        updatedAt: typeof a.updatedAt === 'string' ? a.updatedAt : new Date().toISOString(),
+      }));
+
+    const rawComms = Array.isArray(raw?.commissions) ? raw.commissions : [];
+    const commissions: StoredAgentCommissionRecord[] = rawComms
+      .filter((c) => c && typeof c === 'object')
+      .slice(0, 500)
+      .map((c, idx) => ({
+        id: typeof c.id === 'string' && c.id.trim() ? c.id.trim().slice(0, 80) : `agtc_${Date.now()}_${idx}`,
+        agentId: typeof c.agentId === 'string' ? c.agentId.slice(0, 80) : '',
+        agentUserId: typeof c.agentUserId === 'string' ? c.agentUserId.slice(0, 80) : '',
+        agentName: typeof c.agentName === 'string' ? c.agentName.slice(0, 100) : 'Agent',
+        txType: c.txType === 'cash_out' || c.txType === 'profile_kyc' ? c.txType : 'cash_in',
+        txId: typeof c.txId === 'string' ? c.txId.slice(0, 80) : '',
+        memberUserId: typeof c.memberUserId === 'string' ? c.memberUserId.slice(0, 80) : '',
+        memberName: typeof c.memberName === 'string' ? c.memberName.slice(0, 100) : 'Member',
+        amountPhp: safeMoney(c.amountPhp),
+        commissionRatePercent: c.txType === 'cash_in' ? 25 : 0,
+        commissionPhp: safeMoney(c.commissionPhp),
+        status: c.status === 'paid' ? 'paid' : 'recorded',
+        dutyWindow: typeof c.dutyWindow === 'string' ? c.dutyWindow.slice(0, 80) : '',
+        note: typeof c.note === 'string' ? c.note.slice(0, 220) : '',
+        paidAt: typeof c.paidAt === 'string' ? c.paidAt : undefined,
+        paidBy: typeof c.paidBy === 'string' ? c.paidBy.slice(0, 100) : undefined,
+        createdAt: typeof c.createdAt === 'string' ? c.createdAt : new Date().toISOString(),
+      }));
+
+    const rawAlerts = Array.isArray(raw?.cashOutAlerts) ? raw.cashOutAlerts : [];
+    const cashOutAlerts: StoredAgentCashOutAlert[] = rawAlerts
+      .filter((al) => al && typeof al === 'object')
+      .slice(0, 200)
+      .map((al, idx) => ({
+        id: typeof al.id === 'string' && al.id.trim() ? al.id.trim().slice(0, 80) : `coa_${Date.now()}_${idx}`,
+        agentId: typeof al.agentId === 'string' ? al.agentId.slice(0, 80) : '',
+        agentUserId: typeof al.agentUserId === 'string' ? al.agentUserId.slice(0, 80) : '',
+        agentName: typeof al.agentName === 'string' ? al.agentName.slice(0, 100) : 'Agent',
+        memberUserId: typeof al.memberUserId === 'string' ? al.memberUserId.slice(0, 80) : '',
+        memberName: typeof al.memberName === 'string' ? al.memberName.slice(0, 100) : 'Member',
+        withdrawalId: typeof al.withdrawalId === 'string' ? al.withdrawalId.slice(0, 80) : '',
+        amountPhp: safeMoney(al.amountPhp),
+        walletType: typeof al.walletType === 'string' ? al.walletType.slice(0, 50) : 'GCash',
+        accountNumber: typeof al.accountNumber === 'string' ? al.accountNumber.slice(0, 60) : '',
+        receiverName: typeof al.receiverName === 'string' ? al.receiverName.slice(0, 100) : '',
+        message: typeof al.message === 'string' ? al.message.slice(0, 320) : '',
+        status: al.status === 'acknowledged' ? 'acknowledged' : 'open',
+        createdAt: typeof al.createdAt === 'string' ? al.createdAt : new Date().toISOString(),
+        acknowledgedBy: typeof al.acknowledgedBy === 'string' ? al.acknowledgedBy.slice(0, 100) : undefined,
+        acknowledgedAt: typeof al.acknowledgedAt === 'string' ? al.acknowledgedAt : undefined,
+      }));
+
+    return {
+      agents,
+      commissions,
+      cashOutAlerts,
+      updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+    };
+  }
+
+  public async getAgentSystemState(): Promise<StoredAgentSystemState> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['agent_system_v1']);
+      if (res.rows[0]?.data && typeof res.rows[0].data === 'object') {
+        return this.normalizeAgentSystemState(res.rows[0].data as Partial<StoredAgentSystemState>);
+      }
+      return this.normalizeAgentSystemState(null);
+    }
+    return this.normalizeAgentSystemState(this.memAgentSystemState);
+  }
+
+  public async saveAgentSystemState(state: StoredAgentSystemState): Promise<StoredAgentSystemState> {
+    await this.ready();
+    const normalized = this.normalizeAgentSystemState({
+      ...state,
+      updatedAt: new Date().toISOString(),
+    });
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['agent_system_v1', JSON.stringify(normalized)]
+      );
+      return normalized;
+    }
+    this.memAgentSystemState = normalized;
+    await this.persistMemory();
+    return normalized;
+  }
+
+  // ==========================================================================
+  // GROUP CHAT ANGPAO & SPLIT-BILL PERSISTENCE
+  // ==========================================================================
+  public async listChatAngpaos(): Promise<StoredChatAngpao[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['chat_angpaos_v1']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredChatAngpao[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memChatAngpaos].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async saveChatAngpaos(items: StoredChatAngpao[]): Promise<StoredChatAngpao[]> {
+    await this.ready();
+    const cleaned = items.slice(0, 300);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['chat_angpaos_v1', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memChatAngpaos = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  public async listChatSplitBills(): Promise<StoredChatSplitBill[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['chat_split_bills_v1']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredChatSplitBill[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memChatSplitBills].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async saveChatSplitBills(items: StoredChatSplitBill[]): Promise<StoredChatSplitBill[]> {
+    await this.ready();
+    const cleaned = items.slice(0, 300);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['chat_split_bills_v1', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memChatSplitBills = cleaned;
+    await this.persistMemory();
+    return cleaned;
+  }
+
+  // ==========================================================================
+  // CHAT PINNED MESSAGES & PERSISTENT CROSS-DEVICE USER NOTIFICATIONS
+  // ==========================================================================
+  public async listPinnedRoomMessages(): Promise<Record<string, StoredPinnedRoomMessage>> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['chat_pinned_messages_v1']);
+      const data = res.rows[0]?.data;
+      return data && typeof data === 'object' && !Array.isArray(data)
+        ? (data as Record<string, StoredPinnedRoomMessage>)
+        : {};
+    }
+    return { ...this.memPinnedMessages };
+  }
+
+  public async setPinnedRoomMessage(
+    roomId: string,
+    pin: StoredPinnedRoomMessage | null
+  ): Promise<Record<string, StoredPinnedRoomMessage>> {
+    await this.ready();
+    const current = await this.listPinnedRoomMessages();
+    const key = roomId.trim().toLowerCase();
+    const next = { ...current };
+    if (pin) {
+      next[key] = pin;
+    } else {
+      delete next[key];
+    }
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['chat_pinned_messages_v1', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memPinnedMessages = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  public async listUserNotifications(userId: string): Promise<StoredUserNotification[]> {
+    await this.ready();
+    const uid = userId.trim();
+    if (!uid) return [];
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', [`user_notifications_v1:${uid}`]);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredUserNotification[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    const list = Array.isArray(this.memUserNotifications[uid]) ? this.memUserNotifications[uid] : [];
+    return [...list].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async addUserNotification(
+    userId: string,
+    input: Omit<StoredUserNotification, 'id' | 'userId' | 'isRead' | 'createdAt'>
+  ): Promise<StoredUserNotification> {
+    await this.ready();
+    const uid = userId.trim();
+    const item: StoredUserNotification = {
+      id: `notif_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+      userId: uid,
+      title: String(input.title || 'ChoyChat Update').slice(0, 120),
+      message: String(input.message || '').slice(0, 320),
+      category: input.category || 'system',
+      linkTab: input.linkTab,
+      linkRoomId: input.linkRoomId,
+      linkOrderId: input.linkOrderId,
+      isRead: false,
+      createdAt: new Date().toISOString(),
+    };
+    const current = await this.listUserNotifications(uid);
+    const next = [item, ...current].slice(0, 50);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        [`user_notifications_v1:${uid}`, JSON.stringify(next)]
+      );
+      return item;
+    }
+    this.memUserNotifications[uid] = next;
+    await this.persistMemory();
+    return item;
+  }
+
+  public async saveUserNotifications(userId: string, items: StoredUserNotification[]): Promise<StoredUserNotification[]> {
+    await this.ready();
+    const uid = userId.trim();
+    const next = items.slice(0, 50);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        [`user_notifications_v1:${uid}`, JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memUserNotifications[uid] = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  public async listScheduledDrops(): Promise<StoredScheduledDrop[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['chat_scheduled_drops_v1']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredScheduledDrop[]) : [];
+      return list.sort((a, b) => a.scheduledAtMs - b.scheduledAtMs);
+    }
+    return [...this.memScheduledDrops].sort((a, b) => a.scheduledAtMs - b.scheduledAtMs);
+  }
+
+  public async saveScheduledDrop(drop: StoredScheduledDrop): Promise<StoredScheduledDrop[]> {
+    await this.ready();
+    const current = await this.listScheduledDrops();
+    const next = [drop, ...current.filter((d) => d.id !== drop.id)].slice(0, 100);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['chat_scheduled_drops_v1', JSON.stringify(next)]
+      );
+      return next;
+    }
+    this.memScheduledDrops = next;
+    await this.persistMemory();
+    return next;
+  }
+
+  public async listBusinessInvoices(): Promise<StoredBusinessInvoice[]> {
+    await this.ready();
+    if (this.usePostgres && this.pool) {
+      const res = await this.pool.query('SELECT data FROM app_settings WHERE id = $1 LIMIT 1', ['business_invoices_v1']);
+      const list = Array.isArray(res.rows[0]?.data) ? (res.rows[0].data as StoredBusinessInvoice[]) : [];
+      return list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    }
+    return [...this.memBusinessInvoices].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  }
+
+  public async saveBusinessInvoices(items: StoredBusinessInvoice[]): Promise<StoredBusinessInvoice[]> {
+    await this.ready();
+    const cleaned = items.slice(0, 200);
+    if (this.usePostgres && this.pool) {
+      await this.pool.query(
+        `INSERT INTO app_settings (id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+        ['business_invoices_v1', JSON.stringify(cleaned)]
+      );
+      return cleaned;
+    }
+    this.memBusinessInvoices = cleaned;
+    await this.persistMemory();
+    return cleaned;
   }
 }
 

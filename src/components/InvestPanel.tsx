@@ -9,6 +9,7 @@ import {
   Plus,
   Power,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   Sparkles,
@@ -23,6 +24,7 @@ import {
   type ChoyProgramsConfig,
 } from './AdminChoySetupPanel';
 import type { UserDashboardData } from './UserDashboardPanels';
+import { Age18ConsentBanner, readLocalAge18Confirmed } from './Age18ConsentBanner';
 
 export type InvestPanelView = 'dashboard' | 'admin';
 
@@ -161,6 +163,9 @@ export const InvestPanel: React.FC<InvestPanelProps> = ({
   const [busyProductSave, setBusyProductSave] = useState(false);
   const [busyDeleteId, setBusyDeleteId] = useState<string | null>(null);
   const [confirmProduct, setConfirmProduct] = useState<InvestProductItem | null>(null);
+  const [age18Confirmed, setAge18Confirmed] = useState(
+    () => Boolean(dashboard.age18ConfirmedAt) || readLocalAge18Confirmed(currentUser.id)
+  );
   const [errorMsg, setErrorMsg] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
 
@@ -293,6 +298,10 @@ export const InvestPanel: React.FC<InvestPanelProps> = ({
 
   const handleConfirmBuy = async () => {
     if (!confirmProduct) return;
+    if (!age18Confirmed) {
+      setErrorMsg('18+ Age Reminder: Please check the confirmation box stating you are 18 years old or above before investing.');
+      return;
+    }
     setErrorMsg('');
     setNoticeMsg('');
     setBusyBuyId(confirmProduct.id);
@@ -1145,6 +1154,17 @@ export const InvestPanel: React.FC<InvestPanelProps> = ({
               </span>
             </div>
 
+            {/* 18+ Age Reminder Checkbox before Apply / Buy Invest */}
+            <Age18ConsentBanner
+              userId={currentUser.id}
+              authToken={authToken}
+              serverConfirmedAt={dashboard.age18ConfirmedAt}
+              confirmed={age18Confirmed}
+              onConfirmed={() => setAge18Confirmed(true)}
+              firstSentence="I confirm that I am at least 18 years old."
+              fullDetails="If you are below 18 years of age, please do not apply or purchase an investment plan."
+            />
+
             {visibleProductsForUsers.length === 0 ? (
               <div className="rounded-3xl bg-white dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 p-8 text-center text-sm text-emerald-700 dark:text-emerald-300">
                 No active Invest products right now. Please check back soon.
@@ -1215,15 +1235,16 @@ export const InvestPanel: React.FC<InvestPanelProps> = ({
 
                       <button
                         type="button"
-                        disabled={busyBuyId !== null}
+                        disabled={busyBuyId !== null || !age18Confirmed}
+                        title={!age18Confirmed ? 'Please check the 18+ Age Reminder above first' : undefined}
                         onClick={() => {
                           setErrorMsg('');
                           setConfirmProduct(prod);
                         }}
-                        className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF5A1F] to-amber-500 hover:from-[#FF6B35] hover:to-amber-400 text-white font-black text-sm shadow-md transition flex items-center justify-center gap-2 disabled:opacity-50"
+                        className="w-full py-3 rounded-2xl bg-gradient-to-r from-[#FF5A1F] to-amber-500 hover:from-[#FF6B35] hover:to-amber-400 text-white font-black text-sm shadow-md transition flex items-center justify-center gap-2 disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         <ShoppingBag className="w-4 h-4" />
-                        Buy Me · {formatPhp(prod.price)}
+                        {age18Confirmed ? `Buy Me · ${formatPhp(prod.price)}` : 'Check 18+ Reminder to Invest'}
                       </button>
                     </div>
                   );
@@ -1311,6 +1332,17 @@ export const InvestPanel: React.FC<InvestPanelProps> = ({
                     </div>
                   )}
 
+                  <Age18ConsentBanner
+                    userId={currentUser.id}
+                    authToken={authToken}
+                    serverConfirmedAt={dashboard.age18ConfirmedAt}
+                    confirmed={age18Confirmed}
+                    onConfirmed={() => setAge18Confirmed(true)}
+                    firstSentence="I confirm that I am at least 18 years old."
+                    fullDetails="If you are below 18 years of age, you are not permitted to purchase an investment plan."
+                    compact
+                  />
+
                   <div className="flex items-center justify-end gap-2 pt-2">
                     <button
                       type="button"
@@ -1321,7 +1353,7 @@ export const InvestPanel: React.FC<InvestPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      disabled={insufficient || busyBuyId !== null}
+                      disabled={insufficient || busyBuyId !== null || !age18Confirmed}
                       onClick={() => void handleConfirmBuy()}
                       className="px-5 py-2.5 rounded-xl bg-[#FF5A1F] hover:bg-[#FF6B35] text-white text-xs font-black flex items-center gap-2 transition disabled:opacity-45 disabled:cursor-not-allowed"
                     >

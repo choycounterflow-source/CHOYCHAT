@@ -96,6 +96,12 @@ export const ProfileKycVerificationCard: React.FC<ProfileKycVerificationCardProp
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const kycStatus = dashboard.kycStatus || 'unsubmitted';
+  const isApproved = kycStatus === 'approved' || currentUser.role === 'admin';
+  const [showForm, setShowForm] = useState<boolean>(!isApproved);
+  const namesEntered = completeName.trim().length >= 2 && validIdName.trim().length >= 2;
+  const namesMatch = namesEntered && normalizeKycName(completeName) === normalizeKycName(validIdName);
+  const hasUploadedValidId = Boolean(privateValidIdAssetId || validIdImageUrl);
 
   useEffect(() => {
     if (dashboard.kycCompleteName && !completeName) setCompleteName(dashboard.kycCompleteName);
@@ -105,7 +111,6 @@ export const ProfileKycVerificationCard: React.FC<ProfileKycVerificationCardProp
     if (dashboard.kycValidIdType) setValidIdType(dashboard.kycValidIdType);
     if (dashboard.kycValidIdName && !validIdName) setValidIdName(dashboard.kycValidIdName);
     if (dashboard.kycValidIdImageUrl && !validIdImageUrl) setValidIdImageUrl(dashboard.kycValidIdImageUrl);
-    // Sync when dashboard changes for the user
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     dashboard.userId,
@@ -117,12 +122,6 @@ export const ProfileKycVerificationCard: React.FC<ProfileKycVerificationCardProp
     dashboard.kycValidIdName,
     dashboard.kycValidIdImageUrl,
   ]);
-
-  const kycStatus = dashboard.kycStatus || 'unsubmitted';
-  const isApproved = kycStatus === 'approved' || currentUser.role === 'admin';
-  const namesEntered = completeName.trim().length >= 2 && validIdName.trim().length >= 2;
-  const namesMatch = namesEntered && normalizeKycName(completeName) === normalizeKycName(validIdName);
-  const hasUploadedValidId = Boolean(privateValidIdAssetId || validIdImageUrl);
 
   const buildHeaders = (extra?: Record<string, string>) => {
     const h: Record<string, string> = {
@@ -336,7 +335,39 @@ export const ProfileKycVerificationCard: React.FC<ProfileKycVerificationCardProp
         </div>
       )}
 
-      <form onSubmit={handleSubmitKyc} className="space-y-3.5">
+      {isApproved && !showForm ? (
+        <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-700/60 flex items-center justify-between gap-4">
+          <div className="space-y-0.5 text-xs text-emerald-950 dark:text-emerald-100">
+            <div className="font-bold flex items-center gap-1.5">
+              <span>Verified Profile &amp; Details Complete</span>
+              <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+            </div>
+            <div className="text-[11px] opacity-80">
+              {dashboard.kycCompleteName || currentUser.name} · {dashboard.kycValidIdType || 'Valid ID Verified'}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowForm(true)}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-all shrink-0 shadow-sm"
+          >
+            Edit Details
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {isApproved && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+                className="text-xs text-emerald-700 dark:text-emerald-300 hover:underline font-semibold"
+              >
+                ✕ Hide Form (Show Less)
+              </button>
+            </div>
+          )}
+          <form onSubmit={handleSubmitKyc} className="space-y-3.5">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="space-y-1 sm:col-span-2">
             <label className="text-[11px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-200">
@@ -548,6 +579,8 @@ export const ProfileKycVerificationCard: React.FC<ProfileKycVerificationCardProp
           </button>
         </div>
       </form>
+        </div>
+      )}
     </div>
   );
 };

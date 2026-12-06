@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Banknote,
   BookOpen,
   Bot,
   CheckCircle2,
@@ -7,7 +8,9 @@ import {
   CreditCard,
   Crown,
   FileCheck2,
+  Gift,
   Loader2,
+  Mail,
   MessageSquare,
   Plus,
   Power,
@@ -45,6 +48,7 @@ export interface ChoyPromoItem {
 
 export interface ChoyFeatureToggles {
   marketplace: boolean;
+  choyStore: boolean;
   wallet: boolean;
   choyWallet: boolean;
   choyPro: boolean;
@@ -56,6 +60,7 @@ export interface ChoyFeatureToggles {
   acknowledgment: boolean;
   rules: boolean;
   invest: boolean;
+  loan: boolean;
   games: boolean;
   swertresLive: boolean;
   nbaHub: boolean;
@@ -63,6 +68,7 @@ export interface ChoyFeatureToggles {
 
 export const DEFAULT_FEATURE_TOGGLES: ChoyFeatureToggles = {
   marketplace: true,
+  choyStore: true,
   wallet: true,
   choyWallet: true,
   choyPro: true,
@@ -74,6 +80,7 @@ export const DEFAULT_FEATURE_TOGGLES: ChoyFeatureToggles = {
   acknowledgment: true,
   rules: true,
   invest: true,
+  loan: true,
   games: true,
   swertresLive: true,
   nbaHub: true,
@@ -82,6 +89,8 @@ export const DEFAULT_FEATURE_TOGGLES: ChoyFeatureToggles = {
 export interface ChoyProgramsConfig {
   choyPro: {
     enabled: boolean;
+    starterPhp?: number;
+    starterChoy?: number;
     monthlyPhp: number;
     monthlyChoy: number;
     annualPhp: number;
@@ -101,18 +110,25 @@ export interface ChoyProgramsConfig {
   };
   promos: ChoyPromoItem[];
   featureToggles?: ChoyFeatureToggles;
+  otpSettings?: {
+    semaphoreRequired: boolean;
+    allowEmailOtpFallback: boolean;
+    allowPinBiometricFallback: boolean;
+  };
   updatedAt: string;
 }
 
 export const DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG: ChoyProgramsConfig = {
   choyPro: {
     enabled: true,
+    starterPhp: 99,
+    starterChoy: 990,
     monthlyPhp: 199,
-    monthlyChoy: 250,
+    monthlyChoy: 1990,
     annualPhp: 1499,
-    annualChoy: 1800,
-    vipPhp: 499,
-    vipChoy: 600,
+    annualChoy: 14990,
+    vipPhp: 299,
+    vipChoy: 2990,
     tagline: 'Unlock Pro member badge, priority features & exclusive Choy perks',
     perks: [
       'Verified Choy Pro Crown Badge beside your Created Name (Public Show)',
@@ -123,7 +139,7 @@ export const DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG: ChoyProgramsConfig = {
     ],
   },
   choyWallet: {
-    conversionRate: 2,
+    conversionRate: 10,
     minConvertPhp: 10,
     maxConvertPhp: 50000,
     allowConvert: true,
@@ -132,6 +148,11 @@ export const DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG: ChoyProgramsConfig = {
   },
   promos: [],
   featureToggles: { ...DEFAULT_FEATURE_TOGGLES },
+  otpSettings: {
+    semaphoreRequired: true,
+    allowEmailOtpFallback: true,
+    allowPinBiometricFallback: true,
+  },
   updatedAt: '',
 };
 
@@ -160,15 +181,21 @@ const FEATURE_TOGGLE_CATALOG: Array<{
     icon: ShoppingBag,
   },
   {
+    key: 'choyStore',
+    label: 'CHOY STORE',
+    description: 'Redeem Choy Coins for vouchers, mobile load, merch, treats, and VIP passes',
+    icon: Gift,
+  },
+  {
     key: 'wallet',
-    label: 'Cash Wallet',
-    description: 'PHP Cash Wallet balance, cash-in, cash-out, and transfers',
+    label: 'Choy Wallet',
+    description: 'PHP Choy Wallet balance, cash-in, cash-out, and transfers',
     icon: Wallet,
   },
   {
     key: 'choyWallet',
-    label: 'Choy Wallet',
-    description: 'CHOY Coins wallet, conversion, and coin transfers',
+    label: 'Choy Coins',
+    description: 'Choy Coins balance, conversion, rewards, and coin transfers',
     icon: Coins,
   },
   {
@@ -188,6 +215,12 @@ const FEATURE_TOGGLE_CATALOG: Array<{
     label: 'Invest',
     description: 'Investment products dashboard with 5% daily simple interest for 30 days & live per-minute earnings',
     icon: TrendingUp,
+  },
+  {
+    key: 'loan',
+    label: 'Loan',
+    description: 'Community Loan application with 2% interest per 5 days (30–60 days; 3% per 5 days past 30 days), Valid ID & Emergency Contacts',
+    icon: Banknote,
   },
   {
     key: 'games',
@@ -279,13 +312,58 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
   const [topupNote, setTopupNote] = useState('');
   const [topupBusy, setTopupBusy] = useState(false);
 
+  // All User Balances & Bulk Zero-Reset Audit State
+  const [memberBalances, setMemberBalances] = useState<
+    Array<{
+      id: string;
+      name: string;
+      phone: string;
+      role: 'admin' | 'member';
+      status: string;
+      walletBalance: number;
+      choyWalletBalance: number;
+      updatedAt: string;
+    }>
+  >([]);
+  const [balanceSummary, setBalanceSummary] = useState<{
+    totalUsers: number;
+    totalChoyCoins: number;
+    totalWalletPhp: number;
+    nonZeroCoinUsers: number;
+    nonZeroWalletUsers: number;
+  }>({
+    totalUsers: 0,
+    totalChoyCoins: 0,
+    totalWalletPhp: 0,
+    nonZeroCoinUsers: 0,
+    nonZeroWalletUsers: 0,
+  });
+  const [loadingBalances, setLoadingBalances] = useState(false);
+  const [resetAllBusy, setResetAllBusy] = useState(false);
+  const [confirmResetMode, setConfirmResetMode] = useState<null | 'coins_only' | 'all_balances'>(null);
+
   useEffect(() => {
     setSubTab(initialTab);
   }, [initialTab]);
 
   useEffect(() => {
-    setDraft(config);
-    setPerksText(config.choyPro.perks.join('\n'));
+    setDraft({
+      ...DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG,
+      ...config,
+      choyPro: {
+        ...DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.choyPro,
+        ...(config?.choyPro || {}),
+      },
+      choyWallet: {
+        ...DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.choyWallet,
+        ...(config?.choyWallet || {}),
+      },
+      otpSettings: {
+        ...DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.otpSettings!,
+        ...(config?.otpSettings || {}),
+      },
+    });
+    setPerksText((config?.choyPro?.perks || DEFAULT_CLIENT_CHOY_PROGRAMS_CONFIG.choyPro.perks).join('\n'));
   }, [config]);
 
   const getAuthHeaders = (): Record<string, string> => {
@@ -293,6 +371,112 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
     if (authToken) h.Authorization = `Bearer ${authToken}`;
     return h;
   };
+
+  const fetchMemberBalances = async () => {
+    setLoadingBalances(true);
+    try {
+      const res = await fetch('/api/choy/admin/member-balances', {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.members)) {
+        setMemberBalances(data.members);
+        if (data.summary) setBalanceSummary(data.summary);
+      }
+    } catch {
+      // ignore transient load failure
+    } finally {
+      setLoadingBalances(false);
+    }
+  };
+
+  const [otpDiag, setOtpDiag] = useState<{
+    loading: boolean;
+    semaphoreConfigured: boolean;
+    emailConfigured: boolean;
+    emailProvider: string;
+    warning: string | null;
+    emailWarning: string | null;
+  }>({
+    loading: false,
+    semaphoreConfigured: false,
+    emailConfigured: false,
+    emailProvider: 'none',
+    warning: null,
+    emailWarning: null,
+  });
+  const [testEmailAddress, setTestEmailAddress] = useState('');
+  const [testEmailBusy, setTestEmailBusy] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const fetchOtpDiagnostics = async () => {
+    setOtpDiag((prev) => ({ ...prev, loading: true }));
+    try {
+      const res = await fetch('/api/otp/status?probe=1', {
+        headers: getAuthHeaders(),
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => ({}));
+      setOtpDiag({
+        loading: false,
+        semaphoreConfigured: Boolean(data?.semaphoreConfigured),
+        emailConfigured: Boolean(data?.emailConfigured),
+        emailProvider: typeof data?.emailProvider === 'string' ? data.emailProvider : 'none',
+        warning: typeof data?.warning === 'string' ? data.warning : null,
+        emailWarning: typeof data?.emailWarning === 'string' ? data.emailWarning : null,
+      });
+      if (typeof data?.defaultEmail === 'string' && data.defaultEmail) {
+        setTestEmailAddress((prev) => prev || data.defaultEmail);
+      }
+    } catch {
+      setOtpDiag((prev) => ({ ...prev, loading: false }));
+    }
+  };
+
+  const handleSendTestEmailOtp = async () => {
+    const email = testEmailAddress.trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      setTestEmailResult({ ok: false, text: 'Enter a valid email address first (e.g., choyjiez07@gmail.com).' });
+      return;
+    }
+    setTestEmailBusy(true);
+    setTestEmailResult(null);
+    try {
+      const res = await fetch('/api/admin/otp/test-email', {
+        method: 'POST',
+        headers: {
+          ...getAuthHeaders(),
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ email }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Test failed (HTTP ${res.status}).`);
+      }
+      setTestEmailResult({
+        ok: true,
+        text: `Test 6-digit OTP email sent via ${String(data.provider || 'email').toUpperCase()} to ${data.maskedTarget || email}. Check Inbox / Spam.`,
+      });
+    } catch (err: unknown) {
+      setTestEmailResult({
+        ok: false,
+        text: err instanceof Error ? err.message : 'Failed to send test Email OTP.',
+      });
+    } finally {
+      setTestEmailBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (subTab === 'choy_wallet') {
+      void fetchMemberBalances();
+    } else if (subTab === 'feature_toggles') {
+      void fetchOtpDiagnostics();
+    }
+  }, [subTab, authToken]);
 
   const currentToggles: ChoyFeatureToggles = {
     ...DEFAULT_FEATURE_TOGGLES,
@@ -351,6 +535,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
       marketplace: enabled,
       wallet: enabled,
       choyWallet: enabled,
+      choyStore: enabled,
       choyPro: enabled,
       subscription: enabled,
       paymentTerminal: enabled,
@@ -360,6 +545,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
       acknowledgment: enabled,
       rules: enabled,
       invest: enabled,
+      loan: enabled,
       games: enabled,
       swertresLive: enabled,
       nbaHub: enabled,
@@ -374,6 +560,32 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
       enabled
         ? 'All features are now ENABLED for users.'
         : 'All features set to DISABLED (Coming Soon) for users.'
+    );
+  };
+
+  const currentOtpSettings = {
+    semaphoreRequired: draft.otpSettings?.semaphoreRequired !== false,
+    allowEmailOtpFallback: draft.otpSettings?.allowEmailOtpFallback !== false,
+    allowPinBiometricFallback: draft.otpSettings?.allowPinBiometricFallback !== false,
+  };
+
+  const handleToggleOtpSetting = async (
+    key: 'semaphoreRequired' | 'allowEmailOtpFallback' | 'allowPinBiometricFallback',
+    label: string
+  ) => {
+    const nextValue = !currentOtpSettings[key];
+    const nextOtp = {
+      ...currentOtpSettings,
+      [key]: nextValue,
+    };
+    const nextConfig: ChoyProgramsConfig = {
+      ...draft,
+      otpSettings: nextOtp,
+    };
+    setDraft(nextConfig);
+    await persistConfig(
+      nextConfig,
+      `${label} is now ${nextValue ? 'ENABLED' : 'DISABLED'}.`
     );
   };
 
@@ -395,7 +607,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
 
   const handleSaveWalletSetup = async (e: React.FormEvent) => {
     e.preventDefault();
-    await persistConfig(draft, 'Choy Wallet setup saved & synced live!');
+    await persistConfig(draft, 'Choy Coins & Wallet setup saved & synced live!');
   };
 
   const handleAddPromo = async (e: React.FormEvent) => {
@@ -405,7 +617,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
       setErrorMsg('Enter a promo code using letters or numbers (e.g. CHOY20).');
       return;
     }
-    if (draft.promos.some((p) => p.code.toUpperCase() === cleanCode)) {
+    if (draft.promos.some((p) => String(p.code || '').toUpperCase() === cleanCode)) {
       setErrorMsg(`Promo code "${cleanCode}" already exists.`);
       return;
     }
@@ -482,13 +694,57 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
       setNotice(
         `${topupMode === 'credit' ? 'Credited' : 'Deducted'} ${unitLabel} ${
           topupMode === 'credit' ? 'to' : 'from'
-        } ${data.targetUserName || 'member'}'s ${topupWalletType === 'choy_wallet' ? 'Choy Wallet' : 'Cash Wallet'}.`
+        } ${data.targetUserName || 'member'}'s ${topupWalletType === 'choy_wallet' ? 'Choy Coins' : 'Choy Wallet'}.`
       );
       setTopupNote('');
+      void fetchMemberBalances();
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Wallet update failed.');
     } finally {
       setTopupBusy(false);
+    }
+  };
+
+  const handleResetAllUserCoins = async (includeCashWallet: boolean) => {
+    setErrorMsg(null);
+    setNotice(null);
+    setResetAllBusy(true);
+    try {
+      const res = await fetch('/api/choy/admin/reset-all-coins', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ includeCashWallet }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to reset all user balances.');
+      }
+      if (data.userDashboard) {
+        onOwnDashboardUpdated?.(data.userDashboard);
+      }
+      try {
+        const keysToReset: string[] = [];
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith('choy_user_coins_')) keysToReset.push(k);
+        }
+        keysToReset.forEach((k) => localStorage.setItem(k, '0'));
+        window.dispatchEvent(new Event('choy:reset-local-coins'));
+      } catch {
+        // ignore storage errors
+      }
+      setNotice(
+        includeCashWallet
+          ? `Reset ${data.affectedUsers || 0} account(s) to 0 CHOY and ₱0.00 (cleared ${Number(data.totalChoyCleared || 0).toLocaleString()} CHOY and ₱${Number(data.totalWalletCleared || 0).toLocaleString('en-PH', { minimumFractionDigits: 2 })}).`
+          : `Reset ${data.affectedUsers || 0} account(s) to 0 CHOY (cleared ${Number(data.totalChoyCleared || 0).toLocaleString()} CHOY).`
+      );
+      setConfirmResetMode(null);
+      await fetchMemberBalances();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to reset balances.');
+    } finally {
+      setResetAllBusy(false);
     }
   };
 
@@ -505,7 +761,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
               Admin Set Up Console
             </div>
             <h2 className="text-lg font-black text-emerald-950 dark:text-white">
-              Choy Pro Subscription · Choy Promo · Choy Wallet
+              Choy Pro Subscription · Choy Promo · Choy Coins &amp; Wallet
             </h2>
             <p className="text-xs text-emerald-700 dark:text-emerald-300">
               Configure live subscription pricing, promo codes, wallet conversion rates, and member CHOY top-ups.
@@ -526,7 +782,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
               onClick={() => onNavigateTab('choy_wallet')}
               className="px-3 py-1.5 rounded-xl bg-emerald-100 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200 text-xs font-bold"
             >
-              View Choy Wallet
+              View Choy Coins
             </button>
           </div>
         )}
@@ -615,7 +871,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
         >
           <Coins className={`w-5 h-5 shrink-0 ${subTab === 'choy_wallet' ? 'text-amber-300' : 'text-amber-500'}`} />
           <div className="min-w-0">
-            <div className="text-xs font-black">Choy Wallet</div>
+            <div className="text-xs font-black">Choy Coins &amp; Wallet</div>
             <div className={`text-[11px] truncate ${subTab === 'choy_wallet' ? 'text-indigo-100' : 'text-emerald-700 dark:text-emerald-300'}`}>
               ₱1 = {draft.choyWallet.conversionRate} CHOY · Top-Up Tool
             </div>
@@ -753,6 +1009,154 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
               );
             })}
           </div>
+
+          <div className="pt-4 border-t border-emerald-200 dark:border-emerald-800 space-y-3">
+            <div>
+              <h4 className="text-xs sm:text-sm font-black text-emerald-950 dark:text-white flex items-center gap-2">
+                <Power className="w-4 h-4 text-amber-500" />
+                <span>Payment &amp; Subscription Verification Controls (Semaphore OTP ON/OFF &amp; Backups)</span>
+              </h4>
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                Turn Semaphore SMS OTP <strong>OFF</strong> anytime if SMS credits are low or unavailable, or keep Email 6-Digit OTP and Wallet PIN / Biometric (Fingerprint / Face ID) fallbacks enabled so users never get stuck.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              {[
+                {
+                  key: 'semaphoreRequired' as const,
+                  label: 'Semaphore SMS OTP Required',
+                  desc: 'Require OTP verification before Wallet subscriptions, withdrawals & terminal orders (turn OFF to bypass when SMS is down).',
+                },
+                {
+                  key: 'allowEmailOtpFallback' as const,
+                  label: 'Email 6-Digit OTP Backup',
+                  desc: 'Allow users to verify using a 6-digit code sent to their email if Semaphore SMS fails.',
+                },
+                {
+                  key: 'allowPinBiometricFallback' as const,
+                  label: 'Wallet PIN & Biometric Fallback',
+                  desc: 'Allow instant verification using 4–6 digit Wallet PIN or Device Fingerprint / Face ID.',
+                },
+              ].map((ctrl) => {
+                const isOn = currentOtpSettings[ctrl.key];
+                return (
+                  <div
+                    key={ctrl.key}
+                    className={`p-3.5 rounded-xl border flex flex-col justify-between gap-2.5 ${
+                      isOn
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800'
+                        : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800/70'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-black text-emerald-950 dark:text-white">{ctrl.label}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase ${
+                            isOn ? 'bg-emerald-600 text-white' : 'bg-slate-600 text-white'
+                          }`}
+                        >
+                          {isOn ? 'ON' : 'OFF'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-emerald-700 dark:text-emerald-300/90 mt-1 leading-snug">
+                        {ctrl.desc}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => void handleToggleOtpSetting(ctrl.key, ctrl.label)}
+                      className={`w-full py-2 rounded-xl text-xs font-extrabold transition disabled:opacity-50 ${
+                        isOn
+                          ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                          : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                      }`}
+                    >
+                      {isOn ? 'Turn OFF' : 'Turn ON'}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Live Email OTP Diagnostic & Test Sender */}
+            <div className="p-3.5 rounded-xl bg-sky-50/80 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-black text-sky-950 dark:text-sky-100">
+                  <Mail className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                  <span>Live Email OTP Status &amp; 1-Click Test</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                      otpDiag.emailConfigured && !otpDiag.emailWarning
+                        ? 'bg-emerald-600 text-white'
+                        : otpDiag.emailConfigured
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-slate-600 text-white'
+                    }`}
+                  >
+                    {otpDiag.loading
+                      ? 'Checking...'
+                      : otpDiag.emailConfigured
+                      ? `Provider: ${String(otpDiag.emailProvider || 'email').toUpperCase()}`
+                      : 'Not Configured'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchOtpDiagnostics()}
+                    className="p-1 rounded-md bg-sky-200/70 dark:bg-sky-900 hover:bg-sky-300/70 text-sky-900 dark:text-sky-200"
+                    title="Recheck live OTP status"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${otpDiag.loading ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {otpDiag.emailWarning && (
+                <div className="text-[11px] font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg px-2.5 py-1.5">
+                  {otpDiag.emailWarning}
+                </div>
+              )}
+              {otpDiag.warning && (
+                <div className="text-[11px] font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5">
+                  SMS Notice: {otpDiag.warning}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="email"
+                  value={testEmailAddress}
+                  onChange={(e) => setTestEmailAddress(e.target.value)}
+                  placeholder="Enter email to test (e.g. choyjiez07@gmail.com)"
+                  className="flex-1 min-h-[36px] px-3 py-1.5 rounded-xl bg-white dark:bg-emerald-950 border border-sky-300 dark:border-sky-700 text-xs font-mono text-emerald-950 dark:text-white"
+                />
+                <button
+                  type="button"
+                  disabled={testEmailBusy || !otpDiag.emailConfigured}
+                  onClick={() => void handleSendTestEmailOtp()}
+                  className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+                >
+                  {testEmailBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Mail className="w-3.5 h-3.5" />}
+                  <span>Send Test Email OTP</span>
+                </button>
+              </div>
+
+              {testEmailResult && (
+                <div
+                  className={`text-[11px] font-bold rounded-lg px-2.5 py-1.5 border ${
+                    testEmailResult.ok
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-200'
+                  }`}
+                >
+                  {testEmailResult.text}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -790,10 +1194,76 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
             </label>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {/* Monthly Plan */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-3 py-2">
+            <span className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+              Current Coin Rate: <strong>₱1.00 = {draft.choyWallet.conversionRate} CHOY</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const r = draft.choyWallet.conversionRate || 10;
+                setDraft((prev) => ({
+                  ...prev,
+                  choyPro: {
+                    ...prev.choyPro,
+                    starterChoy: Math.round((prev.choyPro.starterPhp ?? 99) * r),
+                    monthlyChoy: Math.round(prev.choyPro.monthlyPhp * r),
+                    vipChoy: Math.round(prev.choyPro.vipPhp * r),
+                    annualChoy: Math.round(prev.choyPro.annualPhp * r),
+                  },
+                }));
+              }}
+              className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition"
+            >
+              Sync CHOY Prices to Rate (₱1 = {draft.choyWallet.conversionRate} CHOY)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {/* Starter Plan */}
+            <div className="p-4 rounded-xl bg-sky-50/70 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800 space-y-2.5">
+              <div className="text-xs font-black text-sky-900 dark:text-sky-200 uppercase">Starter Plan</div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={draft.choyPro.starterPhp ?? 99}
+                  onChange={(e) => {
+                    const php = Number(e.target.value) || 0;
+                    const rate = draft.choyWallet.conversionRate || 10;
+                    setDraft((prev) => ({
+                      ...prev,
+                      choyPro: { ...prev.choyPro, starterPhp: php, starterChoy: Math.round(php * rate) },
+                    }));
+                  }}
+                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Choy Wallet Price (CHOY)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={draft.choyPro.starterChoy ?? 990}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      choyPro: { ...prev.choyPro, starterChoy: Number(e.target.value) || 0 },
+                    }))
+                  }
+                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* Pro Plan */}
             <div className="p-4 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2.5">
-              <div className="text-xs font-black text-amber-900 dark:text-amber-200 uppercase">Choy Pro Monthly</div>
+              <div className="text-xs font-black text-amber-900 dark:text-amber-200 uppercase">Pro Plan</div>
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
                 <input
@@ -802,12 +1272,14 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                   step="1"
                   required
                   value={draft.choyPro.monthlyPhp}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const php = Number(e.target.value) || 0;
+                    const rate = draft.choyWallet.conversionRate || 10;
                     setDraft((prev) => ({
                       ...prev,
-                      choyPro: { ...prev.choyPro, monthlyPhp: Number(e.target.value) || 0 },
-                    }))
-                  }
+                      choyPro: { ...prev.choyPro, monthlyPhp: php, monthlyChoy: Math.round(php * rate) },
+                    }));
+                  }}
                   className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
                 />
               </div>
@@ -830,48 +1302,9 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
               </div>
             </div>
 
-            {/* Annual Plan */}
-            <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 space-y-2.5">
-              <div className="text-xs font-black text-emerald-900 dark:text-emerald-200 uppercase">Choy Pro Annual</div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  required
-                  value={draft.choyPro.annualPhp}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      choyPro: { ...prev.choyPro, annualPhp: Number(e.target.value) || 0 },
-                    }))
-                  }
-                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Choy Wallet Price (CHOY)</label>
-                <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  required
-                  value={draft.choyPro.annualChoy}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      choyPro: { ...prev.choyPro, annualChoy: Number(e.target.value) || 0 },
-                    }))
-                  }
-                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
-                />
-              </div>
-            </div>
-
-            {/* VIP Supporter Plan */}
+            {/* Enterprise Plan */}
             <div className="p-4 rounded-xl bg-violet-50/70 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 space-y-2.5">
-              <div className="text-xs font-black text-violet-900 dark:text-violet-200 uppercase">VIP Supporter</div>
+              <div className="text-xs font-black text-violet-900 dark:text-violet-200 uppercase">Enterprise Plan</div>
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
                 <input
@@ -880,12 +1313,14 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                   step="1"
                   required
                   value={draft.choyPro.vipPhp}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const php = Number(e.target.value) || 0;
+                    const rate = draft.choyWallet.conversionRate || 10;
                     setDraft((prev) => ({
                       ...prev,
-                      choyPro: { ...prev.choyPro, vipPhp: Number(e.target.value) || 0 },
-                    }))
-                  }
+                      choyPro: { ...prev.choyPro, vipPhp: php, vipChoy: Math.round(php * rate) },
+                    }));
+                  }}
                   className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
                 />
               </div>
@@ -901,6 +1336,47 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                     setDraft((prev) => ({
                       ...prev,
                       choyPro: { ...prev.choyPro, vipChoy: Number(e.target.value) || 0 },
+                    }))
+                  }
+                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* Annual Plan */}
+            <div className="p-4 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 space-y-2.5">
+              <div className="text-xs font-black text-emerald-900 dark:text-emerald-200 uppercase">Pro Annual</div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Cash Wallet Price (₱)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={draft.choyPro.annualPhp}
+                  onChange={(e) => {
+                    const php = Number(e.target.value) || 0;
+                    const rate = draft.choyWallet.conversionRate || 10;
+                    setDraft((prev) => ({
+                      ...prev,
+                      choyPro: { ...prev.choyPro, annualPhp: php, annualChoy: Math.round(php * rate) },
+                    }));
+                  }}
+                  className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Choy Wallet Price (CHOY)</label>
+                <input
+                  type="number"
+                  min="1"
+                  step="1"
+                  required
+                  value={draft.choyPro.annualChoy}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      choyPro: { ...prev.choyPro, annualChoy: Number(e.target.value) || 0 },
                     }))
                   }
                   className="w-full p-2 rounded-xl bg-white dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-mono font-bold text-emerald-950 dark:text-white"
@@ -1148,7 +1624,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
           >
             <h3 className="text-sm font-black text-emerald-950 dark:text-white flex items-center gap-2">
               <RefreshCw className="w-4 h-4 text-amber-500" />
-              <span>Choy Wallet Rules &amp; Conversion Setup</span>
+              <span>Choy Coins &amp; Wallet Conversion Setup</span>
             </h3>
 
             <div className="space-y-1">
@@ -1222,7 +1698,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                   }
                   className="accent-indigo-600 w-4 h-4"
                 />
-                <span>Allow Cash Wallet → CHOY Coin Conversion</span>
+                <span>Allow Choy Wallet → Choy Coins Conversion</span>
               </label>
               <label className="flex items-center gap-2 text-xs font-bold text-emerald-950 dark:text-white cursor-pointer">
                 <input
@@ -1242,7 +1718,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
 
             <div className="space-y-1">
               <label className="text-xs font-bold text-emerald-900 dark:text-emerald-200">
-                Top-Up Instructions (shown to members in Choy Wallet)
+                Top-Up Instructions (shown to members in Choy Coins)
               </label>
               <textarea
                 rows={3}
@@ -1264,7 +1740,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
               className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-black inline-flex items-center justify-center gap-2 shadow transition disabled:opacity-50"
             >
               {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-              <span>Save Choy Wallet Setup</span>
+              <span>Save Choy Coins Setup</span>
             </button>
           </form>
 
@@ -1279,7 +1755,7 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
                 <span>Admin Member Top-Up / Adjust Balance</span>
               </h3>
               <p className="text-xs text-emerald-700 dark:text-emerald-300">
-                Credit verified CHOY Coin top-ups or Cash Wallet loads directly into any member&apos;s account.
+                Credit verified Choy Coins top-ups or Choy Wallet loads directly into any member&apos;s account.
               </p>
             </div>
 
@@ -1302,14 +1778,14 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label className="text-xs font-bold text-emerald-900 dark:text-emerald-200">Target Wallet</label>
+                <label className="text-xs font-bold text-emerald-900 dark:text-emerald-200">Target Account</label>
                 <select
                   value={topupWalletType}
                   onChange={(e) => setTopupWalletType(e.target.value as 'choy_wallet' | 'wallet')}
                   className="w-full p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950 border border-emerald-300 dark:border-emerald-700 text-xs font-bold text-emerald-950 dark:text-white"
                 >
-                  <option value="choy_wallet">Choy Wallet (CHOY)</option>
-                  <option value="wallet">Cash Wallet (PHP ₱)</option>
+                  <option value="choy_wallet">Choy Coins (CHOY)</option>
+                  <option value="wallet">Choy Wallet (PHP ₱)</option>
                 </select>
               </div>
               <div className="space-y-1">
@@ -1366,6 +1842,139 @@ export const AdminChoySetupPanel: React.FC<AdminChoySetupPanelProps> = ({
               </span>
             </button>
           </form>
+
+          {/* All User Balances & Zero-Balance Audit */}
+          <div className="lg:col-span-2 bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-slate-700/70 rounded-2xl p-5 shadow-xs space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                  <Users className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+                  <span>All User Balances &amp; Zero-Balance Audit</span>
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 tabular-nums">
+                  {balanceSummary.totalUsers} account(s) · Total CHOY:{' '}
+                  <strong className="text-amber-600 dark:text-amber-400">
+                    {balanceSummary.totalChoyCoins.toLocaleString()} CHOY
+                  </strong>{' '}
+                  · Total Cash:{' '}
+                  <strong className="text-blue-600 dark:text-sky-400">
+                    ₱{balanceSummary.totalWalletPhp.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </strong>{' '}
+                  · Daily free coins: <strong>Disabled</strong>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void fetchMemberBalances()}
+                  disabled={loadingBalances}
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingBalances ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetMode('coins_only')}
+                  disabled={resetAllBusy}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Coins className="w-3.5 h-3.5" />
+                  <span>Zero All Coins (0 CHOY)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetMode('all_balances')}
+                  disabled={resetAllBusy}
+                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Zero All Coins &amp; Cash</span>
+                </button>
+              </div>
+            </div>
+
+            {confirmResetMode && (
+              <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="text-xs font-bold text-rose-900 dark:text-rose-200">
+                  {confirmResetMode === 'all_balances'
+                    ? `Confirm resetting EVERY user's CHOY Coins AND Cash Wallet balance to 0 across all ${balanceSummary.totalUsers} account(s)?`
+                    : `Confirm resetting EVERY user's CHOY Coins balance to 0 across all ${balanceSummary.totalUsers} account(s)?`}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetMode(null)}
+                    disabled={resetAllBusy}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleResetAllUserCoins(confirmResetMode === 'all_balances')}
+                    disabled={resetAllBusy}
+                    className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-black inline-flex items-center gap-1.5"
+                  >
+                    {resetAllBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>Confirm Zero Reset</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300">
+                  <tr>
+                    <th className="py-2.5 px-3 font-bold">Member</th>
+                    <th className="py-2.5 px-3 font-bold">Role</th>
+                    <th className="py-2.5 px-3 font-bold text-right">Choy Coins</th>
+                    <th className="py-2.5 px-3 font-bold text-right">Choy Wallet</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                  {memberBalances.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="py-6 text-center text-slate-500 dark:text-slate-400">
+                        {loadingBalances ? 'Checking all user accounts...' : 'No registered accounts found yet. All new accounts start at 0 CHOY and ₱0.00.'}
+                      </td>
+                    </tr>
+                  ) : (
+                    memberBalances.map((m) => (
+                      <tr key={m.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold text-slate-900 dark:text-white">{m.name}</div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">{m.phone}</div>
+                        </td>
+                        <td className="py-2.5 px-3 capitalize text-slate-600 dark:text-slate-300 font-semibold">
+                          {m.role}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono font-black tabular-nums ${
+                            m.choyWalletBalance > 0
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {m.choyWalletBalance.toLocaleString()} CHOY
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 text-right font-mono font-black tabular-nums ${
+                            m.walletBalance > 0
+                              ? 'text-blue-600 dark:text-sky-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          ₱{m.walletBalance.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       )}
 
