@@ -637,19 +637,20 @@ export const ChoySlotModal: React.FC<ChoySlotModalProps> = ({
         const winLabel =
           evalRes.bestSymbolLabel ||
           `${evalRes.winningLines.length} Payline${evalRes.winningLines.length === 1 ? '' : 's'}`;
-        setWinCelebration({
-          tier: winTier,
-          amount: evalRes.totalWin,
-          bet: betAmount,
-          subtitle: winLabel,
-        });
-        announceSlotWinTier(winTier, soundEnabled, token, evalRes.totalWin);
         if (winTier !== 'win') {
+          setWinCelebration({
+            tier: winTier,
+            amount: evalRes.totalWin,
+            bet: betAmount,
+            subtitle: winLabel,
+          });
+          announceSlotWinTier(winTier, soundEnabled, token, evalRes.totalWin);
           setStatusMessage(
             `${winTier.toUpperCase()} WIN! +₱${evalRes.totalWin.toFixed(2)} credited to Choy Wallet!`
           );
           setAutoSpinsLeft(0);
         } else {
+          setCenterWinFlash({ amount: evalRes.totalWin, label: winLabel });
           setStatusMessage(
             `YOU WIN ₱${evalRes.totalWin.toFixed(2)} (${winLabel}) — credited to Choy Wallet!`
           );

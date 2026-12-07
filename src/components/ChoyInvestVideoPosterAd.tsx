@@ -42,14 +42,14 @@ const BASE_DURATION_SEC = SCENE_DURATION_SEC * SCENE_COUNT; // 48 seconds base
 
 const CHOY_INVEST_VOICEOVER_PARTS: Record<PromoLanguage, [string, string, string]> = {
   bisaya: [
-    'Gusto ka ba nga motubo ang imong kwarta kada adlaw pinaagi sa luwas ug kasaligan nga pamaagi? Sulayi ang CHOY INVEST sa Choy Chat! Pag-invest sa mga verified high-yield portfolios ug abot-kamot nga digital assets sugod lang sa gamay nga kapital. Kada adlaw, automatic nga mo-credit ang imong dividends direkta sa imong Choy Wallet.',
-    'Pilia ang investment plan nga sakto sa imong goals — gikan sa Starter Growth hangtod sa Enterprise VIP tiers naay guaranteed daily returns ug transparent compounding. Pwede nimo i-monitor ang imong portfolio real-time ug i-withdraw ang imong kita bisan unsa nga oras.',
-    'Unsaon pag-log in? Sayon ra kaayo! Ablihi ang link sa Choy Chat, pinduta ang Sign Up o Log In, isulod imong email o username ug password, dayon adto sa Invest panel. Ug para mas paspas nga murag tinuod nga app sa imong cellphone, i-install ang Choy Chat Web App P-W-A! Sa Android Chrome, pinduta ang tulo ka tuldok sa taas dayon pili-a ang Install App o Add to Home Screen. Sa iPhone Safari, pinduta ang Share button dayon Add to Home Screen. Libre ang pag-install — log in ug invest na karon!',
+    'Gusto ba nimo palubahon ang imong kwarta? Sulayi ang CHOY INVEST sa Choy Chat nga naay verified portfolios ug daily dividend payouts.',
+    'Pilia ang investment plan nga sakto sa imong goals ug i-monitor ang imong portfolio real-time direkta sa imong Choy Wallet.',
+    'Ablihi ang link sa Choy Chat, pag-log in sa imong account, ug i-install ang web app sa imong phone para sa safe nga pag-invest.',
   ],
   english: [
-    'Want your money to grow every single day through safe and verified portfolios? Meet CHOY INVEST inside Choy Chat! Invest in high-yield digital assets starting with a modest capital. Enjoy daily automated dividend credits sent straight to your secured Choy Wallet.',
-    'Choose from Starter Growth to Enterprise VIP tiers with reliable daily returns and compounding growth. Monitor your portfolio real-time and withdraw your earnings whenever you want.',
-    'Ready to start? Logging in takes seconds! Open the Choy Chat link, tap Sign Up or Log In, enter your email or username and password, then tap Invest. For the fastest full-screen app experience, install the Choy Chat Web App P-W-A directly on your phone. On Android Chrome, tap the top-right three-dot menu and choose Install App or Add to Home Screen. On iPhone Safari, tap the Share icon and select Add to Home Screen. Free to install — log in and invest today!',
+    'Want your money to grow? Meet CHOY INVEST inside Choy Chat with verified portfolios and automated daily dividends.',
+    'Choose your investment tier and monitor your portfolio real-time right inside your Choy Wallet.',
+    'Open the Choy Chat link, log in to your account, and install the web app on your phone to start investing.',
   ],
 };
 

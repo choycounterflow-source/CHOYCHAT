@@ -42,14 +42,14 @@ const BASE_DURATION_SEC = SCENE_DURATION_SEC * SCENE_COUNT; // 48 seconds base
 
 const CHOY_LOAN_VOICEOVER_PARTS: Record<PromoLanguage, [string, string, string]> = {
   bisaya: [
-    'Naa bay kalit nga galastuhan o kinahanglan nimo ug pundo para negosyo? Sulayi ang CHOY LOAN sa Choy Chat! Dali ra kaayo mo-apply, walay hasol nga requirements, ug diretso ma-release ang cash sa imong Choy Wallet sa pipila ka minuto lang. Naa pay flexible nga installment calculator ug amortization table para makita nimo ang exact monthly dues nga hapsay ug gaan sa bulsa.',
-    'Pilia ang loan amount nga sakto sa imong budget — gikan ₱1,000 hangtod ₱50,000 nga naay ubos kaayo nga interest rate ug transparent schedule. Pwede sab nimo i-check ang daghan pang financial features sa Choy Chat nga gi-suportahan sa secured ledger.',
-    'Unsaon pag-log in? Sayon ra kaayo! Ablihi ang link sa Choy Chat, pinduta ang Sign Up o Log In, isulod imong email o username ug password, dayon adto sa Loan panel. Ug para mas paspas nga murag tinuod nga app sa imong cellphone, i-install ang Choy Chat Web App P-W-A! Sa Android Chrome, pinduta ang tulo ka tuldok sa taas dayon pili-a ang Install App o Add to Home Screen. Sa iPhone Safari, pinduta ang Share button dayon Add to Home Screen. Libre ang pag-install — log in ug apply na karon!',
+    'Nagkinahanglan ka ba ug pundo o cash loan? Sulayi ang CHOY LOAN sa Choy Chat nga naay paspas nga pag-aprub ug transparent amortization schedule.',
+    'Pilia ang loan amount nga sakto sa imong budget ug i-track ang imong monthly dues direkta sa imong Choy Wallet dashboard.',
+    'Ablihi ang link sa Choy Chat, pag-log in sa imong account, ug i-install ang web app sa imong phone para sa convenient nga pag-apply.',
   ],
   english: [
-    'Facing unexpected bills or need instant working capital for your business? Try CHOY LOAN inside Choy Chat! Fast approval, minimal requirements, and cash disbursed straight to your Choy Wallet in minutes. Enjoy transparent amortization tables and flexible installment options designed for your financial peace of mind.',
-    'Choose a loan amount from ₱1,000 up to ₱50,000 with low interest rates and clear repayment schedules. Track all your installments effortlessly right inside your secured Choy Chat dashboard.',
-    'Ready to start? Logging in takes seconds! Open the Choy Chat link, tap Sign Up or Log In, enter your email or username and password, then tap Loan. For the fastest full-screen app experience, install the Choy Chat Web App P-W-A directly on your phone. On Android Chrome, tap the top-right three-dot menu and choose Install App or Add to Home Screen. On iPhone Safari, tap the Share icon and select Add to Home Screen. Free to install — log in and apply today!',
+    'Need cash or working capital? Try CHOY LOAN inside Choy Chat with fast approval and transparent amortization tables.',
+    'Choose your loan tier and track your monthly installments securely inside your Choy Wallet dashboard.',
+    'Open the Choy Chat link, log in to your account, and install the web app on your phone to apply easily.',
   ],
 };
 

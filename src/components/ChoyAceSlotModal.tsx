@@ -681,16 +681,20 @@ export const ChoyAceSlotModal: React.FC<ChoyAceSlotModalProps> = ({
           playSound('jackpot');
         }
 
-        // Full-Screen Win Celebrations: YOU WIN! (<6x), 6x BIG WIN, 12x SUPER WIN, 24x MEGA WIN, 48x ULTRA WIN
+        // Full-Screen Win Celebrations: 6x BIG WIN, 12x SUPER WIN, 24x MEGA WIN, 48x ULTRA WIN
         const winTier = classifySlotWinTier(spinTotalWin, betAmount);
         if (winTier) {
-          setWinCelebration({
-            tier: winTier,
-            amount: spinTotalWin,
-            bet: betAmount,
-          });
-          announceSlotWinTier(winTier, soundEnabled, token, spinTotalWin);
-          if (stopOnBigWin && winTier !== 'win') setAutoSpinsRemaining(0);
+          if (winTier !== 'win') {
+            setWinCelebration({
+              tier: winTier,
+              amount: spinTotalWin,
+              bet: betAmount,
+            });
+            announceSlotWinTier(winTier, soundEnabled, token, spinTotalWin);
+            if (stopOnBigWin) setAutoSpinsRemaining(0);
+          } else {
+            setBannerMessage(`YOU WIN ₱${spinTotalWin.toFixed(3)} — credited to Choy Wallet!`);
+          }
         }
 
         setTotalWonSession((prev) => Number((prev + spinTotalWin).toFixed(3)));

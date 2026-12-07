@@ -43,14 +43,14 @@ const DURATION_SEC = SCENE_DURATION_SEC * SCENE_COUNT; // 48 seconds (includes H
 
 const CHOY_SLOT_VOICEOVER_PARTS: Record<PromoLanguage, [string, string, string]> = {
   bisaya: [
-    'Nangita ka ba ug slot game nga gamay ra ang pusta pero dako ug balos? Sulayi ang bag-ong CHOY SLOT sa Choy Chat! Sugod lang sa piso, makadula na ka sa tinuod nga Super Ace poker card reels ug 5-by-3 Vegas slot. Kada panalo, automatic mo-cascade ug mo-doble ang imong combo gikan times one hangtod times five, ug inig ma-igo ang Golden Card, mo-flip kini diretso ngadto sa Big Joker Wild para sunod-sunod ang imong daog!',
-    'Ug gusto kag mas paspas nga jackpot? Kuha ug tulo ka Scatter o gamita ang Buy Bonus para sa napulo ka Free Spins nga mo-abot hangtod times ten ang multiplier! Naa pay Big Win, Super Win, Mega Win, hangtod Ultra Win nga diretso dayon ma-credit sa imong Choy Wallet.',
-    'Unsaon pag-log in? Sayon ra kaayo! Ablihi ang link sa Choy Chat, pinduta ang Sign Up o Log In, isulod imong email o username ug password, dayon adto sa Games ug pinduta ang CHOY SLOT! Ug para mas paspas nga murag tinuod nga app sa imong cellphone, i-install ang Choy Chat Web App P-W-A! Sa Android Chrome, pinduta ang tulo ka tuldok sa taas dayon pili-a ang Install App o Add to Home Screen. Sa iPhone Safari, pinduta ang Share button dayon Add to Home Screen. Libre ang pag-install — log in ug spin na karon!',
+    'Sulayi ang CHOY SLOT sa Choy Chat. Sugod sa piso, makadula ka sa Super Ace ug Vegas slots nga naay auto-cascade ug Golden Card joker wilds.',
+    'Kuha ug tulo ka Scatter para sa free spins ug ma-experience ang Big Win nga direktang ma-credit sa imong Choy Wallet.',
+    'Ablihi ang link sa Choy Chat, pag-log in gamit ang imong account, ug i-install ang web app sa imong phone para sa mas hapsay nga pagdula.',
   ],
   english: [
-    'Looking for a slot game where even a tiny bet can turn into a massive win? Try the all-new CHOY SLOT inside Choy Chat! Starting at just one peso, you can play authentic Super Ace poker card reels and realistic five-by-three Vegas slots. Every winning match cascades automatically from one times up to five times multiplier, and when a Golden Card lands, it flips straight into a Big Joker Wild to keep the wins rolling!',
-    'Want to jump straight into jackpot action? Land three Joker Scatters or tap Buy Bonus to unlock ten Free Spins where multipliers soar up to ten times! Trigger Big Win, Super Win, Mega Win, and Ultra Win payouts credited straight to your Choy Wallet.',
-    'Ready to start? Logging in takes seconds! Open the Choy Chat link, tap Sign Up or Log In, enter your email or username and password, then tap Games and select CHOY SLOT! For the fastest full-screen app experience, install the Choy Chat Web App P-W-A directly on your phone. On Android Chrome, tap the top-right three-dot menu and choose Install App or Add to Home Screen. On iPhone Safari, tap the Share icon and select Add to Home Screen. Free to install — log in and spin your luck right now!',
+    'Try CHOY SLOT inside Choy Chat starting at just one peso with Super Ace reels and golden joker wilds.',
+    'Land three scatters for free spins and enjoy a big win credited straight to your Choy Wallet.',
+    'Open the Choy Chat link, log in with your account, and install the web app on your phone to play anytime.',
   ],
 };
 
