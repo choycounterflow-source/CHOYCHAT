@@ -38,7 +38,7 @@ type PosterAspect = 'portrait_3_4' | 'reels_9_16';
 
 const SCENE_DURATION_SEC = 6;
 const SCENE_COUNT = 8;
-const DURATION_SEC = SCENE_DURATION_SEC * SCENE_COUNT; // 48 seconds
+const BASE_DURATION_SEC = SCENE_DURATION_SEC * SCENE_COUNT; // 48 seconds base
 
 const CHOY_INVEST_VOICEOVER_PARTS: Record<PromoLanguage, [string, string, string]> = {
   bisaya: [
@@ -241,6 +241,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
   const [aspect, setAspect] = useState<PosterAspect>('portrait_3_4');
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
+  const [totalDurationSec, setTotalDurationSec] = useState<number>(BASE_DURATION_SEC);
   const [selectedVoice, setSelectedVoice] = useState<PromoVoiceId>('Zephyr');
   const [selectedMusic, setSelectedMusic] = useState<PromoMusicStyle>('upbeat_pop');
   const [isGeneratingVideo, setIsGeneratingVideo] = useState<boolean>(false);
@@ -277,8 +278,9 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
   }, []);
 
   const drawSceneToCanvas = useCallback(
-    (ctx: CanvasRenderingContext2D, width: number, height: number, timeSec: number) => {
-      const currentSceneIdx = Math.min(SCENE_COUNT - 1, Math.floor(timeSec / SCENE_DURATION_SEC));
+    (ctx: CanvasRenderingContext2D, width: number, height: number, timeSec: number, runDurSec: number) => {
+      const sceneLen = runDurSec / SCENE_COUNT;
+      const currentSceneIdx = Math.min(SCENE_COUNT - 1, Math.floor(timeSec / sceneLen));
       const scene = scenes[currentSceneIdx] || scenes[0];
 
       const bgGrad = ctx.createLinearGradient(0, 0, width, height);
@@ -448,7 +450,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
     canvas.height = height;
 
     if (!isPlaying) {
-      drawSceneToCanvas(ctx, width, height, currentTime);
+      drawSceneToCanvas(ctx, width, height, currentTime, totalDurationSec);
       return;
     }
 
@@ -459,14 +461,14 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
 
       setCurrentTime((prev) => {
         const next = prev + delta;
-        if (next >= DURATION_SEC) {
+        if (next >= totalDurationSec) {
           setIsPlaying(false);
           return 0;
         }
         return next;
       });
 
-      drawSceneToCanvas(ctx, width, height, currentTime);
+      drawSceneToCanvas(ctx, width, height, currentTime, totalDurationSec);
       animRef.current = requestAnimationFrame(updateLoop);
     };
 
@@ -474,7 +476,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
     return () => {
       if (animRef.current) cancelAnimationFrame(animRef.current);
     };
-  }, [isPlaying, currentTime, aspect, drawSceneToCanvas]);
+  }, [isPlaying, currentTime, aspect, totalDurationSec, drawSceneToCanvas]);
 
   const handlePlayToggle = async () => {
     if (isPlaying) {
@@ -484,7 +486,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
     }
 
     setIsPlaying(true);
-    setStatusMsg('Playing video ad with audio...');
+    setStatusMsg('Generating voiceover & playing ad...');
 
     try {
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
@@ -516,10 +518,13 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
       const rendered = await renderCommercialSoundtrackBuffer({
         voiceBuffers: decodedVoices,
         musicStyle: selectedMusic,
-        targetDurationSec: DURATION_SEC,
+        targetDurationSec: BASE_DURATION_SEC,
         targetSampleRate: ctx.sampleRate || 48000,
         gapSec: 0.24,
       });
+
+      const runDurationSec = Math.max(BASE_DURATION_SEC, Math.ceil(rendered.mixedBuffer.duration));
+      setTotalDurationSec(runDurationSec);
 
       if (rendered.mixedBuffer && audioCtxRef.current) {
         const source = audioCtxRef.current.createBufferSource();
@@ -535,7 +540,9 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
           }
         };
       }
+      setStatusMsg('');
     } catch {
+      setStatusMsg('');
       speakBrowserAdFallback(CHOY_INVEST_VOICEOVER[lang]);
     }
   };
@@ -543,6 +550,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
   const handleReset = () => {
     setIsPlaying(false);
     setCurrentTime(0);
+    setTotalDurationSec(BASE_DURATION_SEC);
     stopAllAudio();
     setStatusMsg('Reset ad preview.');
   };
@@ -560,7 +568,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
 
   const handleDownloadMp4Video = async () => {
     setIsGeneratingVideo(true);
-    setGenProgress('Rendering WebM video with audio...');
+    setGenProgress('Rendering WebM video with synchronized audio...');
     try {
       const canvas = canvasRef.current;
       if (!canvas) throw new Error('Canvas missing');
@@ -589,12 +597,14 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
       const rendered = await renderCommercialSoundtrackBuffer({
         voiceBuffers: decodedVoices,
         musicStyle: selectedMusic,
-        targetDurationSec: DURATION_SEC,
+        targetDurationSec: BASE_DURATION_SEC,
         targetSampleRate: ctx.sampleRate || 48000,
         gapSec: 0.24,
       });
 
-      const exportDurationSec = Math.max(DURATION_SEC, Math.ceil(rendered.mixedBuffer.duration));
+      const exportDurationSec = Math.max(BASE_DURATION_SEC, Math.ceil(rendered.mixedBuffer.duration));
+      setTotalDurationSec(exportDurationSec);
+
       const audioDest = ctx.createMediaStreamDestination();
       const src = ctx.createBufferSource();
       src.buffer = rendered.mixedBuffer;
@@ -634,7 +644,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
           setCurrentTime(clamped);
           const c2d = canvas.getContext('2d');
           if (c2d) {
-            drawSceneToCanvas(c2d, canvas.width, canvas.height, clamped);
+            drawSceneToCanvas(c2d, canvas.width, canvas.height, clamped, exportDurationSec);
           }
           if (elapsed >= exportDurationSec) {
             resolve();
@@ -696,10 +706,10 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
           </div>
           <div>
             <h3 className="text-lg font-black tracking-tight text-white">
-              CHOY INVEST • Video Promo Kit &amp; Ad Studio
+              CHOY INVEST • Video Promo Kit &amp; Ad Studio ({Math.round(totalDurationSec)}s)
             </h3>
             <p className="text-xs text-slate-400">
-              Generated 48s Video Reel · Voiceover + Soundtrack · PWA &amp; Login Ready
+              Synchronized Video Reel &amp; Voiceover · PWA &amp; Login Ready
             </p>
           </div>
         </div>
@@ -747,13 +757,13 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
           <div className="w-full mt-3 space-y-1">
             <div className="flex items-center justify-between text-xs font-mono text-slate-400">
               <span>{Math.floor(currentTime)}s</span>
-              <span>{Math.floor((currentTime / DURATION_SEC) * 100)}%</span>
-              <span>{DURATION_SEC}s</span>
+              <span>{Math.floor((currentTime / totalDurationSec) * 100)}%</span>
+              <span>{Math.round(totalDurationSec)}s</span>
             </div>
             <div className="w-full h-2 rounded-full bg-slate-800 overflow-hidden">
               <div
                 className="h-full bg-amber-400 transition-all duration-100"
-                style={{ width: `${Math.min(100, (currentTime / DURATION_SEC) * 100)}%` }}
+                style={{ width: `${Math.min(100, (currentTime / totalDurationSec) * 100)}%` }}
               />
             </div>
           </div>
@@ -802,7 +812,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
               }`}
             >
               {isPlaying ? <Square className="w-4 h-4 fill-current" /> : <Play className="w-4 h-4 fill-current" />}
-              <span>{isPlaying ? 'Pause Ad' : 'Play Ad w/ Voice & Music'}</span>
+              <span>{isPlaying ? 'Pause Ad' : `Play Ad (${Math.round(totalDurationSec)}s)`}</span>
             </button>
             <button
               type="button"
@@ -822,7 +832,7 @@ export const ChoyInvestVideoPosterAd: React.FC<ChoyInvestVideoPosterAdProps> = (
               className="py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 shadow-lg transition disabled:opacity-50"
             >
               {isGeneratingVideo ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
-              <span>{isGeneratingVideo ? genProgress : 'Download Video (WebM)'}</span>
+              <span>{isGeneratingVideo ? genProgress : `Download ${Math.round(totalDurationSec)}s Video`}</span>
             </button>
             <button
               type="button"

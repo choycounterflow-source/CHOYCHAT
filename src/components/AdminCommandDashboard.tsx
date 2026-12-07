@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { copyCsvToClipboard, exportAndLogCsv } from '../utils/adminCsvDiary';
+import { ChoyCloudWeatherAnalyticsPanel } from './ChoyCloudWeatherAnalyticsPanel';
 
 interface ActivityLogItem {
   id: string;
@@ -712,6 +713,11 @@ export const AdminCommandDashboard: React.FC<AdminCommandDashboardProps> = ({
           </div>
         </button>
       </nav>
+
+      <ChoyCloudWeatherAnalyticsPanel
+        authToken={authToken}
+        databaseMetrics={data?.system.database}
+      />
 
       {errorMsg && (
         <div className="rounded-xl bg-rose-950/70 border border-rose-700/60 px-4 py-3 text-xs font-medium text-rose-200 flex items-center gap-2">
